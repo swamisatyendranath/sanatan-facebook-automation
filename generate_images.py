@@ -1,23 +1,33 @@
-import os
-import json
 
-os.makedirs("images", exist_ok=True)
+import json
+import os
 
 with open("generated/daily-posts.json", "r", encoding="utf-8") as f:
     data = json.load(f)
 
-for i, post in enumerate(data["posts"], 1):
-    prompt = f"""
-    Create a premium cinematic devotional image for:
-    {post['title']}
+os.makedirs("generated", exist_ok=True)
 
-    Theme: Sanatan Dharma, Indian spiritual heritage.
-    High quality, realistic lighting, detailed composition.
-    No text, no watermark.
-    Vertical 4:5 Facebook post format.
-    """
+with open("generated/image-prompts.txt", "w", encoding="utf-8") as f:
 
-    print(f"Image {i}: {post['title']}")
-    print("Prompt prepared successfully.")
+    for i, post in enumerate(data["posts"], 1):
 
-print("All five image prompts prepared!")
+        prompt = f"""
+Create a premium cinematic devotional image.
+
+Subject: {post['title']}
+
+Description: {post['text']}
+
+Style: Photorealistic Indian spiritual documentary,
+cinematic lighting, divine atmosphere,
+beautiful detailed composition.
+
+No text, no watermark, no logo.
+Vertical 4:5 Facebook image format.
+"""
+
+        f.write(f"\nIMAGE {i}\n")
+        f.write(prompt)
+        f.write("\n" + "=" * 50 + "\n")
+
+print("Five image prompts created successfully!")
