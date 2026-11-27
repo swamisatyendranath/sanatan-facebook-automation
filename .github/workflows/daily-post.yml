@@ -1,0 +1,19 @@
+
+name: Sanatan Daily Automation Test
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 3 * * *'
+
+jobs:
+  automation-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Start automation
+        run: |
+          echo "Har Har Mahadev!"
+          echo "Sanatan Ka Rahasya automation is running."
+          echo "First GitHub automation test successful."
+          
