@@ -12,6 +12,7 @@ permissions:
 jobs:
   generate:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,20 +25,26 @@ jobs:
       - name: Install requests
         run: pip install requests
 
-      - name: Generate five Sanatan posts
+      - name: Generate Sanatan content
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python - <<'PY'
-          import os, requests, json
+          import os
+          import json
+          import requests
           from datetime import date
 
           key = os.environ["GEMINI_API_KEY"]
-          url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=" + key
+
+          url = (
+              "https://generativelanguage.googleapis.com/"
+              "v1beta/models/gemini-2.5-flash:generateContent"
+          )
 
           prompt = """
-          Create exactly five original Hindi Facebook posts for
-          Sanatan Ka Rahasya.
+          Create exactly five original Hindi Facebook posts
+          for Sanatan Ka Rahasya.
 
           Topics:
           1. Shiva and Mahakal devotion
@@ -46,37 +53,118 @@ jobs:
           4. Traditional Tantra knowledge
           5. Daily spiritual inspiration
 
-          Each post must have a title, engaging Hindi text,
-          and 3 relevant hashtags.
+          Each post needs:
+          title, engaging Hindi text, and 3 hashtags.
+
           Avoid false miracle claims and guaranteed solutions.
+
           Return only valid JSON:
-          {"posts":[{"title":"...","text":"...","hashtags":"..."}]}
+          {"posts":[
+          {"title":"...","text":"...","hashtags":"..."}
+          ]}
           """
 
           response = requests.post(
               url,
               params={"key": key},
-              json={"contents":[{"parts":[{"text":prompt}]}]},
-              timeout=90
+              json={
+                  "contents": [
+                      {"parts": [{"text": prompt}]}
+                  ],
+                  "generationConfig": {
+                      "responseMimeType": "application/json"
+                  }
+              },
+              timeout=120
           )
+
           response.raise_for_status()
+
           result = response.json()
-          text = result["candidates"][0]["content"]["parts"][0]["text"]
-          data = json.loads(text.strip().replace("```json","").replace("```","").strip())
+          output = result["candidates"][0]["content"]["parts"][0]["text"]
+          data = json.loads(output)
 
           assert len(data["posts"]) == 5
 
-          os.makedirs("generated", exist_ok=True)
-          with open("generated/daily-posts.json","w",encoding="utf-8") as f:
-              json.dump({"date":str(date.today()),**data},f,ensure_ascii=False,indent=2)
+          today = str(date.today())
 
-          print("Successfully generated five Sanatan posts!")
+          os.makedirs("generated", exist_ok=True)
+
+          with open(
+              "generated/daily-posts.json",
+              "w",
+              encoding="utf-8"
+          ) as f:
+              json.dump(
+                  {"date": today, **data},
+                  f,
+                  ensure_ascii=False,
+                  indent=2
+              )
+
+          prompts = []
+
+          for i, post in enumerate(data["posts"], 1):
+
+              image_prompt = f"""
+          Create a premium cinematic devotional image.
+
+          SUBJECT:
+          {post['title']}
+
+          SPIRITUAL CONTEXT:
+          {post['text']}
+
+          VISUAL STYLE:
+          Photorealistic Indian spiritual documentary.
+          Premium cinematic lighting.
+          Divine atmosphere.
+          Beautiful realistic composition.
+          Rich traditional Indian details.
+          Ultra detailed textures.
+          Professional photography quality.
+          Dramatic depth and natural colors.
+
+          IMPORTANT:
+          No text, no watermark, no logo.
+          No distorted faces.
+          Vertical 4:5 Facebook image composition.
+          """
+
+              prompts.append({
+                  "number": i,
+                  "title": post["title"],
+                  "google_flow_prompt": image_prompt.strip()
+              })
+
+          with open(
+              "generated/image-prompts.json",
+              "w",
+              encoding="utf-8"
+          ) as f:
+              json.dump(
+                  {
+                      "date": today,
+                      "prompts": prompts
+                  },
+                  f,
+                  ensure_ascii=False,
+                  indent=2
+              )
+
+          print("SUCCESS: Five Hindi posts generated!")
+          print("SUCCESS: Five Google Flow prompts generated!")
+
           PY
 
-      - name: Save generated posts
+      - name: Save generated content
         run: |
           git config user.name "Sanatan AI Bot"
           git config user.email "actions@github.com"
+
           git add generated/daily-posts.json
-          git diff --cached --quiet || git commit -m "Generate daily Sanatan posts"
+          git add generated/image-prompts.json
+
+          git diff --cached --quiet || git commit -m "Generate daily Sanatan content"
+
           git push
