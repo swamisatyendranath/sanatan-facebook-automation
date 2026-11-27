@@ -1,19 +1,82 @@
 
-name: Sanatan Daily Automation Test
+name: Sanatan AI Content Generator
 
 on:
   workflow_dispatch:
   schedule:
     - cron: '30 3 * * *'
 
-jobs:
-  automation-test:
-    runs-on: ubuntu-latest
+permissions:
+  contents: write
 
+jobs:
+  generate:
+    runs-on: ubuntu-latest
     steps:
-      - name: Start automation
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install requests
+        run: pip install requests
+
+      - name: Generate five Sanatan posts
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          echo "Har Har Mahadev!"
-          echo "Sanatan Ka Rahasya automation is running."
-          echo "First GitHub automation test successful."
-          
+          python - <<'PY'
+          import os, requests, json
+          from datetime import date
+
+          key = os.environ["GEMINI_API_KEY"]
+          url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + key
+
+          prompt = """
+          Create exactly five original Hindi Facebook posts for
+          Sanatan Ka Rahasya.
+
+          Topics:
+          1. Shiva and Mahakal devotion
+          2. Durga and Shakti worship
+          3. Hanuman devotion
+          4. Traditional Tantra knowledge
+          5. Daily spiritual inspiration
+
+          Each post must have a title, engaging Hindi text,
+          and 3 relevant hashtags.
+          Avoid false miracle claims and guaranteed solutions.
+          Return only valid JSON:
+          {"posts":[{"title":"...","text":"...","hashtags":"..."}]}
+          """
+
+          response = requests.post(
+              url,
+              params={"key": key},
+              json={"contents":[{"parts":[{"text":prompt}]}]},
+              timeout=90
+          )
+          response.raise_for_status()
+          result = response.json()
+          text = result["candidates"][0]["content"]["parts"][0]["text"]
+          data = json.loads(text.strip().replace("```json","").replace("```","").strip())
+
+          assert len(data["posts"]) == 5
+
+          os.makedirs("generated", exist_ok=True)
+          with open("generated/daily-posts.json","w",encoding="utf-8") as f:
+              json.dump({"date":str(date.today()),**data},f,ensure_ascii=False,indent=2)
+
+          print("Successfully generated five Sanatan posts!")
+          PY
+
+      - name: Save generated posts
+        run: |
+          git config user.name "Sanatan AI Bot"
+          git config user.email "actions@github.com"
+          git add generated/daily-posts.json
+          git diff --cached --quiet || git commit -m "Generate daily Sanatan posts"
+          git push
