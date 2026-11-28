@@ -3,14 +3,30 @@ name: Sanatan AI Content Generator
 
 on:
   workflow_dispatch:
+    inputs:
+      slot:
+        description: "Which post to publish"
+        required: true
+        type: choice
+        options:
+          - panchang
+          - mahadev
+          - hanuman
+          - durga
+          - sanatan
+
   schedule:
-    - cron: '30 3 * * *'
+    - cron: '30 1 * * *'
+    - cron: '30 4 * * *'
+    - cron: '30 7 * * *'
+    - cron: '30 11 * * *'
+    - cron: '30 14 * * *'
 
 permissions:
   contents: write
 
 jobs:
-  generate:
+  publish:
     runs-on: ubuntu-latest
 
     steps:
@@ -25,214 +41,164 @@ jobs:
       - name: Install requests
         run: pip install requests
 
-      - name: Generate Sanatan content
+      - name: Generate and publish one Hindi post
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          MANUAL_SLOT: ${{ inputs.slot }}
         run: |
           python - <<'PY'
           import os
           import json
           import requests
-          from datetime import date
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
 
-          key = os.environ["GEMINI_API_KEY"]
+          slots = {
+              "panchang": "दैनिक पंचांग",
+              "mahadev": "महादेव और महाकाल भक्ति",
+              "hanuman": "हनुमान भक्ति",
+              "durga": "माँ दुर्गा और शक्ति",
+              "sanatan": "सनातन ज्ञान और आध्यात्मिक प्रेरणा"
+          }
 
-          url = (
+          schedule_slots = {
+              "30 1 * * *": "panchang",
+              "30 4 * * *": "mahadev",
+              "30 7 * * *": "hanuman",
+              "30 11 * * *": "durga",
+              "30 14 * * *": "sanatan"
+          }
+
+          slot = os.environ.get("MANUAL_SLOT") or schedule_slots.get(
+              os.environ.get("EVENT_SCHEDULE", "")
+          )
+
+          if slot not in slots:
+              raise ValueError("Unknown publishing slot")
+
+          now = datetime.now(ZoneInfo("Asia/Kolkata"))
+          today = now.strftime("%d-%m-%Y")
+
+          if slot == "panchang":
+              instructions = """
+              दिल्ली के लिए दैनिक पंचांग पोस्ट बनाओ।
+              तिथि, नक्षत्र, योग, सूर्योदय, सूर्यास्त और राहुकाल
+              तभी लिखो जब उनकी सही जानकारी उपलब्ध हो।
+              कोई पंचांग तथ्य अनुमान से मत बनाओ।
+              अनुपलब्ध जानकारी को स्पष्ट रूप से अनुपलब्ध लिखो।
+              """
+          else:
+              instructions = f"""
+              विषय: {slots[slot]}
+              भक्तिपूर्ण, मौलिक और रोचक हिंदी पोस्ट लिखो।
+              """
+
+          prompt = f"""
+          तुम Sanatan Ka Rahasya के हिंदी सोशल मीडिया लेखक हो।
+
+          तारीख: {today}
+          स्थान: दिल्ली, भारत
+          भाषा: केवल हिंदी देवनागरी।
+
+          {instructions}
+
+          एक पोस्ट तैयार करो।
+          शीर्षक, मुख्य विवरण, 5 प्रासंगिक हैशटैग और
+          एक छोटा पिन कमेंट लिखो।
+
+          झूठे चमत्कार, गलत धार्मिक दावे और गारंटी मत देना।
+          अंग्रेज़ी में कोई सामग्री मत लिखना।
+
+          केवल JSON दो:
+          {{
+            "title": "...",
+            "text": "...",
+            "hashtags": "...",
+            "pinned_comment": "..."
+          }}
+          """
+
+          api = (
               "https://generativelanguage.googleapis.com/"
               "v1beta/models/gemini-3.5-flash-lite:generateContent"
           )
 
-          prompt = """
-          Create exactly five original Hindi Facebook posts
-          for Sanatan Ka Rahasya.
-
-          Topics:
-          1. Shiva and Mahakal devotion
-          2. Durga and Shakti worship
-          3. Hanuman devotion
-          4. Traditional Tantra knowledge
-          5. Daily spiritual inspiration
-
-          Each post needs:
-          title, engaging Hindi text, and 3 hashtags.
-
-          Avoid false miracle claims and guaranteed solutions.
-
-          Return only valid JSON:
-          {"posts":[
-          {"title":"...","text":"...","hashtags":"..."}
-          ]}
-          """
-
           response = requests.post(
-              url,
-              params={"key": key},
+              api,
+              params={"key": os.environ["GEMINI_API_KEY"]},
               json={
                   "contents": [
                       {"parts": [{"text": prompt}]}
                   ],
                   "generationConfig": {
-                      "responseMimeType": "application/json",
-                      "responseSchema": {
-                          "type": "OBJECT",
-                          "properties": {
-                              "posts": {
-                                  "type": "ARRAY",
-                                  "items": {
-                                      "type": "OBJECT",
-                                      "properties": {
-                                          "title": {"type": "STRING"},
-                                          "text": {"type": "STRING"},
-                                          "hashtags": {"type": "STRING"}
-                                      },
-                                      "required": ["title", "text", "hashtags"]
-                                  }
-                              }
-                          },
-                          "required": ["posts"]
-                      }
+                      "responseMimeType": "application/json"
                   }
               },
               timeout=120
           )
-            
-          
 
           response.raise_for_status()
-
           result = response.json()
-          output = result["candidates"][0]["content"]["parts"][0]["text"].strip()
+          output = result["candidates"][0]["content"]["parts"][0]["text"]
+          post = json.loads(output)
 
-          if output.startswith("```"):
-              output = output.split("\n", 1)[1]
-              output = output.rsplit("```", 1)[0].strip()
+          required = ["title", "text", "hashtags", "pinned_comment"]
+          for field in required:
+              if not post.get(field):
+                  raise ValueError(f"Missing field: {field}")
 
-          data = json.loads(output)
-          
+          message = (
+              post["title"] + "\n\n" +
+              post["text"] + "\n\n" +
+              post["hashtags"]
+          )
 
-          assert len(data["posts"]) == 5
+          page_id = "1528457077014340"
+          facebook_url = (
+              f"https://graph.facebook.com/v27.0/{page_id}/feed"
+          )
 
-          today = str(date.today())
+          published = requests.post(
+              facebook_url,
+              data={
+                  "message": message,
+                  "access_token": os.environ["PAGE_ACCESS_TOKEN"]
+              },
+              timeout=60
+          )
+
+          if not published.ok:
+              print(published.text)
+              published.raise_for_status()
+
+          post_id = published.json()["id"]
 
           os.makedirs("generated", exist_ok=True)
 
-          with open(
-              "generated/daily-posts.json",
-              "w",
-              encoding="utf-8"
-          ) as f:
-              json.dump(
-                  {"date": today, **data},
-                  f,
-                  ensure_ascii=False,
-                  indent=2
-              )
+          record = {
+              "date": today,
+              "slot": slot,
+              "post": post,
+              "facebook_post_id": post_id
+          }
 
-          prompts = []
+          filename = f"generated/{today}-{slot}.json"
 
-          for i, post in enumerate(data["posts"], 1):
+          with open(filename, "w", encoding="utf-8") as file:
+              json.dump(record, file, ensure_ascii=False, indent=2)
 
-              image_prompt = f"""
-          Create a premium cinematic devotional image.
-
-          SUBJECT:
-          {post['title']}
-
-          SPIRITUAL CONTEXT:
-          {post['text']}
-
-          VISUAL STYLE:
-          Photorealistic Indian spiritual documentary.
-          Premium cinematic lighting.
-          Divine atmosphere.
-          Beautiful realistic composition.
-          Rich traditional Indian details.
-          Ultra detailed textures.
-          Professional photography quality.
-          Dramatic depth and natural colors.
-
-          IMPORTANT:
-          No text, no watermark, no logo.
-          No distorted faces.
-          Vertical 4:5 Facebook image composition.
-          """
-
-              prompts.append({
-                  "number": i,
-                  "title": post["title"],
-                  "google_flow_prompt": image_prompt.strip()
-              })
-
-          with open(
-              "generated/image-prompts.json",
-              "w",
-              encoding="utf-8"
-          ) as f:
-              json.dump(
-                  {
-                      "date": today,
-                      "prompts": prompts
-                  },
-                  f,
-                  ensure_ascii=False,
-                  indent=2
-              )
-
-          print("SUCCESS: Five Hindi posts generated!")
-          print("SUCCESS: Five Google Flow prompts generated!")
-
+          print("SUCCESS:", slots[slot])
+          print("Facebook post ID:", post_id)
+          print("Saved:", filename)
           PY
 
-      - name: Save generated content
+      - name: Save publishing record
         run: |
           git config user.name "Sanatan AI Bot"
           git config user.email "actions@github.com"
-
-          git add generated/daily-posts.json
-          git add generated/image-prompts.json
-
-          git diff --cached --quiet || git commit -m "Generate daily Sanatan content"
-
+          git add generated/
+          git diff --cached --quiet || git commit -m "Save daily post"
           git push
-
-          
-    
-          import os
-          import json
-          import time
-          import requests
-
-          page_id = "1528457077014340"
-          token = os.environ["PAGE_ACCESS_TOKEN"]
-
-          with open("generated/daily-posts.json", encoding="utf-8") as f:
-              data = json.load(f)
-
-          url = f"https://graph.facebook.com/v27.0/{page_id}/feed"
-
-          for i, post in enumerate(data["posts"], 1):
-              message = (
-                  post["title"] + "\n\n" +
-                  post["text"] + "\n\n" +
-                  post["hashtags"]
-              )
-
-              response = requests.post(
-                  url,
-                  data={
-                      "message": message,
-                      "access_token": token
-                  },
-                  timeout=60
-              )
-
-              if not response.ok:
-                  print("Facebook error:", response.text)
-                  response.raise_for_status()
-
-              print(f"SUCCESS: Post {i} published:", response.json().get("id"))
-              time.sleep(3)
-
-          print("All five Facebook posts published!")
-          PY
           
