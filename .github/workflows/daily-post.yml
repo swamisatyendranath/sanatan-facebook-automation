@@ -186,7 +186,7 @@ jobs:
               # 3. आपकी असली फोटो से पोस्टर बनाएँ
               # --------------------------------
 
-              photo_path = "assets/file_000000007b188211aa5f9196c1a4b353.webp"
+              photo_path = "assets/file_00000007b188211aa5f9196c1a4b353.webp"
               print("WORKING DIRECTORY:", os.getcwd())
               print("ASSETS CONTENTS:", os.listdir("assets") if os.path.isdir("assets") else "assets folder missing")
               print("PHOTO EXISTS:", os.path.isfile(photo_path))
