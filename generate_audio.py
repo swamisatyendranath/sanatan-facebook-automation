@@ -2,11 +2,11 @@
 import os
 import json
 from pathlib import Path
-from datetime import date
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from google import genai
 
-# Daily Sanskrit mantra schedule
 MANTRAS = {
     0: {
         "deity": "भगवान शिव",
@@ -38,16 +38,19 @@ MANTRAS = {
     }
 }
 
+
 def main():
     api_key = os.environ.get("GEMINI_API_KEY")
+
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY secret is missing.")
 
-    today = date.today()
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
     selected = MANTRAS[today.weekday()]
 
-    print("Today's deity:", selected["deity"])
-    print("Today's Sanskrit mantra:", selected["mantra"])
+    print("Date:", today)
+    print("Deity:", selected["deity"])
+    print("Mantra:", selected["mantra"])
 
     client = genai.Client(api_key=api_key)
 
@@ -59,10 +62,12 @@ def main():
                 "text": selected["mantra"],
                 "speech_metadata": {
                     "style": (
-                        "Deep, calm, mature male devotional Sanskrit chanting. "
-                        "Traditional Indian spiritual atmosphere, slow and clear "
-                        "pronunciation, reverent tone, gentle pauses. "
-                        "Do not add or change any words."
+                        "Deep, calm, mature male Sanskrit devotional chanting. "
+                        "Traditional Indian temple atmosphere. "
+                        "Slow, clear and accurate Sanskrit pronunciation. "
+                        "Reverent tone with gentle pauses. "
+                        "Speak only the exact Sanskrit mantra provided. "
+                        "Do not add, translate or change any words."
                     )
                 }
             }]
@@ -77,7 +82,22 @@ def main():
         }
     )
 
-    audio_data = response.candidates[0].content.parts[0].inline_data.data
+    audio_data = None
+
+    for candidate in response.candidates or []:
+        if not candidate.content:
+            continue
+
+        for part in candidate.content.parts or []:
+            if part.inline_data and part.inline_data.data:
+                audio_data = part.inline_data.data
+                break
+
+        if audio_data:
+            break
+
+    if not audio_data:
+        raise RuntimeError("Gemini did not return audio data.")
 
     output_dir = Path("generated")
     output_dir.mkdir(exist_ok=True)
@@ -98,6 +118,7 @@ def main():
     )
 
     print("MANTRA AUDIO CREATED:", audio_file)
+
 
 if __name__ == "__main__":
     main()
