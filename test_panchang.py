@@ -20,8 +20,7 @@ params = {
     "lat": 28.6139,
     "lon": 77.2090,
     "tz": "Asia/Kolkata",
-    "lang": "hi",
-    "include": "timings"
+    "lang": "hi"
 }
 
 response = requests.get(
@@ -31,7 +30,10 @@ response = requests.get(
     timeout=30
 )
 
-response.raise_for_status()
+if not response.ok:
+    print("API ERROR:", response.status_code)
+    print("DETAIL:", response.text)
+    response.raise_for_status()
 
 data = response.json()
 
