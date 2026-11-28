@@ -1,0 +1,39 @@
+
+import os
+import requests
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+today = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+
+url = "https://api.tathaastuapi.com/v1/panchang"
+
+headers = {
+    "X-API-Key": os.environ["SANATAN_PANCHANG_API_KEY"]
+}
+
+params = {
+    "date": today,
+    "lat": 28.6139,
+    "lon": 77.2090,
+    "tz": "Asia/Kolkata",
+    "lang": "hi"
+}
+
+response = requests.get(
+    url,
+    headers=headers,
+    params=params,
+    timeout=30
+)
+
+response.raise_for_status()
+data = response.json()
+
+print("दिल्ली का दैनिक पंचांग")
+print("तारीख:", data.get("date"))
+print("तिथि:", data.get("tithi", {}).get("name_local") or data.get("tithi", {}).get("name"))
+print("नक्षत्र:", data.get("nakshatra", {}).get("name_local") or data.get("nakshatra", {}).get("name"))
+print("योग:", data.get("yoga", {}).get("name_local") or data.get("yoga", {}).get("name"))
+print("सूर्योदय:", data.get("timings", {}).get("sunrise"))
+print("सूर्यास्त:", data.get("timings", {}).get("sunset"))
