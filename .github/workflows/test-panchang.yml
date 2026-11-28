@@ -1,1 +1,26 @@
 
+name: Test Delhi Panchang API
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-panchang:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Test Panchang API
+        env:
+          SANATAN_PANCHANG_API_KEY: ${{ secrets.SANATAN_PANCHANG_API_KEY }}
+        run: |
+          python -m pip install requests
+          python test_panchang.py
+
