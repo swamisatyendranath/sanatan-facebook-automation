@@ -468,61 +468,33 @@ jobs:
 
           message += post["hashtags"]
 
-          # -----------------------------------------
-          # 5. PUBLISH FACEBOOK PHOTO OR TEXT POST
-          # -----------------------------------------
+          
+# -----------------------------------------
+# 5. PUBLISH TEXT POSTS ONLY FOR NON-PANCHANG SLOTS
+# -----------------------------------------
 
-          graph_url = (
-              f"https://graph.facebook.com/{GRAPH_VERSION}"
-          )
+graph_url = f"https://graph.facebook.com/{GRAPH_VERSION}"
 
-          if image_path:
-              with open(image_path, "rb") as photo_file:
-                  photo_response = requests.post(
-                      f"{graph_url}/{PAGE_ID}/photos",
-                      data={
-                          "published": "false",
-                          "access_token": token
-                      },
-                      files={"source": photo_file},
-                      timeout=120
-                  )
+if slot != "panchang":
+    published = requests.post(
+        f"{graph_url}/{PAGE_ID}/feed",
+        data={
+            "message": message,
+            "access_token": token
+        },
+        timeout=60
+    )
 
-              if not photo_response.ok:
-                  print("PHOTO UPLOAD ERROR:", photo_response.text)
-                  photo_response.raise_for_status()
+    if not published.ok:
+        print("FACEBOOK POST ERROR:", published.text)
+        published.raise_for_status()
 
-              photo_id = photo_response.json()["id"]
+    facebook_post_id = published.json()["id"]
+    print("FACEBOOK TEXT POST PUBLISHED:", facebook_post_id)
 
-              published = requests.post(
-                  f"{graph_url}/{PAGE_ID}/feed",
-                  data={
-                      "message": message,
-                      "attached_media[0]": json.dumps({
-                          "media_fbid": photo_id
-                      }),
-                      "access_token": token
-                  },
-                  timeout=60
-              )
+else:
+    print("PANCHANG PHOTO POST SKIPPED — REEL ONLY")
 
-          else:
-              published = requests.post(
-                  f"{graph_url}/{PAGE_ID}/feed",
-                  data={
-                      "message": message,
-                      "access_token": token
-                  },
-                  timeout=60
-              )
-
-          if not published.ok:
-              print("FACEBOOK POST ERROR:", published.text)
-              published.raise_for_status()
-
-          facebook_post_id = published.json()["id"]
-
-          print("FACEBOOK POST PUBLISHED:", facebook_post_id)
 
           # -----------------------------------------
           # 6. CREATE AND PUBLISH PANCHANG REEL
