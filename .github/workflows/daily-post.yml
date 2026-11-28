@@ -467,34 +467,33 @@ jobs:
               message += panchang_text + "\n\n"
 
           message += post["hashtags"]
-
           
-# -----------------------------------------
-# 5. PUBLISH TEXT POSTS ONLY FOR NON-PANCHANG SLOTS
-# -----------------------------------------
+          # -----------------------------------------
+          # 5. PUBLISH TEXT POSTS ONLY FOR NON-PANCHANG
+          # -----------------------------------------
 
-graph_url = f"https://graph.facebook.com/{GRAPH_VERSION}"
+          graph_url = f"https://graph.facebook.com/{GRAPH_VERSION}"
 
-if slot != "panchang":
-    published = requests.post(
-        f"{graph_url}/{PAGE_ID}/feed",
-        data={
-            "message": message,
-            "access_token": token
-        },
-        timeout=60
-    )
+          if slot != "panchang":
+              published = requests.post(
+                  f"{graph_url}/{PAGE_ID}/feed",
+                  data={
+                      "message": message,
+                      "access_token": token
+                  },
+                  timeout=60
+              )
 
-    if not published.ok:
-        print("FACEBOOK POST ERROR:", published.text)
-        published.raise_for_status()
+              if not published.ok:
+                  print("FACEBOOK POST ERROR:", published.text)
+                  published.raise_for_status()
 
-    facebook_post_id = published.json()["id"]
-    print("FACEBOOK TEXT POST PUBLISHED:", facebook_post_id)
+              facebook_post_id = published.json()["id"]
+              print("FACEBOOK TEXT POST PUBLISHED:", facebook_post_id)
 
-else:
-    print("PANCHANG PHOTO POST SKIPPED — REEL ONLY")
-
+          else:
+              print("PANCHANG PHOTO POST SKIPPED — REEL ONLY")
+              
 
           # -----------------------------------------
           # 6. CREATE AND PUBLISH PANCHANG REEL
