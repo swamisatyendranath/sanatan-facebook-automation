@@ -168,3 +168,49 @@ jobs:
           git diff --cached --quiet || git commit -m "Generate daily Sanatan content"
 
           git push
+
+          
+      - name: Publish five posts to Facebook
+        env:
+          PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          import time
+          import requests
+
+          page_id = "1528457077014340"
+          token = os.environ["PAGE_ACCESS_TOKEN"]
+
+          with open("generated/daily-posts.json", encoding="utf-8") as f:
+              data = json.load(f)
+
+          url = f"https://graph.facebook.com/v27.0/{page_id}/feed"
+
+          for i, post in enumerate(data["posts"], 1):
+              message = (
+                  post["title"] + "\n\n" +
+                  post["text"] + "\n\n" +
+                  post["hashtags"]
+              )
+
+              response = requests.post(
+                  url,
+                  data={
+                      "message": message,
+                      "access_token": token
+                  },
+                  timeout=60
+              )
+
+              if not response.ok:
+                  print("Facebook error:", response.text)
+                  response.raise_for_status()
+
+              print(f"SUCCESS: Post {i} published:", response.json().get("id"))
+              time.sleep(3)
+
+          print("All five Facebook posts published!")
+          PY
+          
