@@ -1,115 +1,655 @@
 
-import os
-import glob
-import math
-import shutil
-import subprocess
-from PIL import Image, ImageDraw, ImageFilter
+name: Sanatan AI Content Generator
 
-WIDTH = 1080
-HEIGHT = 1920
-FPS = 30
-DURATION = 30
+on:
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "Which post to publish"
+        required: true
+        type: choice
+        options:
+          - panchang
+          - mahadev
+          - hanuman
+          - durga
+          - sanatan
 
-def run(command):
-    subprocess.run(command, check=True)
+  schedule:
+    - cron: '30 1 * * *'
+    - cron: '30 4 * * *'
+    - cron: '30 7 * * *'
+    - cron: '30 11 * * *'
+    - cron: '30 14 * * *'
 
-def create_particles(path):
-    frames = []
-    count = 60
-    particles = []
+permissions:
+  contents: write
 
-    for i in range(65):
-        particles.append({
-            "x": (i * 137) % WIDTH,
-            "y": (i * 263) % HEIGHT,
-            "speed": 1 + (i % 4),
-            "size": 2 + (i % 5)
-        })
+jobs:
+  publish:
+    runs-on: ubuntu-latest
 
-    for frame_no in range(count):
-        layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(layer)
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-        for p in particles:
-            x = p["x"]
-            y = (p["y"] - frame_no * p["speed"] * 2) % HEIGHT
-            r = p["size"]
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
-            draw.ellipse(
-                (x-r, y-r, x+r, y+r),
-                fill=(255, 204, 105, 190)
-            )
+      - name: Install dependencies and Hindi font
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests pillow
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core
 
-        layer = layer.filter(ImageFilter.GaussianBlur(1))
-        frames.append(layer)
+      - name: Generate and publish Hindi post
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+          SANATAN_PANCHANG_API_KEY: ${{ secrets.SANATAN_PANCHANG_API_KEY }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          MANUAL_SLOT: ${{ inputs.slot }}
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          import glob
+          import time
+          import requests
+          import subprocess
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-    frames[0].save(
-        path,
-        save_all=True,
-        append_images=frames[1:],
-        duration=100,
-        loop=0,
-        disposal=2
-    )
+          IST = ZoneInfo("Asia/Kolkata")
+          GRAPH_VERSION = "v27.0"
+          PAGE_ID = "1528457077014340"
 
-def main():
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("FFmpeg is not installed")
+          slots = {
+              "panchang": "दैनिक पंचांग",
+              "mahadev": "महादेव और महाकाल भक्ति",
+              "hanuman": "हनुमान भक्ति",
+              "durga": "माँ दुर्गा और शक्ति",
+              "sanatan": "सनातन ज्ञान और आध्यात्मिक प्रेरणा"
+          }
 
-    images = sorted(glob.glob("generated/*-panchang.jpg"))
+          schedule_slots = {
+              "30 1 * * *": "panchang",
+              "30 4 * * *": "mahadev",
+              "30 7 * * *": "hanuman",
+              "30 11 * * *": "durga",
+              "30 14 * * *": "sanatan"
+          }
 
-    if not images:
-        raise FileNotFoundError("Panchang poster not found")
+          slot = os.environ.get("MANUAL_SLOT") or schedule_slots.get(
+              os.environ.get("EVENT_SCHEDULE", "")
+          )
 
-    poster = images[-1]
-    output = poster.replace("-panchang.jpg", "-reel.mp4")
+          if slot not in slots:
+              raise ValueError("Unknown publishing slot: " + str(slot))
 
-    os.makedirs("generated", exist_ok=True)
-    particle_file = "generated/golden-particles.gif"
+          now = datetime.now(IST)
+          today = now.strftime("%Y-%m-%d")
+          display_date = now.strftime("%d-%m-%Y")
 
-    create_particles(particle_file)
+          token = os.environ.get("PAGE_ACCESS_TOKEN")
+          gemini_key = os.environ.get("GEMINI_API_KEY")
 
-    print("Creating premium cinematic reel...")
+          if not token:
+              raise ValueError("Facebook Page token missing")
 
-    filters = (
-        "[0:v]split=2[bg0][fg0];"
-        "[bg0]scale=1080:1920:force_original_aspect_ratio=increase,"
-        "crop=1080:1920,boxblur=35:12,"
-        "eq=brightness=-0.25:saturation=1.35[bg];"
-        "[fg0]scale=1000:1250:force_original_aspect_ratio=decrease,"
-        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,"
-        "zoompan=z='min(zoom+0.00035,1.08)':"
-        "x='iw/2-(iw/zoom/2)':"
-        "y='ih/2-(ih/zoom/2)':"
-        "d=900:s=1080x1920:fps=30,"
-        "format=yuv420p[fg];"
-        "[bg][fg]overlay=0:0[base];"
-        "[1:v]scale=1080:1920,format=rgba[particles];"
-        "[base][particles]overlay=shortest=1,"
-        "vignette=PI/5,format=yuv420p[out]"
-    )
+          if not gemini_key:
+              raise ValueError("Gemini API key missing")
 
-    run([
-        "ffmpeg", "-y",
-        "-loop", "1",
-        "-framerate", str(FPS),
-        "-i", poster,
-        "-stream_loop", "-1",
-        "-i", particle_file,
-        "-filter_complex", filters,
-        "-map", "[out]",
-        "-t", str(DURATION),
-        "-r", str(FPS),
-        "-c:v", "libx264",
-        "-preset", "ultrafast",
-        "-crf", "20",
-        "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart",
-        output
-    ])
+          os.makedirs("generated", exist_ok=True)
 
-    print("REEL CREATED:", output)
+          panchang_text = ""
+          image_path = None
+          reel_path = None
+          reel_video_id = None
+          facebook_post_id = None
 
-if __name__ == "__main__":
-    main()
+          # -----------------------------------------
+          # 1. FETCH REAL PANCHANG
+          # -----------------------------------------
+
+          if slot == "panchang":
+
+              api_key = os.environ.get("SANATAN_PANCHANG_API_KEY")
+
+              if not api_key:
+                  raise ValueError("Panchang API Secret missing")
+
+              panchang_response = requests.get(
+                  "https://api.tathaastuapi.com/v1/panchang",
+                  headers={"X-API-Key": api_key},
+                  params={
+                      "date": today,
+                      "lat": 28.6139,
+                      "lon": 77.2090,
+                      "tz": "Asia/Kolkata",
+                      "lang": "hi"
+                  },
+                  timeout=30
+              )
+
+              panchang_response.raise_for_status()
+              panchang = panchang_response.json()
+
+              def get_name(section):
+                  if not isinstance(section, dict):
+                      return "उपलब्ध नहीं"
+                  return (
+                      section.get("name_local")
+                      or section.get("name")
+                      or "उपलब्ध नहीं"
+                  )
+
+              vara = get_name(panchang.get("vara"))
+              tithi = get_name(panchang.get("tithi"))
+              nakshatra = get_name(panchang.get("nakshatra"))
+              yoga = get_name(panchang.get("yoga"))
+              karana = get_name(panchang.get("karana"))
+
+              # -----------------------------------------
+              # 2. SUNRISE AND SUNSET
+              # -----------------------------------------
+
+              sun_response = requests.get(
+                  "https://api.sunrise-sunset.org/json",
+                  params={
+                      "lat": 28.6139,
+                      "lng": 77.2090,
+                      "date": today,
+                      "formatted": 0
+                  },
+                  timeout=30
+              )
+
+              sun_response.raise_for_status()
+              sun_data = sun_response.json()
+
+              if sun_data.get("status") != "OK":
+                  raise ValueError("Sunrise-Sunset API failed")
+
+              timings = sun_data["results"]
+
+              def local_time(value):
+                  dt = datetime.fromisoformat(
+                      value.replace("Z", "+00:00")
+                  )
+                  return dt.astimezone(IST).strftime("%I:%M %p")
+
+              sunrise = local_time(timings["sunrise"])
+              sunset = local_time(timings["sunset"])
+
+              panchang_text = (
+                  "दैनिक पंचांग - दिल्ली\n"
+                  f"तारीख: {display_date}\n"
+                  "स्थान: दिल्ली\n\n"
+                  f"वार: {vara}\n"
+                  f"तिथि: {tithi}\n"
+                  f"नक्षत्र: {nakshatra}\n"
+                  f"योग: {yoga}\n"
+                  f"करण: {karana}\n\n"
+                  f"सूर्योदय: {sunrise}\n"
+                  f"सूर्यास्त: {sunset}\n\n"
+                  "पंचांग स्रोत: TathaAstu Panchang\n"
+                  "सूर्योदय-सूर्यास्त स्रोत: Sunrise-Sunset.org"
+              )
+
+              # -----------------------------------------
+              # 3. CREATE PANCHANG POSTER
+              # -----------------------------------------
+
+              photo_path = (
+                  "assets/file_00000007b188211aa5f9196c1a4b353.webp"
+              )
+
+              print("WORKING DIRECTORY:", os.getcwd())
+              print("PHOTO EXISTS:", os.path.isfile(photo_path))
+
+              if not os.path.isfile(photo_path):
+                  raise FileNotFoundError(
+                      "Original photo not found: " + photo_path
+                  )
+
+              font_files = glob.glob(
+                  "/usr/share/fonts/**/*Devanagari*Regular.ttf",
+                  recursive=True
+              )
+
+              if not font_files:
+                  raise FileNotFoundError(
+                      "Hindi Devanagari font not found"
+                  )
+
+              font_path = font_files[0]
+
+              def font(size):
+                  return ImageFont.truetype(font_path, size)
+
+              W, H = 1080, 1350
+
+              poster = Image.new("RGB", (W, H))
+              pixels = poster.load()
+
+              for y in range(H):
+                  for x in range(W):
+                      glow = max(
+                          0,
+                          1 - (
+                              ((x - 540) ** 2 + (y - 400) ** 2)
+                              ** 0.5
+                          ) / 950
+                      )
+
+                      pixels[x, y] = (
+                          int(12 + 20 * glow),
+                          int(10 + 12 * glow),
+                          int(35 + 28 * glow)
+                      )
+
+              draw = ImageDraw.Draw(poster)
+
+              gold = (238, 195, 105)
+              cream = (255, 245, 220)
+              muted = (210, 205, 190)
+
+              draw.rounded_rectangle(
+                  (25, 25, 1055, 1325),
+                  radius=30,
+                  outline=gold,
+                  width=5
+              )
+
+              draw.text(
+                  (540, 65),
+                  "दैनिक पंचांग",
+                  font=font(68),
+                  fill=gold,
+                  anchor="mm"
+              )
+
+              draw.text(
+                  (540, 145),
+                  "सनातन का रहस्य",
+                  font=font(37),
+                  fill=cream,
+                  anchor="mm"
+              )
+
+              draw.text(
+                  (540, 205),
+                  f"दिल्ली | {display_date}",
+                  font=font(34),
+                  fill=muted,
+                  anchor="mm"
+              )
+
+              original = Image.open(photo_path).convert("RGB")
+              photo = ImageOps.contain(original, (760, 570))
+
+              photo_x = (W - photo.width) // 2
+              photo_y = 260
+
+              draw.rounded_rectangle(
+                  (
+                      photo_x - 8,
+                      photo_y - 8,
+                      photo_x + photo.width + 8,
+                      photo_y + photo.height + 8
+                  ),
+                  radius=20,
+                  outline=gold,
+                  width=5
+              )
+
+              poster.paste(photo, (photo_x, photo_y))
+
+              draw.text(
+                  (540, 880),
+                  f"वार: {vara}    तिथि: {tithi}",
+                  font=font(34),
+                  fill=cream,
+                  anchor="mm"
+              )
+
+              draw.text(
+                  (540, 945),
+                  f"नक्षत्र: {nakshatra}",
+                  font=font(34),
+                  fill=cream,
+                  anchor="mm"
+              )
+
+              draw.text(
+                  (540, 1005),
+                  f"योग: {yoga}    करण: {karana}",
+                  font=font(31),
+                  fill=cream,
+                  anchor="mm"
+              )
+
+              draw.rounded_rectangle(
+                  (65, 1055, 1015, 1190),
+                  radius=22,
+                  fill=(35, 30, 55),
+                  outline=gold,
+                  width=3
+              )
+
+              draw.text(
+                  (540, 1095),
+                  f"सूर्योदय: {sunrise}",
+                  font=font(42),
+                  fill=gold,
+                  anchor="mm"
+              )
+
+              draw.text(
+                  (540, 1150),
+                  f"सूर्यास्त: {sunset}",
+                  font=font(42),
+                  fill=gold,
+                  anchor="mm"
+              )
+
+              draw.text(
+                  (540, 1255),
+                  "हर हर महादेव",
+                  font=font(42),
+                  fill=gold,
+                  anchor="mm"
+              )
+
+              image_path = f"generated/{today}-panchang.jpg"
+
+              poster.save(
+                  image_path,
+                  "JPEG",
+                  quality=95
+              )
+
+              print("PANCHANG IMAGE CREATED:", image_path)
+
+          # -----------------------------------------
+          # 4. GENERATE HINDI CONTENT WITH GEMINI
+          # -----------------------------------------
+
+          if slot == "panchang":
+              instructions = """
+              दैनिक पंचांग के लिए छोटा, सुंदर और भक्तिपूर्ण
+              हिंदी परिचय लिखो। दिए गए पंचांग तथ्यों को मत बदलो।
+              """
+          else:
+              instructions = f"""
+              विषय: {slots[slot]}
+              भक्तिपूर्ण, मौलिक और रोचक हिंदी पोस्ट लिखो।
+              """
+
+          prompt = f"""
+          तुम Sanatan Ka Rahasya के हिंदी सोशल मीडिया लेखक हो।
+
+          तारीख: {display_date}
+          भाषा: केवल हिंदी देवनागरी।
+
+          {instructions}
+
+          एक पोस्ट तैयार करो।
+          शीर्षक, मुख्य विवरण, 5 प्रासंगिक हैशटैग और
+          एक छोटा पिन कमेंट लिखो।
+
+          झूठे चमत्कार और गलत धार्मिक दावे मत देना।
+
+          केवल JSON दो:
+          {{
+            "title": "...",
+            "text": "...",
+            "hashtags": "...",
+            "pinned_comment": "..."
+          }}
+          """
+
+          gemini_url = (
+              "https://generativelanguage.googleapis.com/"
+              "v1beta/models/gemini-2.5-flash:generateContent"
+          )
+
+          response = requests.post(
+              gemini_url,
+              params={"key": gemini_key},
+              json={
+                  "contents": [
+                      {"parts": [{"text": prompt}]}
+                  ],
+                  "generationConfig": {
+                      "responseMimeType": "application/json"
+                  }
+              },
+              timeout=120
+          )
+
+          if not response.ok:
+              print("GEMINI ERROR:", response.text)
+              response.raise_for_status()
+
+          result = response.json()
+          output = (
+              result["candidates"][0]["content"]["parts"][0]["text"]
+              .strip()
+          )
+
+          if output.startswith("```"):
+              output = output.split("\n", 1)[1]
+              output = output.rsplit("```", 1)[0].strip()
+
+          post = json.loads(output)
+
+          for field in [
+              "title",
+              "text",
+              "hashtags",
+              "pinned_comment"
+          ]:
+              if not post.get(field):
+                  raise ValueError("Missing Gemini field: " + field)
+
+          message = (
+              post["title"] + "\n\n" +
+              post["text"] + "\n\n"
+          )
+
+          if slot == "panchang":
+              message += panchang_text + "\n\n"
+
+          message += post["hashtags"]
+
+          # -----------------------------------------
+          # 5. PUBLISH FACEBOOK PHOTO OR TEXT POST
+          # -----------------------------------------
+
+          graph_url = (
+              f"https://graph.facebook.com/{GRAPH_VERSION}"
+          )
+
+          if image_path:
+              with open(image_path, "rb") as photo_file:
+                  photo_response = requests.post(
+                      f"{graph_url}/{PAGE_ID}/photos",
+                      data={
+                          "published": "false",
+                          "access_token": token
+                      },
+                      files={"source": photo_file},
+                      timeout=120
+                  )
+
+              if not photo_response.ok:
+                  print("PHOTO UPLOAD ERROR:", photo_response.text)
+                  photo_response.raise_for_status()
+
+              photo_id = photo_response.json()["id"]
+
+              published = requests.post(
+                  f"{graph_url}/{PAGE_ID}/feed",
+                  data={
+                      "message": message,
+                      "attached_media[0]": json.dumps({
+                          "media_fbid": photo_id
+                      }),
+                      "access_token": token
+                  },
+                  timeout=60
+              )
+
+          else:
+              published = requests.post(
+                  f"{graph_url}/{PAGE_ID}/feed",
+                  data={
+                      "message": message,
+                      "access_token": token
+                  },
+                  timeout=60
+              )
+
+          if not published.ok:
+              print("FACEBOOK POST ERROR:", published.text)
+              published.raise_for_status()
+
+          facebook_post_id = published.json()["id"]
+
+          print("FACEBOOK POST PUBLISHED:", facebook_post_id)
+
+          # -----------------------------------------
+          # 6. CREATE AND PUBLISH PANCHANG REEL
+          # -----------------------------------------
+
+          if slot == "panchang":
+
+              reel_script = "make_reel.py"
+
+              if not os.path.isfile(reel_script):
+                  raise FileNotFoundError(
+                      "make_reel.py is missing from repository root"
+                  )
+
+              print("STARTING REEL RENDER")
+
+              subprocess.run(
+                  ["python", reel_script],
+                  check=True,
+                  timeout=900
+              )
+
+              reel_path = f"generated/{today}-reel.mp4"
+
+              if not os.path.isfile(reel_path):
+                  raise FileNotFoundError(
+                      "Reel MP4 was not created: " + reel_path
+                  )
+
+              reel_size = os.path.getsize(reel_path)
+
+              if reel_size < 100000:
+                  raise ValueError("Generated Reel file is too small")
+
+              print("REEL CREATED:", reel_path)
+              print("REEL SIZE:", reel_size)
+
+              # Start Reel upload session
+              start_response = requests.post(
+                  f"{graph_url}/{PAGE_ID}/video_reels",
+                  data={
+                      "upload_phase": "start",
+                      "access_token": token
+                  },
+                  timeout=60
+              )
+
+              if not start_response.ok:
+                  print("REEL START ERROR:", start_response.text)
+                  start_response.raise_for_status()
+
+              start_data = start_response.json()
+
+              reel_video_id = start_data.get("video_id")
+              upload_url = start_data.get("upload_url")
+
+              if not reel_video_id or not upload_url:
+                  raise ValueError(
+                      "Meta did not return video_id or upload_url"
+                  )
+
+              print("REEL UPLOAD SESSION CREATED")
+
+              # Upload MP4 binary to the URL returned by Meta
+              with open(reel_path, "rb") as video_file:
+                  upload_response = requests.post(
+                      upload_url,
+                      headers={
+                          "Authorization": "OAuth " + token,
+                          "offset": "0",
+                          "file_size": str(reel_size),
+                          "Content-Type": "application/octet-stream"
+                      },
+                      data=video_file,
+                      timeout=(30, 900)
+                  )
+
+              if not upload_response.ok:
+                  print("REEL UPLOAD ERROR:", upload_response.text)
+                  upload_response.raise_for_status()
+
+              print("REEL VIDEO UPLOADED")
+
+              # Finish upload and publish Reel
+              reel_description = message[:2000]
+
+              finish_response = requests.post(
+                  f"{graph_url}/{PAGE_ID}/video_reels",
+                  data={
+                      "upload_phase": "finish",
+                      "video_id": reel_video_id,
+                      "video_state": "PUBLISHED",
+                      "description": reel_description,
+                      "title": post["title"][:100],
+                      "access_token": token
+                  },
+                  timeout=120
+              )
+
+              if not finish_response.ok:
+                  print("REEL PUBLISH ERROR:", finish_response.text)
+                  finish_response.raise_for_status()
+
+              finish_data = finish_response.json()
+
+              if finish_data.get("success") is False:
+                  raise RuntimeError(
+                      "Meta did not confirm Reel publishing"
+                  )
+
+              print("REEL PUBLISH REQUEST ACCEPTED")
+              print("REEL VIDEO ID:", reel_video_id)
+
+              # Keep the repository small
+              if os.path.isfile(reel_path):
+                  os.remove(reel_path)
+
+              particle_file = "generated/golden-particles.gif"
+
+              if os.path.isfile(particle_file):
+                  os.remove(particle_file)
+
+          # -----------------------------------------
+          # 7. SAVE PUBLISHING RECORD
+          # -----------------------------------------
+
+          record = {
+              "date": today,
+              "slot": slot,
+              "p
