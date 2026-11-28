@@ -67,36 +67,36 @@ jobs:
           response = requests.post(
               url,
               params={"key": key},
-              json={
+                            json={
                   "contents": [
                       {"parts": [{"text": prompt}]}
                   ],
                   "generationConfig": {
-    "responseMimeType": "application/json",
-    "responseSchema": {
-        "type": "OBJECT",
-        "properties": {
-            "posts": {
-                "type": "ARRAY",
-                "items": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "title": {"type": "STRING"},
-                        "text": {"type": "STRING"},
-                        "hashtags": {"type": "STRING"}
-                    },
-                    "required": ["title", "text", "hashtags"]
-                }
-            }
-        },
-        "required": ["posts"]
-    }
-}
-                      
-                  
+                      "responseMimeType": "application/json",
+                      "responseSchema": {
+                          "type": "OBJECT",
+                          "properties": {
+                              "posts": {
+                                  "type": "ARRAY",
+                                  "items": {
+                                      "type": "OBJECT",
+                                      "properties": {
+                                          "title": {"type": "STRING"},
+                                          "text": {"type": "STRING"},
+                                          "hashtags": {"type": "STRING"}
+                                      },
+                                      "required": ["title", "text", "hashtags"]
+                                  }
+                              }
+                          },
+                          "required": ["posts"]
+                      }
+                  }
               },
               timeout=120
           )
+            
+          
 
           response.raise_for_status()
 
