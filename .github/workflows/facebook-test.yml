@@ -37,6 +37,7 @@ jobs:
           )
 
           print("Facebook response:", response.status_code)
+          print("Facebook error details:", response.text)
           response.raise_for_status()
 
           result = response.json()
