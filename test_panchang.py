@@ -1,10 +1,13 @@
 
 import os
+import json
 import requests
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-today = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+today = datetime.now(
+    ZoneInfo("Asia/Kolkata")
+).strftime("%Y-%m-%d")
 
 url = "https://api.tathaastuapi.com/v1/panchang"
 
@@ -29,12 +32,47 @@ response = requests.get(
 )
 
 response.raise_for_status()
+
 data = response.json()
 
-print("दिल्ली का दैनिक पंचांग")
+print("\n========== पूरा API जवाब ==========\n")
+
+print(json.dumps(
+    data,
+    ensure_ascii=False,
+    indent=2
+))
+
+print("\n========== पंचांग जानकारी ==========\n")
+
 print("तारीख:", data.get("date"))
-print("तिथि:", data.get("tithi", {}).get("name_local") or data.get("tithi", {}).get("name"))
-print("नक्षत्र:", data.get("nakshatra", {}).get("name_local") or data.get("nakshatra", {}).get("name"))
-print("योग:", data.get("yoga", {}).get("name_local") or data.get("yoga", {}).get("name"))
-print("सूर्योदय:", data.get("timings", {}).get("sunrise"))
-print("सूर्यास्त:", data.get("timings", {}).get("sunset"))
+
+print(
+    "तिथि:",
+    data.get("tithi", {}).get("name_local")
+    or data.get("tithi", {}).get("name")
+)
+
+print(
+    "नक्षत्र:",
+    data.get("nakshatra", {}).get("name_local")
+    or data.get("nakshatra", {}).get("name")
+)
+
+print(
+    "योग:",
+    data.get("yoga", {}).get("name_local")
+    or data.get("yoga", {}).get("name")
+)
+
+print("टाइमिंग डेटा:", data.get("timings"))
+
+print(
+    "सूर्योदय:",
+    data.get("timings", {}).get("sunrise")
+)
+
+print(
+    "सूर्यास्त:",
+    data.get("timings", {}).get("sunset")
+)
