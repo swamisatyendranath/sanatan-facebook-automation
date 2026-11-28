@@ -100,8 +100,15 @@ jobs:
 
           response.raise_for_status()
 
-          result = response.json()
+                    result = response.json()
           output = result["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+          if output.startswith("```"):
+              output = output.split("\n", 1)[1]
+              output = output.rsplit("```", 1)[0].strip()
+
+          data = json.loads(output)
+          
 
 if output.startswith("```"):
     output = output.split("\n", 1)[1]
