@@ -652,4 +652,37 @@ jobs:
           record = {
               "date": today,
               "slot": slot,
-              "p
+              "post": post,
+              "panchang": panchang_text if slot == "panchang" else None,
+              "image": image_path,
+              "facebook_post_id": facebook_post_id,
+              "facebook_reel_video_id": reel_video_id
+          }
+
+          filename = f"generated/{today}-{slot}.json"
+
+          with open(filename, "w", encoding="utf-8") as file:
+              json.dump(
+                  record,
+                  file,
+                  ensure_ascii=False,
+                  indent=2
+              )
+
+          print("SUCCESS:", slots[slot])
+          print("FACEBOOK POST ID:", facebook_post_id)
+
+          if reel_video_id:
+              print("FACEBOOK REEL VIDEO ID:", reel_video_id)
+
+          print("SAVED:", filename)
+
+          PY
+
+      - name: Save publishing record
+        run: |
+          git config user.name "Sanatan AI Bot"
+          git config user.email "actions@github.com"
+          git add generated/
+          git diff --cached --quiet || git commit -m "Save daily post"
+          git push
