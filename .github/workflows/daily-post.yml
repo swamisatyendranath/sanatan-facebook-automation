@@ -196,11 +196,7 @@ jobs:
           git push
 
           
-      - name: Publish five posts to Facebook
-        env:
-          PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
-        run: |
-          python - <<'PY'
+    
           import os
           import json
           import time
