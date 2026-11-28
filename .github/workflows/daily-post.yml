@@ -45,6 +45,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+          SANATAN_PANCHANG_API_KEY: ${{ secrets.SANATAN_PANCHANG_API_KEY }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           MANUAL_SLOT: ${{ inputs.slot }}
         run: |
@@ -54,6 +55,8 @@ jobs:
           import requests
           from datetime import datetime
           from zoneinfo import ZoneInfo
+
+          IST = ZoneInfo("Asia/Kolkata")
 
           slots = {
               "panchang": "दैनिक पंचांग",
@@ -78,16 +81,118 @@ jobs:
           if slot not in slots:
               raise ValueError("Unknown publishing slot")
 
-          now = datetime.now(ZoneInfo("Asia/Kolkata"))
-          today = now.strftime("%d-%m-%Y")
+          now = datetime.now(IST)
+          today = now.strftime("%Y-%m-%d")
+          display_date = now.strftime("%d-%m-%Y")
+
+          panchang_text = ""
+
+          # --------------------------------
+          # 1. वास्तविक दैनिक पंचांग
+          # --------------------------------
+
+          if slot == "panchang":
+
+              api_key = os.environ.get("SANATAN_PANCHANG_API_KEY")
+
+              if not api_key:
+                  raise ValueError("Panchang API Secret missing")
+
+              panchang_url = "https://api.tathaastuapi.com/v1/panchang"
+
+              panchang_response = requests.get(
+                  panchang_url,
+                  headers={"X-API-Key": api_key},
+                  params={
+                      "date": today,
+                      "lat": 28.6139,
+                      "lon": 77.2090,
+                      "tz": "Asia/Kolkata",
+                      "lang": "hi"
+                  },
+                  timeout=30
+              )
+
+              panchang_response.raise_for_status()
+              panchang = panchang_response.json()
+
+              def get_name(section):
+                  if not isinstance(section, dict):
+                      return "उपलब्ध नहीं"
+
+                  return (
+                      section.get("name_local")
+                      or section.get("name")
+                      or "उपलब्ध नहीं"
+                  )
+
+              vara = get_name(panchang.get("vara"))
+              tithi = get_name(panchang.get("tithi"))
+              nakshatra = get_name(panchang.get("nakshatra"))
+              yoga = get_name(panchang.get("yoga"))
+              karana = get_name(panchang.get("karana"))
+
+              # --------------------------------
+              # 2. दिल्ली का सूर्योदय और सूर्यास्त
+              # --------------------------------
+
+              sun_url = "https://api.sunrise-sunset.org/json"
+
+              sun_response = requests.get(
+                  sun_url,
+                  params={
+                      "lat": 28.6139,
+                      "lng": 77.2090,
+                      "date": today,
+                      "formatted": 0
+                  },
+                  timeout=30
+              )
+
+              sun_response.raise_for_status()
+              sun_data = sun_response.json()
+
+              if sun_data.get("status") != "OK":
+                  raise ValueError("Sunrise-Sunset API failed")
+
+              timings = sun_data["results"]
+
+              def local_time(value):
+                  dt = datetime.fromisoformat(
+                      value.replace("Z", "+00:00")
+                  )
+                  return dt.astimezone(IST).strftime("%I:%M %p")
+
+              sunrise = local_time(timings["sunrise"])
+              sunset = local_time(timings["sunset"])
+
+              panchang_text = f"""
+              🌞 दिल्ली का दैनिक पंचांग
+              📅 तारीख: {display_date}
+              📍 स्थान: दिल्ली
+
+              वार: {vara}
+              तिथि: {tithi}
+              नक्षत्र: {nakshatra}
+              योग: {yoga}
+              करण: {karana}
+
+              🌅 सूर्योदय: {sunrise}
+              🌇 सूर्यास्त: {sunset}
+
+              पंचांग स्रोत: TathaAstu Panchang
+              सूर्योदय-सूर्यास्त स्रोत: Sunrise-Sunset.org
+              """
+
+          # --------------------------------
+          # 3. Gemini से पोस्ट तैयार करवाएँ
+          # --------------------------------
 
           if slot == "panchang":
               instructions = """
-              दिल्ली के लिए दैनिक पंचांग पोस्ट बनाओ।
-              तिथि, नक्षत्र, योग, सूर्योदय, सूर्यास्त और राहुकाल
-              तभी लिखो जब उनकी सही जानकारी उपलब्ध हो।
-              कोई पंचांग तथ्य अनुमान से मत बनाओ।
-              अनुपलब्ध जानकारी को स्पष्ट रूप से अनुपलब्ध लिखो।
+              दैनिक पंचांग के लिए सुंदर, भक्तिपूर्ण हिंदी परिचय लिखो।
+              दिए गए पंचांग तथ्यों को स्वयं बदलना या दोबारा गणना मत करना।
+              मुख्य विवरण में केवल एक छोटा आध्यात्मिक संदेश लिखो।
               """
           else:
               instructions = f"""
@@ -98,7 +203,7 @@ jobs:
           prompt = f"""
           तुम Sanatan Ka Rahasya के हिंदी सोशल मीडिया लेखक हो।
 
-          तारीख: {today}
+          तारीख: {display_date}
           स्थान: दिल्ली, भारत
           भाषा: केवल हिंदी देवनागरी।
 
@@ -140,22 +245,44 @@ jobs:
           )
 
           response.raise_for_status()
+
           result = response.json()
-          output = result["candidates"][0]["content"]["parts"][0]["text"]
+          output = result["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+          if output.startswith("```"):
+              output = output.split("\n", 1)[1]
+              output = output.rsplit("```", 1)[0].strip()
+
           post = json.loads(output)
 
-          required = ["title", "text", "hashtags", "pinned_comment"]
+          required = [
+              "title",
+              "text",
+              "hashtags",
+              "pinned_comment"
+          ]
+
           for field in required:
               if not post.get(field):
                   raise ValueError(f"Missing field: {field}")
 
+          # वास्तविक पंचांग तथ्य सीधे पोस्ट में जोड़ें
           message = (
               post["title"] + "\n\n" +
-              post["text"] + "\n\n" +
-              post["hashtags"]
+              post["text"] + "\n\n"
           )
 
+          if slot == "panchang":
+              message += panchang_text + "\n"
+
+          message += post["hashtags"]
+
+          # --------------------------------
+          # 4. Facebook Page पर प्रकाशित करें
+          # --------------------------------
+
           page_id = "1528457077014340"
+
           facebook_url = (
               f"https://graph.facebook.com/v27.0/{page_id}/feed"
           )
@@ -170,10 +297,14 @@ jobs:
           )
 
           if not published.ok:
-              print(published.text)
+              print("FACEBOOK ERROR:", published.text)
               published.raise_for_status()
 
           post_id = published.json()["id"]
+
+          # --------------------------------
+          # 5. रिकॉर्ड सेव करें
+          # --------------------------------
 
           os.makedirs("generated", exist_ok=True)
 
@@ -181,17 +312,24 @@ jobs:
               "date": today,
               "slot": slot,
               "post": post,
+              "panchang": panchang_text if slot == "panchang" else None,
               "facebook_post_id": post_id
           }
 
           filename = f"generated/{today}-{slot}.json"
 
           with open(filename, "w", encoding="utf-8") as file:
-              json.dump(record, file, ensure_ascii=False, indent=2)
+              json.dump(
+                  record,
+                  file,
+                  ensure_ascii=False,
+                  indent=2
+              )
 
           print("SUCCESS:", slots[slot])
           print("Facebook post ID:", post_id)
           print("Saved:", filename)
+
           PY
 
       - name: Save publishing record
