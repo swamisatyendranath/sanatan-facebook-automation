@@ -5,84 +5,94 @@ import requests
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-
 # --------------------------------
 # 1. दिल्ली की आज की तारीख
 # --------------------------------
 
-today = datetime.now(
-    ZoneInfo("Asia/Kolkata")
-).strftime("%Y-%m-%d")
+timezone = ZoneInfo("Asia/Kolkata")
+today = datetime.now(timezone).strftime("%Y-%m-%d")
 
+LATITUDE = 28.6139
+LONGITUDE = 77.2090
 
 # --------------------------------
-# 2. API सेटिंग
+# 2. TathaAstu Panchang API
 # --------------------------------
 
 api_key = os.environ.get("SANATAN_PANCHANG_API_KEY")
 
 if not api_key:
-    raise ValueError(
-        "SANATAN_PANCHANG_API_KEY GitHub Secret नहीं मिला।"
-    )
+    raise ValueError("Panchang API key GitHub Secret में नहीं मिली।")
 
-url = "https://api.tathaastuapi.com/v1/panchang"
+panchang_url = "https://api.tathaastuapi.com/v1/panchang"
 
-headers = {
+panchang_headers = {
     "X-API-Key": api_key
 }
 
-params = {
+panchang_params = {
     "date": today,
-    "lat": 28.6139,
-    "lon": 77.2090,
+    "lat": LATITUDE,
+    "lon": LONGITUDE,
     "tz": "Asia/Kolkata",
     "lang": "hi"
 }
 
+print("दिल्ली का पंचांग प्राप्त हो रहा है...")
 
-# --------------------------------
-# 3. API से पंचांग प्राप्त करें
-# --------------------------------
-
-print("दिल्ली का पंचांग प्राप्त किया जा रहा है...")
-print("तारीख:", today)
-
-response = requests.get(
-    url,
-    headers=headers,
-    params=params,
+panchang_response = requests.get(
+    panchang_url,
+    headers=panchang_headers,
+    params=panchang_params,
     timeout=30
 )
 
-if not response.ok:
-    print("\nAPI ERROR:", response.status_code)
-    print("API DETAILS:", response.text)
-    response.raise_for_status()
-
-try:
-    data = response.json()
-except ValueError:
-    raise ValueError("API ने वैध JSON जवाब नहीं दिया।")
-
+panchang_response.raise_for_status()
+panchang = panchang_response.json()
 
 # --------------------------------
-# 4. पूरा API जवाब सुरक्षित रूप से दिखाएँ
+# 3. Sunrise-Sunset API
 # --------------------------------
 
-print("\n========== पूरा API जवाब ==========\n")
+sun_url = "https://api.sunrise-sunset.org/v2"
 
-print(
-    json.dumps(
-        data,
-        ensure_ascii=False,
-        indent=2
-    )
+sun_params = {
+    "lat": LATITUDE,
+    "lng": LONGITUDE,
+    "date": today,
+    "tz": "Asia/Kolkata"
+}
+
+print("सूर्योदय और सूर्यास्त प्राप्त हो रहे हैं...")
+
+sun_response = requests.get(
+    sun_url,
+    params=sun_params,
+    timeout=30
 )
 
+sun_response.raise_for_status()
+sun_data = sun_response.json()
 
 # --------------------------------
-# 5. पंचांग की जानकारी निकालें
+# 4. समय को हिंदी रिपोर्ट के लिए तैयार करें
+# --------------------------------
+
+def format_time(value):
+    if not value:
+        return "उपलब्ध नहीं"
+
+    try:
+        dt = datetime.fromisoformat(value)
+        return dt.strftime("%I:%M %p")
+    except (ValueError, TypeError):
+        return str(value)
+
+sunrise = format_time(sun_data.get("sunrise"))
+sunset = format_time(sun_data.get("sunset"))
+
+# --------------------------------
+# 5. पंचांग के नाम निकालें
 # --------------------------------
 
 def get_name(section):
@@ -91,23 +101,16 @@ def get_name(section):
 
     return (
         section.get("name_local")
+        or section.get("full_name_local")
         or section.get("name")
         or "उपलब्ध नहीं"
     )
 
-
-timings = data.get("timings") or {}
-
-if not isinstance(timings, dict):
-    timings = {}
-
-tithi = get_name(data.get("tithi"))
-nakshatra = get_name(data.get("nakshatra"))
-yoga = get_name(data.get("yoga"))
-
-sunrise = timings.get("sunrise") or "उपलब्ध नहीं"
-sunset = timings.get("sunset") or "उपलब्ध नहीं"
-
+tithi = get_name(panchang.get("tithi"))
+nakshatra = get_name(panchang.get("nakshatra"))
+yoga = get_name(panchang.get("yoga"))
+karana = get_name(panchang.get("karana"))
+vara = get_name(panchang.get("vara"))
 
 # --------------------------------
 # 6. अंतिम पंचांग रिपोर्ट
@@ -117,12 +120,20 @@ print("\n================================")
 print("       दिल्ली का दैनिक पंचांग")
 print("================================")
 
-print("तारीख:", data.get("date") or today)
+print("तारीख:", panchang.get("date", today))
+print("वार:", vara)
 print("तिथि:", tithi)
 print("नक्षत्र:", nakshatra)
 print("योग:", yoga)
+print("करण:", karana)
+
+print("--------------------------------")
 print("सूर्योदय:", sunrise)
 print("सूर्यास्त:", sunset)
+print("--------------------------------")
+
+print("सूर्य समय स्रोत: Sunrise-Sunset.org")
+print("पंचांग स्रोत: TathaAstu Panchang")
 
 print("================================")
 print("पंचांग API टेस्ट पूरा हुआ।")
