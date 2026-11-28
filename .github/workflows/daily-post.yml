@@ -1,4 +1,4 @@
-
+ 
 name: Sanatan AI Content Generator
 
 on:
@@ -467,7 +467,7 @@ jobs:
               message += panchang_text + "\n\n"
 
           message += post["hashtags"]
-          
+
           # -----------------------------------------
           # 5. PUBLISH TEXT POSTS ONLY FOR NON-PANCHANG
           # -----------------------------------------
@@ -493,13 +493,39 @@ jobs:
 
           else:
               print("PANCHANG PHOTO POST SKIPPED — REEL ONLY")
-              
 
           # -----------------------------------------
-          # 6. CREATE AND PUBLISH PANCHANG REEL
+          # 6. GENERATE AUDIO, CREATE AND PUBLISH REEL
           # -----------------------------------------
 
           if slot == "panchang":
+
+              audio_script = "generate_audio.py"
+
+              if not os.path.isfile(audio_script):
+                  raise FileNotFoundError(
+                      "generate_audio.py is missing from repository root"
+                  )
+
+              print("STARTING MANTRA AUDIO GENERATION")
+
+              subprocess.run(
+                  ["python", audio_script],
+                  check=True,
+                  timeout=600
+              )
+
+              mantra_path = "generated/mantra.wav"
+
+              if not os.path.isfile(mantra_path):
+                  raise FileNotFoundError(
+                      "Mantra audio was not created: " + mantra_path
+                  )
+
+              if os.path.getsize(mantra_path) < 1000:
+                  raise ValueError("Generated mantra audio is too small")
+
+              print("MANTRA AUDIO CREATED:", mantra_path)
 
               reel_script = "make_reel.py"
 
@@ -608,13 +634,13 @@ jobs:
               print("REEL VIDEO ID:", reel_video_id)
 
               # Keep the repository small
-              if os.path.isfile(reel_path):
-                  os.remove(reel_path)
-
-              particle_file = "generated/golden-particles.gif"
-
-              if os.path.isfile(particle_file):
-                  os.remove(particle_file)
+              for temporary_file in [
+                  reel_path,
+                  "generated/golden-particles.gif",
+                  "generated/ambient-bed.wav"
+              ]:
+                  if os.path.isfile(temporary_file):
+                      os.remove(temporary_file)
 
           # -----------------------------------------
           # 7. SAVE PUBLISHING RECORD
