@@ -67,7 +67,7 @@ jobs:
           response = requests.post(
               url,
               params={"key": key},
-                            json={
+              json={
                   "contents": [
                       {"parts": [{"text": prompt}]}
                   ],
