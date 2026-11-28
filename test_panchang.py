@@ -17,7 +17,8 @@ params = {
     "lat": 28.6139,
     "lon": 77.2090,
     "tz": "Asia/Kolkata",
-    "lang": "hi"
+    "lang": "hi",
+    "include": "timings"
 }
 
 response = requests.get(
