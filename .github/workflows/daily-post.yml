@@ -72,8 +72,28 @@ jobs:
                       {"parts": [{"text": prompt}]}
                   ],
                   "generationConfig": {
-                      "responseMimeType": "application/json"
-                  }
+    "responseMimeType": "application/json",
+    "responseSchema": {
+        "type": "OBJECT",
+        "properties": {
+            "posts": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "title": {"type": "STRING"},
+                        "text": {"type": "STRING"},
+                        "hashtags": {"type": "STRING"}
+                    },
+                    "required": ["title", "text", "hashtags"]
+                }
+            }
+        },
+        "required": ["posts"]
+    }
+}
+                      
+                  
               },
               timeout=120
           )
@@ -81,8 +101,14 @@ jobs:
           response.raise_for_status()
 
           result = response.json()
-          output = result["candidates"][0]["content"]["parts"][0]["text"]
-          data = json.loads(output)
+          output = result["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+if output.startswith("```"):
+    output = output.split("\n", 1)[1]
+    output = output.rsplit("```", 1)[0].strip()
+
+data = json.loads(output)
+          
 
           assert len(data["posts"]) == 5
 
