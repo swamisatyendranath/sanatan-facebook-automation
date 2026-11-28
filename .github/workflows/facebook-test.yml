@@ -1,0 +1,44 @@
+name: Facebook Test Post
+
+on:
+  workflow_dispatch:
+
+jobs:
+  publish-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install requests
+        run: pip install requests
+
+      - name: Publish one test post
+        env:
+          PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          import requests
+
+          page_id = "1528457077014340"
+          token = os.environ["PAGE_ACCESS_TOKEN"]
+
+          if not token:
+              raise ValueError("Facebook Page token is missing")
+
+          url = f"https://graph.facebook.com/v27.0/{page_id}/feed"
+
+          response = requests.post(
+              url,
+              data={
+                  "message": "🙏 नमस्कार! Sanatan Ka Rahasya की ओर से यह एक परीक्षण पोस्ट है। हमारी आध्यात्मिक यात्रा से जुड़ने के लिए धन्यवाद। हर हर महादेव! 🔱",
+                  "access_token": token
+              },
+              timeout=60
+          )
+
+          print("Facebook response:", response.status_code)
+          response.raise_for_status()
+
+          result = response.json()
+          print("SUCCESS! Test post ID:", result.get("id"))
+          PY
