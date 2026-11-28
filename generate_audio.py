@@ -1,124 +1,86 @@
 
 import os
 import json
+import base64
 from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
-
 from google import genai
 
 MANTRAS = {
-    0: {
-        "deity": "भगवान शिव",
-        "mantra": "ॐ नमः शिवाय। ॐ नमः शिवाय। ॐ नमः शिवाय।"
-    },
-    1: {
-        "deity": "श्री हनुमान",
-        "mantra": "ॐ हं हनुमते नमः। ॐ हं हनुमते नमः। ॐ हं हनुमते नमः।"
-    },
-    2: {
-        "deity": "श्री गणेश",
-        "mantra": "ॐ गं गणपतये नमः। ॐ गं गणपतये नमः। ॐ गं गणपतये नमः।"
-    },
-    3: {
-        "deity": "देवगुरु बृहस्पति",
-        "mantra": "ॐ बृं बृहस्पतये नमः। ॐ बृं बृहस्पतये नमः।"
-    },
-    4: {
-        "deity": "माँ दुर्गा",
-        "mantra": "ॐ दुं दुर्गायै नमः। ॐ दुं दुर्गायै नमः। ॐ दुं दुर्गायै नमः।"
-    },
-    5: {
-        "deity": "भगवान शनिदेव",
-        "mantra": "ॐ शं शनैश्चराय नमः। ॐ शं शनैश्चराय नमः।"
-    },
-    6: {
-        "deity": "भगवान सूर्य",
-        "mantra": "ॐ घृणिः सूर्याय नमः। ॐ घृणिः सूर्याय नमः।"
-    }
+    0: ("भगवान शिव", "ॐ नमः शिवाय। ॐ नमः शिवाय। ॐ नमः शिवाय।"),
+    1: ("श्री हनुमान", "ॐ हं हनुमते नमः। ॐ हं हनुमते नमः।"),
+    2: ("श्री गणेश", "ॐ गं गणपतये नमः। ॐ गं गणपतये नमः।"),
+    3: ("देवगुरु बृहस्पति", "ॐ बृं बृहस्पतये नमः। ॐ बृं बृहस्पतये नमः।"),
+    4: ("माँ दुर्गा", "ॐ दुं दुर्गायै नमः। ॐ दुं दुर्गायै नमः।"),
+    5: ("भगवान शनिदेव", "ॐ शं शनैश्चराय नमः। ॐ शं शनैश्चराय नमः।"),
+    6: ("भगवान सूर्य", "ॐ घृणिः सूर्याय नमः। ॐ घृणिः सूर्याय नमः।")
 }
-
 
 def main():
     api_key = os.environ.get("GEMINI_API_KEY")
-
     if not api_key:
-        raise RuntimeError("GEMINI_API_KEY secret is missing.")
+        raise RuntimeError("GEMINI_API_KEY missing")
 
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
-    selected = MANTRAS[today.weekday()]
+    deity, mantra = MANTRAS[today.weekday()]
 
-    print("Date:", today)
-    print("Deity:", selected["deity"])
-    print("Mantra:", selected["mantra"])
+    client = genai.Client(
+        http_options={"api_version": "v1beta"}
+    )
 
-    client = genai.Client(api_key=api_key)
-
-    response = client.models.generate_content(
+    result = client.interactions.create(
         model="gemini-3.8-flash-tts",
-        contents=[{
-            "role": "user",
-            "parts": [{
-                "text": selected["mantra"],
-                "speech_metadata": {
+        input=[{
+            "type": "user_input",
+            "content": [{
+                "type": "text",
+                "text": mantra,
+                "annotations": [{
+                    "type": "speech_metadata",
                     "style": (
-                        "Deep, calm, mature male Sanskrit devotional chanting. "
+                        "Deep, calm, mature male devotional Sanskrit chanting. "
                         "Traditional Indian temple atmosphere. "
-                        "Slow, clear and accurate Sanskrit pronunciation. "
+                        "Slow, clear Sanskrit pronunciation. "
                         "Reverent tone with gentle pauses. "
-                        "Speak only the exact Sanskrit mantra provided. "
-                        "Do not add, translate or change any words."
+                        "Recite only the exact mantra."
                     )
-                }
+                }]
             }]
         }],
-        config={
-            "response_modalities": ["AUDIO"],
-            "speech_config": {
-                "voice_config": {
-                    "voice": "Charon"
-                }
-            }
+        response_format={"type": "audio"},
+        generation_config={
+            "speech_config": [{"voice": "Charon"}]
         }
     )
 
-    audio_data = None
+    if not result.output_audio or not result.output_audio.data:
+        raise RuntimeError("Gemini returned no audio")
 
-    for candidate in response.candidates or []:
-        if not candidate.content:
-            continue
+    audio = base64.b64decode(result.output_audio.data)
 
-        for part in candidate.content.parts or []:
-            if part.inline_data and part.inline_data.data:
-                audio_data = part.inline_data.data
-                break
+    folder = Path("generated")
+    folder.mkdir(exist_ok=True)
 
-        if audio_data:
-            break
-
-    if not audio_data:
-        raise RuntimeError("Gemini did not return audio data.")
-
-    output_dir = Path("generated")
-    output_dir.mkdir(exist_ok=True)
-
-    audio_file = output_dir / "mantra.wav"
-    audio_file.write_bytes(audio_data)
+    audio_path = folder / "mantra.wav"
+    audio_path.write_bytes(audio)
 
     record = {
         "date": today.isoformat(),
-        "deity": selected["deity"],
-        "mantra": selected["mantra"],
-        "audio": str(audio_file)
+        "deity": deity,
+        "mantra": mantra,
+        "audio": str(audio_path)
     }
 
-    (output_dir / "mantra.json").write_text(
+    (folder / "mantra.json").write_text(
         json.dumps(record, ensure_ascii=False, indent=2),
         encoding="utf-8"
     )
 
-    print("MANTRA AUDIO CREATED:", audio_file)
-
+    print("MANTRA AUDIO CREATED:", audio_path)
+    print("DEITY:", deity)
+    print("MANTRA:", mantra)
 
 if __name__ == "__main__":
     main()
+    
