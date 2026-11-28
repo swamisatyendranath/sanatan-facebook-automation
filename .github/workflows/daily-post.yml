@@ -186,7 +186,7 @@ jobs:
               # 3. आपकी असली फोटो से पोस्टर बनाएँ
               # --------------------------------
 
-              photo_path = "assets/swami-photo.webp"
+              photo_path = "assets/file_00000007b188211aa5f9196c1a4b353.webp"
 
               if not os.path.isfile(photo_path):
                   raise FileNotFoundError(
