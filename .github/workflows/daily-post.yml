@@ -14,7 +14,6 @@ on:
           - hanuman
           - durga
           - sanatan
-
   schedule:
     - cron: '30 1 * * *'
     - cron: '30 4 * * *'
@@ -39,31 +38,20 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Check original photo
-        if: ${{ inputs.slot == 'panchang' || github.event_name == 'schedule' && github.event.schedule == '30 1 * * *' }}
         run: |
-          echo "CURRENT BRANCH:"
-          git branch --show-current
-          echo "CURRENT COMMIT:"
-          git log -1 --oneline
-          echo "ASSETS FILES:"
-          if [ ! -d assets ]; then
-            echo "ERROR: assets folder does not exist"
-            exit 1
-          fi
-          find assets -maxdepth 1 -type f -printf '%f (%s bytes)\n'
+          test -d assets || { echo "assets folder missing"; exit 1; }
+          find assets -maxdepth 1 -type f -size +1k -print
           PHOTO=$(find assets -maxdepth 1 -type f \
             \( -iname '*.webp' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) \
             -size +1k | sort | head -n 1)
-          if [ -z "$PHOTO" ]; then
-            echo "ERROR: No valid photo found in assets"
-            exit 1
-          fi
-          echo "ORIGINAL PHOTO FOUND: $PHOTO"
+          test -n "$PHOTO" || { echo "No valid photo found"; exit 1; }
+          echo "Original photo found: $PHOTO"
 
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
 
       - name: Install dependencies and Hindi font
         run: |
@@ -71,9 +59,6 @@ jobs:
           pip install requests pillow
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-core
-
-          print("RAW PANCHANG API RESPONSE:")
-          print(json.dumps(panchang, ensure_ascii=False, indent=2))
 
       - name: Generate and publish Hindi post
         env:
@@ -88,29 +73,21 @@ jobs:
           import re
           import json
           import glob
-          import requests
-          import subprocess
           import time
           import random
+          import subprocess
+          import requests
           from datetime import datetime
           from zoneinfo import ZoneInfo
           from PIL import Image, ImageDraw, ImageFont, ImageOps
 
           # -----------------------------------------
-          # SETTINGS
+          # CONFIGURATION
           # -----------------------------------------
           IST = ZoneInfo("Asia/Kolkata")
           GRAPH_VERSION = "v27.0"
           PAGE_ID = "1528457077014340"
           GEMINI_MODEL = "gemini-3.8-flash"
-
-          SLOTS = {
-              "panchang": "दैनिक पंचांग",
-              "mahadev": "महादेव और महाकाल भक्ति",
-              "hanuman": "हनुमान भक्ति",
-              "durga": "माँ दुर्गा और शक्ति",
-              "sanatan": "सनातन ज्ञान और आध्यात्मिक प्रेरणा"
-          }
 
           SCHEDULE_SLOTS = {
               "30 1 * * *": "panchang",
@@ -120,138 +97,129 @@ jobs:
               "30 14 * * *": "sanatan"
           }
 
-          slot = os.environ.get("MANUAL_SLOT") or SCHEDULE_SLOTS.get(
-              os.environ.get("EVENT_SCHEDULE", "")
+          TOPICS = {
+              "panchang": "दैनिक पंचांग",
+              "mahadev": "महादेव और महाकाल भक्ति",
+              "hanuman": "हनुमान भक्ति",
+              "durga": "माँ दुर्गा और शक्ति",
+              "sanatan": "सनातन ज्ञान और आध्यात्मिक प्रेरणा"
+          }
+
+          slot = (
+              os.environ.get("MANUAL_SLOT")
+              or SCHEDULE_SLOTS.get(os.environ.get("EVENT_SCHEDULE", ""))
           )
-          if slot not in SLOTS:
-              raise ValueError("Unknown publishing slot: " + str(slot))
+
+          if slot not in TOPICS:
+              raise ValueError(f"Invalid publishing slot: {slot}")
 
           now = datetime.now(IST)
           today = now.strftime("%Y-%m-%d")
           display_date = now.strftime("%d-%m-%Y")
 
-          token = os.environ.get("PAGE_ACCESS_TOKEN")
           gemini_key = os.environ.get("GEMINI_API_KEY")
+          page_token = os.environ.get("PAGE_ACCESS_TOKEN")
           panchang_key = os.environ.get("SANATAN_PANCHANG_API_KEY")
 
-          if not token:
-              raise ValueError("Missing GitHub Secret: FACEBOOK_PAGE_ACCESS_TOKEN")
-          if not gemini_key:
-              raise ValueError("Missing GitHub Secret: GEMINI_API_KEY")
+          if not gemini_key or not page_token:
+              raise ValueError("GEMINI_API_KEY or FACEBOOK_PAGE_ACCESS_TOKEN is missing")
+
           if slot == "panchang" and not panchang_key:
-              raise ValueError("Missing GitHub Secret: SANATAN_PANCHANG_API_KEY")
+              raise ValueError("SANATAN_PANCHANG_API_KEY is missing")
 
           os.makedirs("generated", exist_ok=True)
           graph_url = f"https://graph.facebook.com/{GRAPH_VERSION}"
-          panchang_text = ""
-          image_path = None
-          facebook_post_id = None
-          reel_video_id = None
 
           # -----------------------------------------
-          # HELPERS
+          # HTTP RETRY HELPER
           # -----------------------------------------
-          def get_local_name(section):
-              if not isinstance(section, dict):
-                  return "उपलब्ध नहीं"
-              value = (
-                  section.get("name_local")
-                  or section.get("name")
-                  or section.get("label_local")
-                  or section.get("label")
-              )
-              if isinstance(value, dict):
-                  value = value.get("name") or value.get("value")
-              return str(value) if value else "उपलब्ध नहीं"
-
-          def request_json(response, label):
-              if not response.ok:
-                  print(label + " ERROR:", response.text[:5000])
-                  response.raise_for_status()
-              try:
-                  return response.json()
-              except Exception as exc:
-                  raise RuntimeError(label + " returned invalid JSON") from exc
-
-          def post_with_retry(url, *, label, attempts=6, **kwargs):
-              """Retry temporary server and network errors."""
-              retryable = {408, 429, 500, 502, 503, 504}
-              last_response = None
+          def request_with_retry(method, url, label, attempts=6, **kwargs):
+              retry_codes = {408, 429, 500, 502, 503, 504}
 
               for attempt in range(1, attempts + 1):
                   try:
-                      response = requests.post(url, **kwargs)
-                      last_response = response
+                      response = requests.request(
+                          method, url, **kwargs
+                      )
 
-                      if response.status_code not in retryable:
+                      if response.status_code not in retry_codes:
                           return response
 
                       if attempt == attempts:
-                          print(
-                              label + " gave up after retries:",
-                              response.text[:3000]
-                          )
-                          return response
+                          print(label, "failed after retries")
+                          print(response.text[:3000])
+                          response.raise_for_status()
 
                       retry_after = response.headers.get("Retry-After")
                       try:
-                          delay = (
-                              float(retry_after)
-                              if retry_after
-                              else min(60, 8 * (2 ** (attempt - 1)))
+                          delay = float(retry_after) if retry_after else min(
+                              60, 8 * (2 ** (attempt - 1))
                           )
                       except ValueError:
                           delay = min(60, 8 * (2 ** (attempt - 1)))
 
                       delay += random.uniform(0, 2)
                       print(
-                          f"{label}: temporary HTTP "
-                          f"{response.status_code}; retry "
-                          f"{attempt + 1}/{attempts} in {delay:.1f}s"
+                          f"{label}: HTTP {response.status_code}; "
+                          f"retry {attempt + 1}/{attempts} in {delay:.1f}s"
                       )
                       time.sleep(delay)
 
-                  except requests.RequestException as exc:
+                  except requests.RequestException:
                       if attempt == attempts:
                           raise
-
-                      delay = (
-                          min(60, 8 * (2 ** (attempt - 1)))
-                          + random.uniform(0, 2)
-                      )
-                      print(
-                          f"{label}: network error on attempt "
-                          f"{attempt}/{attempts}: {exc}; "
-                          f"retrying in {delay:.1f}s"
-                      )
+                      delay = min(60, 8 * (2 ** (attempt - 1)))
+                      print(f"{label}: network error; retrying in {delay}s")
                       time.sleep(delay)
 
-              return last_response
+              raise RuntimeError(label + " failed")
+
+          def response_json(response, label):
+              if not response.ok:
+                  print(label, "ERROR:", response.text[:4000])
+                  response.raise_for_status()
+              try:
+                  return response.json()
+              except ValueError as exc:
+                  raise RuntimeError(label + " returned invalid JSON") from exc
 
           # -----------------------------------------
-          # 1. FETCH PANCHANG AND CREATE POSTER
+          # PANCHANG FIELD HELPERS
           # -----------------------------------------
+          def get_section_name(section):
+              if isinstance(section, dict):
+                  return (
+                      section.get("name_local")
+                      or section.get("name")
+                      or section.get("name_native")
+                      or "उपलब्ध नहीं"
+                  )
+              if section is not None:
+                  return str(section)
+              return "उपलब्ध नहीं"
+
+          def get_clock(value):
+              if not value:
+                  return "उपलब्ध नहीं"
+              try:
+                  return datetime.strptime(
+                      str(value)[:8], "%H:%M:%S"
+                  ).strftime("%I:%M %p")
+              except ValueError:
+                  return str(value)
+
+          # -----------------------------------------
+          # 1. FETCH PANCHANG
+          # -----------------------------------------
+          panchang_text = ""
+          image_path = None
+          panchang = {}
+
           if slot == "panchang":
-              photo_files = []
-
-              for ext in ("webp", "jpg", "jpeg", "png"):
-                  photo_files.extend(glob.glob(f"assets/*.{ext}"))
-                  photo_files.extend(glob.glob(f"assets/*.{ext.upper()}"))
-
-              photo_files = sorted({
-                  p for p in photo_files
-                  if os.path.isfile(p) and os.path.getsize(p) > 1000
-              })
-
-              if not photo_files:
-                  raise FileNotFoundError("No valid photo found in assets/")
-
-              photo_path = photo_files[0]
-              print("ORIGINAL PHOTO SELECTED:", photo_path)
-              print("PHOTO SIZE:", os.path.getsize(photo_path))
-
-              panchang_response = requests.get(
+              panchang_response = request_with_retry(
+                  "GET",
                   "https://api.tathaastuapi.com/v1/panchang",
+                  "PANCHANG API",
                   headers={"X-API-Key": panchang_key},
                   params={
                       "date": today,
@@ -260,40 +228,42 @@ jobs:
                       "tz": "Asia/Kolkata",
                       "lang": "hi"
                   },
-                  timeout=45
+                  timeout=60
               )
 
-              panchang = request_json(
-                  panchang_response,
-                  "PANCHANG API"
+              panchang = response_json(
+                  panchang_response, "PANCHANG API"
               )
 
-              vara = get_local_name(panchang.get("vara"))
-              tithi = get_local_name(panchang.get("tithi"))
-              nakshatra = get_local_name(panchang.get("nakshatra"))
-              yoga = get_local_name(panchang.get("yoga"))
-              karana = get_local_name(panchang.get("karana"))
+              # IMPORTANT: print the actual API response here.
+              print("========== RAW PANCHANG API RESPONSE ==========")
+              print(json.dumps(
+                  panchang, ensure_ascii=False, indent=2
+              ))
+              print("================================================")
 
-              timings = panchang.get("timings") or {}
-              sunrise = timings.get("sunrise")
-              sunset = timings.get("sunset")
+              if not isinstance(panchang, dict):
+                  raise ValueError("Panchang API response is not a JSON object")
 
-              if not sunrise or not sunset:
-                  raise ValueError(
-                      "Panchang API response is missing "
-                      "timings.sunrise or timings.sunset"
-                  )
+              # Support either direct response or a data-wrapped response.
+              data = panchang.get("data")
+              if isinstance(data, dict):
+                  panchang_data = data
+              else:
+                  panchang_data = panchang
 
-              def display_clock(value):
-                  try:
-                      return datetime.strptime(
-                          value, "%H:%M:%S"
-                      ).strftime("%I:%M %p")
-                  except (TypeError, ValueError):
-                      return str(value)
+              vara = get_section_name(panchang_data.get("vara"))
+              tithi = get_section_name(panchang_data.get("tithi"))
+              nakshatra = get_section_name(panchang_data.get("nakshatra"))
+              yoga = get_section_name(panchang_data.get("yoga"))
+              karana = get_section_name(panchang_data.get("karana"))
 
-              sunrise = display_clock(sunrise)
-              sunset = display_clock(sunset)
+              timings = panchang_data.get("timings") or {}
+              if not isinstance(timings, dict):
+                  timings = {}
+
+              sunrise = get_clock(timings.get("sunrise"))
+              sunset = get_clock(timings.get("sunset"))
 
               panchang_text = (
                   "दैनिक पंचांग - दिल्ली\n"
@@ -306,209 +276,155 @@ jobs:
                   f"करण: {karana}\n\n"
                   f"सूर्योदय: {sunrise}\n"
                   f"सूर्यास्त: {sunset}\n\n"
-                  "पंचांग स्रोत: TathaAstu Panchang"
+                  "स्रोत: TathaAstu Panchang"
               )
+
+              # -----------------------------------------
+              # 2. CREATE FULL-RESOLUTION POSTER
+              # -----------------------------------------
+              photo_files = []
+              for ext in ("webp", "jpg", "jpeg", "png"):
+                  photo_files.extend(glob.glob(f"assets/*.{ext}"))
+                  photo_files.extend(glob.glob(f"assets/*.{ext.upper()}"))
+
+              photo_files = sorted({
+                  p for p in photo_files
+                  if os.path.isfile(p) and os.path.getsize(p) > 1000
+              })
+
+              if not photo_files:
+                  raise FileNotFoundError("No valid original photo in assets/")
+
+              photo_path = photo_files[0]
+              print("ORIGINAL PHOTO SELECTED:", photo_path)
+              print("PHOTO SIZE:", os.path.getsize(photo_path))
 
               font_files = glob.glob(
                   "/usr/share/fonts/**/*Devanagari*Regular.ttf",
                   recursive=True
               )
-
               if not font_files:
-                  raise FileNotFoundError(
-                      "Hindi Devanagari font not found"
-                  )
+                  raise FileNotFoundError("Hindi Devanagari font not found")
 
-              font_path = font_files[0]
+              hindi_font = font_files[0]
 
               def font(size):
-                  return ImageFont.truetype(font_path, size)
+                  return ImageFont.truetype(hindi_font, size)
 
-              # Native full-resolution poster: 1080 x 1350.
               W, H = 1080, 1350
-              poster = Image.new(
-                  "RGB",
-                  (W, H),
-                  (12, 10, 35)
-              )
+              poster = Image.new("RGB", (W, H), (12, 10, 35))
+              draw = ImageDraw.Draw(poster)
 
-              # Full-resolution radial-style glow.
-              # No quarter-resolution rendering or upscaling.
-              bg_draw = ImageDraw.Draw(poster)
-              center_x, center_y = W // 2, 400
-              max_radius = 950
-
-              for radius in range(max_radius, 0, -4):
-                  glow = max(
-                      0.0,
-                      1.0 - radius / max_radius
-                  )
+              # Full-size background, no reduced-resolution rendering.
+              for radius in range(900, 0, -6):
+                  glow = 1 - radius / 900
                   color = (
                       int(12 + 20 * glow),
                       int(10 + 12 * glow),
                       int(35 + 28 * glow)
                   )
-                  bg_draw.ellipse(
-                      (
-                          center_x - radius,
-                          center_y - radius,
-                          center_x + radius,
-                          center_y + radius
-                      ),
+                  draw.ellipse(
+                      (540-radius, 390-radius, 540+radius, 390+radius),
                       fill=color
                   )
 
-              draw = ImageDraw.Draw(poster)
               gold = (238, 195, 105)
               cream = (255, 245, 220)
               muted = (210, 205, 190)
 
               draw.rounded_rectangle(
                   (25, 25, 1055, 1325),
-                  radius=30,
-                  outline=gold,
-                  width=5
+                  radius=30, outline=gold, width=5
               )
 
               draw.text(
-                  (540, 65),
-                  "दैनिक पंचांग",
-                  font=font(68),
-                  fill=gold,
-                  anchor="mm"
+                  (540, 75), "दैनिक पंचांग",
+                  font=font(68), fill=gold, anchor="mm"
               )
-
               draw.text(
-                  (540, 145),
-                  "सनातन का रहस्य",
-                  font=font(37),
-                  fill=cream,
-                  anchor="mm"
+                  (540, 155), "सनातन का रहस्य",
+                  font=font(37), fill=cream, anchor="mm"
               )
-
               draw.text(
-                  (540, 205),
-                  f"दिल्ली | {display_date}",
-                  font=font(34),
-                  fill=muted,
-                  anchor="mm"
+                  (540, 215), f"दिल्ली | {display_date}",
+                  font=font(34), fill=muted, anchor="mm"
               )
 
               original = Image.open(photo_path).convert("RGB")
               photo = ImageOps.contain(original, (760, 570))
-              photo_x = (W - photo.width) // 2
-              photo_y = 260
+              px = (W - photo.width) // 2
+              py = 270
 
               draw.rounded_rectangle(
-                  (
-                      photo_x - 8,
-                      photo_y - 8,
-                      photo_x + photo.width + 8,
-                      photo_y + photo.height + 8
-                  ),
-                  radius=20,
-                  outline=gold,
-                  width=5
+                  (px-8, py-8, px+photo.width+8, py+photo.height+8),
+                  radius=20, outline=gold, width=5
               )
-
-              poster.paste(photo, (photo_x, photo_y))
+              poster.paste(photo, (px, py))
 
               draw.text(
-                  (540, 880),
-                  f"वार: {vara}    तिथि: {tithi}",
-                  font=font(34),
-                  fill=cream,
-                  anchor="mm"
+                  (540, 880), f"वार: {vara}    तिथि: {tithi}",
+                  font=font(34), fill=cream, anchor="mm"
               )
-
               draw.text(
-                  (540, 945),
-                  f"नक्षत्र: {nakshatra}",
-                  font=font(34),
-                  fill=cream,
-                  anchor="mm"
+                  (540, 945), f"नक्षत्र: {nakshatra}",
+                  font=font(34), fill=cream, anchor="mm"
               )
-
               draw.text(
-                  (540, 1005),
-                  f"योग: {yoga}    करण: {karana}",
-                  font=font(31),
-                  fill=cream,
-                  anchor="mm"
+                  (540, 1005), f"योग: {yoga}    करण: {karana}",
+                  font=font(31), fill=cream, anchor="mm"
               )
 
               draw.rounded_rectangle(
                   (65, 1055, 1015, 1190),
-                  radius=22,
-                  fill=(35, 30, 55),
-                  outline=gold,
-                  width=3
+                  radius=22, fill=(35, 30, 55),
+                  outline=gold, width=3
               )
-
               draw.text(
-                  (540, 1095),
-                  f"सूर्योदय: {sunrise}",
-                  font=font(42),
-                  fill=gold,
-                  anchor="mm"
+                  (540, 1095), f"सूर्योदय: {sunrise}",
+                  font=font(42), fill=gold, anchor="mm"
               )
-
               draw.text(
-                  (540, 1150),
-                  f"सूर्यास्त: {sunset}",
-                  font=font(42),
-                  fill=gold,
-                  anchor="mm"
+                  (540, 1150), f"सूर्यास्त: {sunset}",
+                  font=font(42), fill=gold, anchor="mm"
               )
-
               draw.text(
-                  (540, 1255),
-                  "हर हर महादेव",
-                  font=font(42),
-                  fill=gold,
-                  anchor="mm"
+                  (540, 1255), "हर हर महादेव",
+                  font=font(42), fill=gold, anchor="mm"
               )
 
               image_path = f"generated/{today}-panchang.jpg"
-              poster.save(
-                  image_path,
-                  "JPEG",
-                  quality=95
-              )
-
+              poster.save(image_path, "JPEG", quality=95)
               print("PANCHANG IMAGE CREATED:", image_path)
 
           # -----------------------------------------
-          # 2. GENERATE HINDI CONTENT WITH GEMINI
+          # 3. GENERATE POST CONTENT WITH GEMINI
           # -----------------------------------------
           if slot == "panchang":
-              instructions = (
-                  "दैनिक पंचांग के लिए छोटा, सुंदर और भक्तिपूर्ण "
-                  "हिंदी परिचय लिखो। नीचे दिए गए पंचांग तथ्यों को "
-                  "बिल्कुल मत बदलना और कोई नया समय या तिथि मत गढ़ना।"
+              instruction = (
+                  "दिए गए पंचांग तथ्यों पर आधारित संक्षिप्त "
+                  "और भक्तिपूर्ण हिंदी पोस्ट लिखो। तथ्यों या समय "
+                  "को मत बदलना।"
               )
           else:
-              instructions = (
-                  f"विषय: {SLOTS[slot]}। भक्तिपूर्ण, मौलिक, "
-                  "तथ्य-सम्मत और रोचक हिंदी पोस्ट लिखो।"
+              instruction = (
+                  f"विषय: {TOPICS[slot]}। मौलिक, रोचक और "
+                  "भक्तिपूर्ण हिंदी पोस्ट लिखो।"
               )
 
           prompt = f"""
           तुम Sanatan Ka Rahasya के हिंदी सोशल मीडिया लेखक हो।
           तारीख: {display_date}
-          भाषा: केवल हिंदी देवनागरी।
+          भाषा: हिंदी देवनागरी।
 
-          {instructions}
+          {instruction}
 
-          पंचांग के वास्तविक तथ्य:
+          पंचांग के तथ्य:
           {panchang_text if slot == "panchang" else "यह पंचांग पोस्ट नहीं है।"}
 
-          एक पोस्ट तैयार करो। शीर्षक, मुख्य विवरण, लगभग 5 प्रासंगिक
-          हैशटैग और एक छोटा पिन कमेंट लिखो।
-          झूठे चमत्कार, मनगढ़ंत शास्त्रीय उद्धरण और गलत धार्मिक दावे मत देना।
-          आउटपुट में केवल वैध JSON दो, Markdown code fence नहीं।
+          शीर्षक, मुख्य विवरण, लगभग 5 हैशटैग और छोटा पिन कमेंट लिखो।
+          झूठे चमत्कार या मनगढ़ंत शास्त्रीय उद्धरण मत देना।
 
-          JSON संरचना:
+          केवल JSON दो, Markdown code fence नहीं:
           {{
             "title": "शीर्षक",
             "text": "मुख्य विवरण",
@@ -517,10 +433,10 @@ jobs:
           }}
           """
 
-          gemini_response = post_with_retry(
+          gemini_response = request_with_retry(
+              "POST",
               "https://generativelanguage.googleapis.com/v1beta/interactions",
-              label="GEMINI CONTENT GENERATION",
-              attempts=6,
+              "GEMINI CONTENT GENERATION",
               headers={
                   "x-goog-api-key": gemini_key,
                   "Content-Type": "application/json"
@@ -533,19 +449,16 @@ jobs:
               timeout=180
           )
 
-          gemini_result = request_json(
-              gemini_response,
-              "GEMINI"
+          gemini_result = response_json(
+              gemini_response, "GEMINI"
           )
 
           if gemini_result.get("status") != "completed":
               raise RuntimeError(
-                  "Gemini interaction status was: "
-                  + str(gemini_result.get("status"))
+                  "Gemini status: " + str(gemini_result.get("status"))
               )
 
           output = ""
-
           for step in gemini_result.get("steps", []):
               if step.get("type") == "model_output":
                   for item in step.get("content", []):
@@ -554,43 +467,23 @@ jobs:
 
           output = output.strip()
 
-          if not output:
-              raise ValueError("Gemini returned empty output")
-
           if output.startswith("```"):
               output = output.split("\n", 1)[1]
               output = output.rsplit("```", 1)[0].strip()
 
           if not output.startswith("{"):
-              match = re.search(
-                  r"\{.*\}",
-                  output,
-                  flags=re.DOTALL
-              )
+              match = re.search(r"\{.*\}", output, re.DOTALL)
               if match:
                   output = match.group(0)
 
           post = json.loads(output)
 
-          for field in (
-              "title",
-              "text",
-              "hashtags",
-              "pinned_comment"
-          ):
-              if (
-                  not isinstance(post.get(field), str)
-                  or not post[field].strip()
-              ):
-                  raise ValueError(
-                      "Gemini missing valid field: " + field
-                  )
+          for field in ("title", "text", "hashtags", "pinned_comment"):
+              if not isinstance(post.get(field), str) or not post[field].strip():
+                  raise ValueError("Gemini response missing: " + field)
 
-          print("GEMINI CONTENT GENERATED SUCCESSFULLY")
+          print("GEMINI CONTENT GENERATED")
 
-          # -----------------------------------------
-          # 3. BUILD FINAL FACEBOOK MESSAGE
-          # -----------------------------------------
           message = (
               post["title"].strip()
               + "\n\n"
@@ -606,50 +499,36 @@ jobs:
           # -----------------------------------------
           # 4. PUBLISH NON-PANCHANG TEXT POSTS
           # -----------------------------------------
+          facebook_post_id = None
+          reel_video_id = None
+
           if slot != "panchang":
-              published = requests.post(
+              fb_response = request_with_retry(
+                  "POST",
                   f"{graph_url}/{PAGE_ID}/feed",
+                  "FACEBOOK TEXT POST",
                   data={
                       "message": message,
-                      "access_token": token
+                      "access_token": page_token
                   },
                   timeout=90
               )
 
-              published_data = request_json(
-                  published,
-                  "FACEBOOK TEXT POST"
-              )
-
-              facebook_post_id = published_data.get("id")
+              fb_data = response_json(fb_response, "FACEBOOK POST")
+              facebook_post_id = fb_data.get("id")
 
               if not facebook_post_id:
-                  raise RuntimeError(
-                      "Facebook did not return a post ID"
-                  )
+                  raise RuntimeError("Facebook did not return post ID")
 
-              print(
-                  "FACEBOOK TEXT POST PUBLISHED:",
-                  facebook_post_id
-              )
-
-          else:
-              print("PANCHANG FEED PHOTO POST SKIPPED — REEL ONLY")
+              print("FACEBOOK POST PUBLISHED:", facebook_post_id)
 
           # -----------------------------------------
-          # 5. GENERATE AUDIO, RENDER AND PUBLISH REEL
+          # 5. GENERATE AND PUBLISH PANCHANG REEL
           # -----------------------------------------
           if slot == "panchang":
-              for script in (
-                  "generate_audio.py",
-                  "make_reel.py"
-              ):
+              for script in ("generate_audio.py", "make_reel.py"):
                   if not os.path.isfile(script):
-                      raise FileNotFoundError(
-                          script + " is missing from repository root"
-                      )
-
-              print("STARTING MANTRA AUDIO GENERATION")
+                      raise FileNotFoundError(script + " not found")
 
               subprocess.run(
                   ["python", "generate_audio.py"],
@@ -657,21 +536,9 @@ jobs:
                   timeout=900
               )
 
-              mantra_path = "generated/mantra.wav"
-
-              if not os.path.isfile(mantra_path):
-                  raise FileNotFoundError(
-                      "Mantra audio was not created: " + mantra_path
-                  )
-
-              if os.path.getsize(mantra_path) < 1000:
-                  raise ValueError(
-                      "Generated mantra audio is too small"
-                  )
-
-              print("MANTRA AUDIO CREATED:", mantra_path)
-
-              print("STARTING REEL RENDER")
+              audio_path = "generated/mantra.wav"
+              if not os.path.isfile(audio_path) or os.path.getsize(audio_path) < 1000:
+                  raise RuntimeError("Mantra audio was not created correctly")
 
               subprocess.run(
                   ["python", "make_reel.py"],
@@ -680,63 +547,38 @@ jobs:
               )
 
               reel_path = f"generated/{today}-reel.mp4"
-
-              if not os.path.isfile(reel_path):
-                  raise FileNotFoundError(
-                      "Reel was not created: " + reel_path
-                  )
+              if not os.path.isfile(reel_path) or os.path.getsize(reel_path) < 100000:
+                  raise RuntimeError("Reel video was not created correctly")
 
               reel_size = os.path.getsize(reel_path)
+              print("REEL CREATED:", reel_path, reel_size)
 
-              if reel_size < 100000:
-                  raise ValueError(
-                      "Generated Reel file is unexpectedly small"
-                  )
-
-              print(
-                  "REEL CREATED:",
-                  reel_path,
-                  "SIZE:",
-                  reel_size
-              )
-
-              # Start Meta Reel upload session.
-              start_response = requests.post(
+              start_response = request_with_retry(
+                  "POST",
                   f"{graph_url}/{PAGE_ID}/video_reels",
+                  "META REEL START",
                   data={
                       "upload_phase": "start",
-                      "access_token": token
+                      "access_token": page_token
                   },
                   timeout=90
               )
 
-              start_data = request_json(
-                  start_response,
-                  "REEL START"
-              )
-
+              start_data = response_json(start_response, "META REEL START")
               reel_video_id = start_data.get("video_id")
               upload_url = start_data.get("upload_url")
 
               if not reel_video_id or not upload_url:
                   raise RuntimeError(
                       "Meta did not return video_id/upload_url: "
-                      + json.dumps(
-                          start_data,
-                          ensure_ascii=False
-                      )
+                      + json.dumps(start_data, ensure_ascii=False)
                   )
-
-              print(
-                  "REEL UPLOAD SESSION CREATED:",
-                  reel_video_id
-              )
 
               with open(reel_path, "rb") as video_file:
                   upload_response = requests.post(
                       upload_url,
                       headers={
-                          "Authorization": "OAuth " + token,
+                          "Authorization": "OAuth " + page_token,
                           "offset": "0",
                           "file_size": str(reel_size),
                           "Content-Type": "application/octet-stream"
@@ -746,58 +588,44 @@ jobs:
                   )
 
               if not upload_response.ok:
-                  print(
-                      "REEL BINARY UPLOAD ERROR:",
-                      upload_response.text[:5000]
-                  )
+                  print("META UPLOAD ERROR:", upload_response.text[:4000])
                   upload_response.raise_for_status()
 
-              print("REEL VIDEO BINARY UPLOADED")
-
-              finish_response = requests.post(
+              finish_response = request_with_retry(
+                  "POST",
                   f"{graph_url}/{PAGE_ID}/video_reels",
+                  "META REEL FINISH",
                   data={
                       "upload_phase": "finish",
                       "video_id": reel_video_id,
                       "video_state": "PUBLISHED",
                       "description": message[:2000],
                       "title": post["title"][:100],
-                      "access_token": token
+                      "access_token": page_token
                   },
                   timeout=180
               )
 
-              finish_data = request_json(
-                  finish_response,
-                  "REEL FINISH"
-              )
+              finish_data = response_json(finish_response, "META REEL FINISH")
 
               if finish_data.get("success") is False:
                   raise RuntimeError(
-                      "Meta did not accept Reel publishing: "
-                      + json.dumps(
-                          finish_data,
-                          ensure_ascii=False
-                      )
+                      "Meta Reel publish failed: "
+                      + json.dumps(finish_data, ensure_ascii=False)
                   )
 
-              print("REEL PUBLISH REQUEST ACCEPTED")
-              print("REEL VIDEO ID:", reel_video_id)
+              print("REEL PUBLISH REQUEST ACCEPTED:", reel_video_id)
 
-              if finish_data.get("post_id"):
-                  print("REEL POST ID:", finish_data["post_id"])
-
-              # Keep poster and publishing record.
-              # Remove temporary render files only.
-              for temporary_file in (
+              # Remove only temporary render/audio files.
+              for temp_file in (
                   reel_path,
-                  "generated/mantra.wav",
+                  audio_path,
                   "generated/golden-particles.gif",
                   "generated/ambient-bed.wav",
                   "generated/reel-frame.jpg"
               ):
-                  if os.path.isfile(temporary_file):
-                      os.remove(temporary_file)
+                  if os.path.isfile(temp_file):
+                      os.remove(temp_file)
 
           # -----------------------------------------
           # 6. SAVE PUBLISHING RECORD
@@ -806,38 +634,22 @@ jobs:
               "date": today,
               "slot": slot,
               "post": post,
-              "panchang": (
-                  panchang_text
-                  if slot == "panchang"
-                  else None
-              ),
+              "panchang": panchang_text or None,
               "image": image_path,
               "facebook_post_id": facebook_post_id,
               "facebook_reel_video_id": reel_video_id,
-              "note": (
-                  "Pinned comment text is saved here; "
-                  "this workflow does not pin comments automatically."
-              )
+              "pinned_comment": post["pinned_comment"],
+              "note": "Pinned comment is saved as text; it is not automatically pinned."
           }
 
           record_path = f"generated/{today}-{slot}.json"
 
-          with open(
-              record_path,
-              "w",
-              encoding="utf-8"
-          ) as file:
-              json.dump(
-                  record,
-                  file,
-                  ensure_ascii=False,
-                  indent=2
-              )
+          with open(record_path, "w", encoding="utf-8") as file:
+              json.dump(record, file, ensure_ascii=False, indent=2)
 
-          print("SUCCESS:", SLOTS[slot])
-          print("FACEBOOK POST ID:", facebook_post_id)
-          print("FACEBOOK REEL VIDEO ID:", reel_video_id)
-          print("SAVED:", record_path)
+          print("WORKFLOW CONTENT GENERATION COMPLETED")
+          print("SLOT:", slot)
+          print("RECORD:", record_path)
           PY
 
       - name: Save publishing record
