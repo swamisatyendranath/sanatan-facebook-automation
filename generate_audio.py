@@ -58,7 +58,7 @@ def main():
                     tmp.write_bytes(payload)
                 else:
                     if len(payload)<4000 or len(payload)%2: raise RuntimeError("Invalid PCM payload")
-                    rate_match=re.search(r"rate=(\\d+)",mime_type)
+                    rate_match=re.search(r"rate=(\d+)",mime_type)
                     sample_rate=int(rate_match.group(1)) if rate_match else 24000
                     with wave.open(str(tmp),"wb") as wf:
                         wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(sample_rate)
