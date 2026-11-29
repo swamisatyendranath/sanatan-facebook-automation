@@ -4,10 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       slot:
-        description: Which post to publish
+        description: Which post to prepare
         required: true
         type: choice
         options: [panchang, mahadev, hanuman, durga, sanatan]
+      dry_run:
+        description: Safe test only (does not publish to Facebook)
+        required: true
+        type: boolean
+        default: true
   schedule:
     - cron: '30 1 * * *'
     - cron: '30 4 * * *'
@@ -58,6 +63,7 @@ jobs:
           SANATAN_PANCHANG_API_KEY: ${{ secrets.SANATAN_PANCHANG_API_KEY }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           MANUAL_SLOT: ${{ inputs.slot }}
+          DRY_RUN: ${{ inputs.dry_run }}
           GEMINI_TTS_MODEL: gemini-2.5-flash-preview-tts
           GEMINI_TTS_VOICE: Charon
           SANATAN_BRAND_PHOTO: assets/file_000000007b188211aa5f9196c1a4b353.webp
