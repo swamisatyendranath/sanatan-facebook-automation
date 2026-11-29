@@ -47,11 +47,11 @@ jobs:
           test -n "$PHOTO" || { echo "No valid photo found"; exit 1; }
           echo "Original photo found: $PHOTO"
 
+      
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: pip
 
       - name: Install dependencies and Hindi font
         run: |
