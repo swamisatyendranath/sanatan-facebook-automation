@@ -5,14 +5,14 @@ Staging implementation on `premium-upgrade`. The `main` branch remains unchanged
 ## Design and media pipeline
 - 1080x1920 (9:16) devotional poster and Reel canvas.
 - No OpenAI API or paid image-generation API is called by this workflow.
-- Artwork uses a local background for each slot. If a custom background is added under `assets/devotional-backgrounds/`, it is used instead:
+- Artwork uses uploaded devotional backgrounds where available; the existing `assets/1795955034249.jpg` artwork is now also used as the Panchang backdrop and Mahadev artwork. If a custom background is added under `assets/devotional-backgrounds/`, it takes priority:
   - `panchang.png`, `mahadev.png`, `hanuman.png`, `durga.png`, `sanatan.png`
   - PNG, JPG or WEBP are supported.
-- Panchang composition uses a deep maroon/black and antique-gold information panel with the repository's original brand photograph composited as a photo.
+- Panchang poster now uses a layered maroon/black and antique-gold editorial layout, a dedicated Panchang information panel, the uploaded devotional artwork as its backdrop, and the repository's original brand photograph composited as a photo. The original portrait is not sent to an image model or altered.
 - Mahadev, Hanuman, Durga and Sanatan devotional slots intentionally omit the creator portrait: the deity/topic artwork remains the visual hero, with only a restrained title plate and devotional footer.
 - Original brand photo is not sent to an image model or overwritten; SHA-256 is checked before and after poster rendering. The photo is resized to fit the design, so inspect the final framing.
 - Hindi text and Hindi narration are still generated through the configured Gemini API. Gemini usage may have free-tier limits or charges depending on the account/project; this workflow does not guarantee free API access.
-- FFmpeg creates a 1080x1920, 30 FPS Reel with slow cinematic movement, subtle golden particles, a generated ambient/bell sound bed, fades and loudness normalization. This is not a recorded bhajan track; use only original or properly licensed bhajan audio if one is added later.
+- FFmpeg currently creates a 1080x1920, 30 FPS Reel from the poster with slow movement, subtle golden particles, a generated ambient/bell sound bed, fades and loudness normalization. This is an incremental visual upgrade, not yet a multi-scene cinematic film. This is not a recorded bhajan track; use only original or properly licensed bhajan audio if one is added later.
 - Five daily IST slots: 07:00, 10:00, 13:00, 17:00 and 20:00.
 - Retries, media QA, JSON publishing records and error logs.
 - GitHub Actions artifacts retained for 30 days.
