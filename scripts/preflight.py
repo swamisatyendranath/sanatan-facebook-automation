@@ -19,7 +19,7 @@ REQUIRED_FILES = [
     "assets/file_000000007b188211aa5f9196c1a4b353.webp",
 ]
 MODULES = ["PIL", "numpy", "requests", "google.genai"]
-SCRIPTS = ["publish.py", "generate_visual.py", "make_reel.py", "generate_audio.py"]
+SCRIPTS = ["publish.py", "generate_visual.py", "make_reel.py", "generate_audio.py", "scripts/test_panchang_poster.py"]
 
 def main():
     report = {"checked_at": datetime.now(timezone.utc).isoformat(), "checks": [], "ok": True}
