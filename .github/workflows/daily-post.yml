@@ -52,7 +52,7 @@ jobs:
       - name: Validate scripts and original photo
         run: |
           test -s assets/file_000000007b188211aa5f9196c1a4b353.webp
-          python -m py_compile publish.py generate_audio.py make_reel.py
+          python -m py_compile publish.py generate_audio.py generate_visual.py make_reel.py
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
 
@@ -64,6 +64,7 @@ jobs:
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           MANUAL_SLOT: ${{ inputs.slot }}
           DRY_RUN: ${{ inputs.dry_run }}
+          GEMINI_IMAGE_MODEL: gemini-2.5-flash-image
           GEMINI_TTS_MODEL: gemini-2.5-flash-preview-tts
           GEMINI_TTS_VOICE: Charon
           SANATAN_BRAND_PHOTO: assets/file_000000007b188211aa5f9196c1a4b353.webp
@@ -76,6 +77,7 @@ jobs:
           name: sanatan-publishing-${{ github.run_number }}
           path: |
             generated/*.jpg
+            generated/*-art.png
             generated/*.mp4
             generated/*-audio.json
             generated/*-media-qa.json
