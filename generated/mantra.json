@@ -1,0 +1,8 @@
+{
+  "date": "2026-11-29",
+  "deity": "भगवान सूर्य",
+  "mantra": "ॐ घृणिः सूर्याय नमः। ॐ घृणिः सूर्याय नमः।",
+  "model": "gemini-3.8-flash-tts",
+  "voice": "Charon",
+  "audio": "generated/mantra.wav"
+}
