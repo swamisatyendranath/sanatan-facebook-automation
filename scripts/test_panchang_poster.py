@@ -1,0 +1,27 @@
+"""Offline visual QA for the Panchang poster. No APIs and no Facebook calls."""
+import hashlib, os, subprocess, sys
+from pathlib import Path
+from PIL import Image
+os.chdir(Path(__file__).resolve().parents[1])
+os.environ["PUBLISH_SLOT"]="panchang"
+os.environ["PUBLISH_DATE"]="2099-01-01"
+photo=Path(os.getenv("SANATAN_BRAND_PHOTO","assets/file_000000007b188211aa5f9196c1a4b353.webp"))
+if not photo.is_file() or photo.stat().st_size<1000: raise SystemExit(f"Original photo missing or invalid: {photo}")
+before=hashlib.sha256(photo.read_bytes()).hexdigest()
+subprocess.run([sys.executable,"generate_visual.py"],check=True,env=os.environ.copy())
+from publish import create_poster
+sample={"vikram_samvat":"2083","masa":"मार्गशीर्ष","paksha":"शुक्ल पक्ष",
+"tithi":{"name_local":"एकादशी"},"nakshatra":{"name_local":"रोहिणी"},
+"yoga":{"name_local":"शुभ"},"karana":{"name_local":"बव"},
+"timings":{"sunrise":"06:55","sunset":"17:24","moonrise":"22:37","moonset":"11:21",
+"rahukaal":"16:05 - 17:24","yamaganda":"12:09 - 13:28","gulika":"14:47 - 16:05",
+"abhijit_muhurta":"11:48 - 12:30"}}
+poster=create_poster("2099-01-01","01-01-2099","panchang",
+{"title":"दैनिक पंचांग","text":"नमस्कार","special":"ईश्वर-स्मरण और सेवा का संकल्प लें।"},sample,"offline QA sample")
+with Image.open(poster) as image:
+ image.verify()
+with Image.open(poster) as image:
+ assert image.size==(1080,1920),image.size
+after=hashlib.sha256(photo.read_bytes()).hexdigest()
+assert before==after,"Original portrait file was modified"
+print(f"PASS: {poster}; 1080x1920; original portrait SHA-256 unchanged")
