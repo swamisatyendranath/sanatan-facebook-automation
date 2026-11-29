@@ -8,10 +8,11 @@ Staging implementation on `premium-upgrade`. The `main` branch remains unchanged
 - Artwork uses a local background for each slot. If a custom background is added under `assets/devotional-backgrounds/`, it is used instead:
   - `panchang.png`, `mahadev.png`, `hanuman.png`, `durga.png`, `sanatan.png`
   - PNG, JPG or WEBP are supported.
-- Panchang composition uses a deep maroon/black and antique-gold information panel, the devotional background, and the repository's original brand photograph composited as a photo.
+- Panchang composition uses a deep maroon/black and antique-gold information panel with the repository's original brand photograph composited as a photo.
+- Mahadev, Hanuman, Durga and Sanatan devotional slots intentionally omit the creator portrait: the deity/topic artwork remains the visual hero, with only a restrained title plate and devotional footer.
 - Original brand photo is not sent to an image model or overwritten; SHA-256 is checked before and after poster rendering. The photo is resized to fit the design, so inspect the final framing.
 - Hindi text and Hindi narration are still generated through the configured Gemini API. Gemini usage may have free-tier limits or charges depending on the account/project; this workflow does not guarantee free API access.
-- FFmpeg creates a 1080x1920, 30 FPS Reel with slow cinematic movement, subtle golden particles, a generated ambient/bell bed, fades and loudness normalization.
+- FFmpeg creates a 1080x1920, 30 FPS Reel with slow cinematic movement, subtle golden particles, a generated ambient/bell sound bed, fades and loudness normalization. This is not a recorded bhajan track; use only original or properly licensed bhajan audio if one is added later.
 - Five daily IST slots: 07:00, 10:00, 13:00, 17:00 and 20:00.
 - Retries, media QA, JSON publishing records and error logs.
 - GitHub Actions artifacts retained for 30 days.
@@ -25,7 +26,7 @@ Staging implementation on `premium-upgrade`. The `main` branch remains unchanged
 On `premium-upgrade`, open **Actions → Sanatan AI Content Generator → Run workflow**. Select a slot and leave **Safe test only** checked. This generates the media and skips Facebook publishing. Inspect the Actions artifact before any live publishing.
 
 ## Music
-The current soundtrack is a generated ambient/bell bed, not a commercial bhajan recording. To add a bhajan without API cost, upload an original or properly licensed audio file and configure it in the Reel pipeline. Do not use copyrighted recordings without permission.
+The current soundtrack is a generated ambient/bell bed, not a commercial bhajan recording. Do not describe it as a bhajan. To add devotional singing without API charges, upload an original or properly licensed audio file and configure it in the Reel pipeline. Do not use copyrighted recordings without permission.
 
 ## Release gate
 Do not merge into `main` or enable live publishing until the dry-run poster, narration, video, Panchang facts and visual quality have been checked. Scheduled runs execute from the default branch, not this staging branch.
