@@ -1,1 +1,1 @@
-
+Original photo assets folder
