@@ -33,7 +33,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # CHECK ORIGINAL PHOTO
       - name: Check original photo
         run: |
           echo "CURRENT BRANCH:"
@@ -42,16 +41,24 @@ jobs:
           echo "CURRENT COMMIT:"
           git log -1 --oneline
 
-          echo "ASSETS FOLDER:"
-          ls -lah assets/
-
-          echo "EXPECTED PHOTO:"
-          if [ -f "assets/file_00000007b188211aa5f9196c1a4b353.webp" ]; then
-            echo "PHOTO FOUND"
-          else
-            echo "PHOTO NOT FOUND"
+          echo "ASSETS FILES:"
+          if [ ! -d assets ]; then
+            echo "ERROR: assets folder does not exist"
             exit 1
           fi
+
+          find assets -maxdepth 1 -type f -printf '%f (%s bytes)\n'
+
+          PHOTO=$(find assets -maxdepth 1 -type f \
+            \( -iname '*.webp' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) \
+            -size +1k | sort | head -n 1)
+
+          if [ -z "$PHOTO" ]; then
+            echo "ERROR: No valid photo found in assets"
+            exit 1
+          fi
+
+          echo "ORIGINAL PHOTO FOUND: $PHOTO"
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -127,15 +134,44 @@ jobs:
 
           panchang_text = ""
           image_path = None
-          reel_path = None
           reel_video_id = None
           facebook_post_id = None
 
           # -----------------------------------------
-          # 1. FETCH REAL PANCHANG
+          # 1. FIND ORIGINAL PHOTO
           # -----------------------------------------
 
           if slot == "panchang":
+
+              photo_files = []
+
+              for extension in ["webp", "jpg", "jpeg", "png"]:
+                  photo_files.extend(
+                      glob.glob(f"assets/*.{extension}")
+                  )
+                  photo_files.extend(
+                      glob.glob(f"assets/*.{extension.upper()}")
+                  )
+
+              photo_files = sorted(set(
+                  path for path in photo_files
+                  if os.path.isfile(path)
+                  and os.path.getsize(path) > 1000
+              ))
+
+              if not photo_files:
+                  raise FileNotFoundError(
+                      "No valid original photo found in assets folder"
+                  )
+
+              photo_path = photo_files[0]
+
+              print("ORIGINAL PHOTO SELECTED:", photo_path)
+              print("PHOTO SIZE:", os.path.getsize(photo_path))
+
+              # -----------------------------------------
+              # 2. FETCH REAL PANCHANG
+              # -----------------------------------------
 
               api_key = os.environ.get("SANATAN_PANCHANG_API_KEY")
 
@@ -174,7 +210,7 @@ jobs:
               karana = get_name(panchang.get("karana"))
 
               # -----------------------------------------
-              # 2. SUNRISE AND SUNSET
+              # 3. SUNRISE AND SUNSET
               # -----------------------------------------
 
               sun_response = requests.get(
@@ -221,20 +257,8 @@ jobs:
               )
 
               # -----------------------------------------
-              # 3. CREATE PANCHANG POSTER
+              # 4. CREATE PANCHANG POSTER
               # -----------------------------------------
-
-              photo_path = (
-                  "assets/file_00000007b188211aa5f9196c1a4b353.webp"
-              )
-
-              print("WORKING DIRECTORY:", os.getcwd())
-              print("PHOTO EXISTS:", os.path.isfile(photo_path))
-
-              if not os.path.isfile(photo_path):
-                  raise FileNotFoundError(
-                      "Original photo not found: " + photo_path
-                  )
 
               font_files = glob.glob(
                   "/usr/share/fonts/**/*Devanagari*Regular.ttf",
@@ -396,7 +420,7 @@ jobs:
               print("PANCHANG IMAGE CREATED:", image_path)
 
           # -----------------------------------------
-          # 4. GENERATE HINDI CONTENT WITH GEMINI
+          # 5. GENERATE HINDI CONTENT WITH GEMINI
           # -----------------------------------------
 
           if slot == "panchang":
@@ -488,7 +512,7 @@ jobs:
           message += post["hashtags"]
 
           # -----------------------------------------
-          # 5. PUBLISH TEXT POSTS ONLY FOR NON-PANCHANG
+          # 6. PUBLISH TEXT POSTS FOR OTHER SLOTS
           # -----------------------------------------
 
           graph_url = f"https://graph.facebook.com/{GRAPH_VERSION}"
@@ -514,7 +538,7 @@ jobs:
               print("PANCHANG PHOTO POST SKIPPED — REEL ONLY")
 
           # -----------------------------------------
-          # 6. GENERATE AUDIO, CREATE AND PUBLISH REEL
+          # 7. GENERATE AUDIO, CREATE AND PUBLISH REEL
           # -----------------------------------------
 
           if slot == "panchang":
@@ -602,7 +626,6 @@ jobs:
 
               print("REEL UPLOAD SESSION CREATED")
 
-              # Upload MP4 binary to the URL returned by Meta
               with open(reel_path, "rb") as video_file:
                   upload_response = requests.post(
                       upload_url,
@@ -622,7 +645,6 @@ jobs:
 
               print("REEL VIDEO UPLOADED")
 
-              # Finish upload and publish Reel
               reel_description = message[:2000]
 
               finish_response = requests.post(
@@ -652,7 +674,7 @@ jobs:
               print("REEL PUBLISH REQUEST ACCEPTED")
               print("REEL VIDEO ID:", reel_video_id)
 
-              # Remove temporary files
+              # Remove temporary files only after upload
               for temporary_file in [
                   reel_path,
                   "generated/golden-particles.gif",
@@ -663,7 +685,7 @@ jobs:
                       os.remove(temporary_file)
 
           # -----------------------------------------
-          # 7. SAVE PUBLISHING RECORD
+          # 8. SAVE PUBLISHING RECORD
           # -----------------------------------------
 
           record = {
