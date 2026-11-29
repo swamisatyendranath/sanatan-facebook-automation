@@ -3,6 +3,8 @@ from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from google import genai
+from google.genai import types
+import re
 
 MODELS=[os.getenv("GEMINI_TTS_MODEL","gemini-2.5-flash-preview-tts"),
         "gemini-2.5-pro-preview-tts"]
@@ -26,24 +28,40 @@ def main():
         for attempt in range(1,4):
             try:
                 print("Gemini TTS:",model,"attempt",attempt)
-                result=client.interactions.create(
+                prompt=f"{STYLE}\nSpeak only this Hindi narration exactly as written, with natural pauses:\n{text}"
+                result=client.models.generate_content(
                     model=model,
-                    input=[{"type":"user_input","content":[{"type":"text","text":text,
-                        "annotations":[{"type":"speech_metadata","style":STYLE}]}]}],
-                    response_format={"type":"audio"},
-                    generation_config={"speech_config":[{"voice":VOICE}]},
-                    store=False)
-                payload=getattr(getattr(result,"output_audio",None),"data",None)
-                if not payload: raise RuntimeError("No output_audio returned")
-                if isinstance(payload,str): payload=base64.b64decode(payload)
-                if not isinstance(payload,bytes): raise TypeError("Unsupported audio payload")
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_modalities=["AUDIO"],
+                        speech_config=types.SpeechConfig(
+                            voice_config=types.VoiceConfig(
+                                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE)
+                            )
+                        )
+                    )
+                )
+                audio_parts=[]
+                mime_type=""
+                for candidate in (getattr(result,"candidates",None) or []):
+                    content=getattr(candidate,"content",None)
+                    for part in (getattr(content,"parts",None) or []):
+                        inline=getattr(part,"inline_data",None)
+                        data=getattr(inline,"data",None) if inline else None
+                        if data:
+                            audio_parts.append(data if isinstance(data,bytes) else base64.b64decode(data))
+                            mime_type=getattr(inline,"mime_type","") or mime_type
+                if not audio_parts: raise RuntimeError("Gemini returned no audio data")
+                payload=b"".join(audio_parts)
                 tmp=target.with_suffix(".tmp")
                 if payload.startswith(b"RIFF"):
                     tmp.write_bytes(payload)
                 else:
                     if len(payload)<4000 or len(payload)%2: raise RuntimeError("Invalid PCM payload")
+                    rate_match=re.search(r"rate=(\\d+)",mime_type)
+                    sample_rate=int(rate_match.group(1)) if rate_match else 24000
                     with wave.open(str(tmp),"wb") as wf:
-                        wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(24000)
+                        wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(sample_rate)
                         wf.writeframes(payload)
                 with wave.open(str(tmp),"rb") as wf:
                     frames=wf.getnframes(); rate=wf.getframerate()
