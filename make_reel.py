@@ -20,7 +20,7 @@ def main():
         if not p.is_file() or p.stat().st_size<4000: raise FileNotFoundError(str(p))
     with Image.open(POSTER) as im:
         im.verify()
-        if im.size!=(1080,1350): raise RuntimeError("Poster dimensions invalid")
+        if im.size!=(1080,1920): raise RuntimeError("Poster dimensions invalid; expected 1080x1920")
     with wave.open(str(VOICE),"rb") as wf:
         voice_duration=wf.getnframes()/wf.getframerate()
         if voice_duration<3 or wf.getsampwidth()!=2: raise RuntimeError("Narration WAV invalid")
