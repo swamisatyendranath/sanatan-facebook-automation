@@ -323,8 +323,13 @@ def publish_reel(token,video,message,title):
 
 def main():
     key=os.getenv("GEMINI_API_KEY"); token=os.getenv("PAGE_ACCESS_TOKEN"); pkey=os.getenv("SANATAN_PANCHANG_API_KEY")
-    dry_run=os.getenv("DRY_RUN","false").strip().lower() in ("1","true","yes","on")
+    dry_run=os.getenv("DRY_RUN","true").strip().lower() in ("1","true","yes","on")
+    allow_publish=os.getenv("ALLOW_FACEBOOK_PUBLISH","false").strip().lower() in ("1","true","yes","on")
     if not key: raise RuntimeError("Missing GEMINI_API_KEY")
+    # Publishing is opt-in twice: DRY_RUN must be false and the explicit approval
+    # flag must be true. This prevents scheduled jobs from publishing by accident.
+    if not dry_run and not allow_publish:
+        raise RuntimeError("Facebook publishing blocked: set ALLOW_FACEBOOK_PUBLISH=true only after explicit owner approval")
     if not dry_run and not token: raise RuntimeError("Missing FACEBOOK_PAGE_ACCESS_TOKEN")
     slot=os.getenv("MANUAL_SLOT") or SLOTS.get(os.getenv("EVENT_SCHEDULE",""))
     if slot not in TOPICS: raise ValueError("Invalid slot: "+str(slot))
