@@ -96,7 +96,6 @@ def create_poster(today,display,slot,post,pd,panchang_text):
                             radius=34,fill=(24,3,12,250),outline=gold,width=6)
         d.rounded_rectangle((px-5,py-5,px+photo.width+5,py+photo.height+5),
                             radius=28,outline=(255,225,160,150),width=2)
-        im.alpha_composite(Image.new("RGBA",im.size,(0,0,0,0)))
         im.paste(photo,(px,py))
         d=ImageDraw.Draw(im)
         # Small identity strip beneath the portrait.
