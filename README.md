@@ -30,3 +30,8 @@ The current soundtrack is a generated ambient/bell bed, not a commercial bhajan 
 
 ## Release gate
 Do not merge into `main` or enable live publishing until the dry-run poster, narration, video, Panchang facts and visual quality have been checked. Scheduled runs execute from the default branch, not this staging branch.
+
+## Google Flow credits (experimental local runner)
+- A separate manual-only workflow is available: `.github/workflows/google-flow-credit-test.yml`.
+- It uses the unofficial `@swissmarley/gflow-cli` with the user's own logged-in Chrome session on a self-hosted computer. Setup and security notes: `GOOGLE_FLOW_LOCAL_RUNNER.md`.
+- It generates one test asset per run and uploads it as an artifact. It does not post to Facebook or run on a daily schedule.
