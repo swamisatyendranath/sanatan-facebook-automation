@@ -161,7 +161,9 @@ def publish_reel(token,video,message,title):
 
 def main():
     key=os.getenv("GEMINI_API_KEY"); token=os.getenv("PAGE_ACCESS_TOKEN"); pkey=os.getenv("SANATAN_PANCHANG_API_KEY")
-    if not key or not token: raise RuntimeError("Missing GEMINI_API_KEY or FACEBOOK_PAGE_ACCESS_TOKEN")
+    dry_run=os.getenv("DRY_RUN","false").strip().lower() in ("1","true","yes","on")
+    if not key: raise RuntimeError("Missing GEMINI_API_KEY")
+    if not dry_run and not token: raise RuntimeError("Missing FACEBOOK_PAGE_ACCESS_TOKEN")
     slot=os.getenv("MANUAL_SLOT") or SLOTS.get(os.getenv("EVENT_SCHEDULE",""))
     if slot not in TOPICS: raise ValueError("Invalid slot: "+str(slot))
     now=datetime.now(IST); today=now.strftime("%Y-%m-%d"); display=now.strftime("%d-%m-%Y")
@@ -196,17 +198,23 @@ def main():
     subprocess.run(["python","make_reel.py"],check=True,timeout=1800,env=os.environ.copy())
     video=f"generated/{today}-{slot}-reel.mp4"
     if not os.path.isfile(video): raise FileNotFoundError("Verified Reel not found: "+video)
-    video_id,finish=publish_reel(token,video,message,post["title"])
-    record={"date":today,"slot":slot,"post":post,"panchang":ptext or None,
+    video_id=None; finish={}
+    if dry_run:
+        print("DRY RUN: media generated and verified; Facebook publishing was skipped.")
+    else:
+        video_id,finish=publish_reel(token,video,message,post["title"])
+    record={"date":today,"slot":slot,"dry_run":dry_run,
+        "status":"dry_run" if dry_run else "published",
+        "post":post,"panchang":ptext or None,
         "image":poster,"video":video,"gemini_text_model":model,
         "facebook_post_id":finish.get("post_id"),"facebook_reel_video_id":video_id,
         "pinned_comment":post["pinned_comment"],
-        "note":"Pinned comment is saved in this record; automatic pinning is not enabled."}
+        "note":"Dry run: nothing was sent to Facebook." if dry_run else "Pinned comment is saved in this record; automatic pinning is not enabled."}
     path=f"generated/{today}-{slot}.json"
     Path(path).write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding="utf-8")
     with open("generated/publishing-history.jsonl","a",encoding="utf-8") as f:
         f.write(json.dumps({"timestamp":datetime.now(IST).isoformat(),"status":"success",**record},ensure_ascii=False)+"\n")
-    print("PUBLISHING COMPLETE:",slot,"| POSTER:",poster,"| VIDEO:",video,"| META VIDEO ID:",video_id)
+    print(("DRY RUN COMPLETE:" if dry_run else "PUBLISHING COMPLETE:"),slot,"| POSTER:",poster,"| VIDEO:",video,"| META VIDEO ID:",video_id)
 
 def run():
     try:
