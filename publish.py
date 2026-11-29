@@ -53,48 +53,62 @@ def font_file():
     return candidates[0]
 
 def create_poster(today,display,slot,post,pd,panchang_text):
-    # Only the daily Panchang carries the creator portrait. Devotional Reels
-    # (Mahadev/Hanuman/Durga) remain deity-led cinematic artwork, never a
-    # forced creator-photo slideshow.
+    """Render a premium editorial-style 9:16 poster; never alter the creator portrait."""
     use_brand_photo = (slot == "panchang")
     photo_hash = None
     if use_brand_photo:
         if not os.path.isfile(BRAND_PHOTO) or os.path.getsize(BRAND_PHOTO)<1000:
             raise FileNotFoundError("Original brand photo missing: "+BRAND_PHOTO)
         photo_hash=hashlib.sha256(Path(BRAND_PHOTO).read_bytes()).hexdigest()
+
     fp=font_file()
     def ft(sz): return ImageFont.truetype(fp,sz)
     W,H=1080,1920
     art_path=Path(f"generated/{today}-{slot}-art.png")
     if not art_path.is_file():
-        raise FileNotFoundError("AI devotional artwork missing: "+str(art_path))
+        raise FileNotFoundError("Devotional artwork missing: "+str(art_path))
     with Image.open(art_path) as a:
         bg=ImageOps.fit(a.convert("RGB"),(W,H),method=Image.Resampling.LANCZOS)
-    # Deepen the artwork for legible premium gold typography.
-    shade=Image.new("RGBA",(W,H),(8,3,15,105))
-    im=Image.alpha_composite(bg.convert("RGBA"),shade)
+    # Dark cinematic veil preserves the uploaded artwork while making Hindi text legible.
+    veil=Image.new("RGBA",(W,H),(5,2,10,128))
+    im=Image.alpha_composite(bg.convert("RGBA"),veil)
     d=ImageDraw.Draw(im)
-    gold=(255,197,73,255); cream=(255,246,224,255); red=(72,7,18,235)
-    d.rounded_rectangle((22,22,1058,1898),radius=34,outline=gold,width=5)
-    d.rounded_rectangle((70,42,1010,142),radius=28,fill=(34,5,18,225),outline=gold,width=3)
-    d.text((540,92),"ॐ  सनातन: सनातन का रहस्य  ॐ",font=ft(42),fill=gold,anchor="mm",stroke_width=1,stroke_fill=(35,5,10))
-    d.text((540,190),TOPICS[slot],font=ft(68 if slot=="panchang" else 60),fill=gold,anchor="mm",stroke_width=2,stroke_fill=(30,5,8))
-    d.rounded_rectangle((245,245,835,315),radius=25,fill=(55,5,18,230),outline=gold,width=3)
-    d.text((540,280),f"दिल्ली | {display}",font=ft(36),fill=cream,anchor="mm")
-    if use_brand_photo:
+    gold=(239,190,92,255); pale=(255,241,211,255); muted=(218,195,158,255)
+    wine=(43,5,17,238); wine2=(67,9,24,225)
+    # Layered frame and editorial masthead.
+    d.rounded_rectangle((22,22,1058,1898),radius=38,outline=(198,146,64,235),width=5)
+    d.rounded_rectangle((36,36,1044,1884),radius=31,outline=(255,220,151,100),width=2)
+    d.text((540,88),"ॐ  सनातन: सनातन का रहस्य  ॐ",font=ft(39),fill=gold,anchor="mm",
+           stroke_width=1,stroke_fill=(22,3,10))
+    d.line((105,145,975,145),fill=(220,174,93,190),width=2)
+    d.text((540,218),TOPICS[slot],font=ft(66 if slot=="panchang" else 62),
+           fill=gold,anchor="mm",stroke_width=2,stroke_fill=(25,3,9))
+    d.rounded_rectangle((300,270,780,340),radius=28,fill=wine,outline=gold,width=2)
+    d.text((540,305),f"दिल्ली  •  {display}",font=ft(34),fill=pale,anchor="mm")
+
+    if slot=="panchang":
+        # Creator portrait stays a direct photographic composite; no AI retouching.
         with Image.open(BRAND_PHOTO) as src:
             source=ImageOps.exif_transpose(src).convert("RGB")
-            photo=ImageOps.contain(source,(455,790),method=Image.Resampling.LANCZOS)
-        # Original portrait is composited as a photograph, never AI-edited.
-        px,py=42,690
-        d.rounded_rectangle((px-10,py-10,px+photo.width+10,py+photo.height+10),radius=28,fill=(35,5,15,245),outline=gold,width=6)
+            photo=ImageOps.contain(source,(390,690),method=Image.Resampling.LANCZOS)
+        px,py=48,650
+        d.rounded_rectangle((px-13,py-13,px+photo.width+13,py+photo.height+13),
+                            radius=34,fill=(24,3,12,250),outline=gold,width=6)
+        d.rounded_rectangle((px-5,py-5,px+photo.width+5,py+photo.height+5),
+                            radius=28,outline=(255,225,160,150),width=2)
+        im.alpha_composite(Image.new("RGBA",im.size,(0,0,0,0)))
         im.paste(photo,(px,py))
         d=ImageDraw.Draw(im)
-    if slot=="panchang":
-        panel=(530,390,1035,1515)
-        d.rounded_rectangle(panel,radius=28,fill=(31,4,14,232),outline=gold,width=5)
-        d.rounded_rectangle((555,410,1010,485),radius=20,fill=(111,12,20,245),outline=gold,width=2)
-        d.text((782,448),"आज का पंचांग",font=ft(43),fill=gold,anchor="mm")
+        # Small identity strip beneath the portrait.
+        d.rounded_rectangle((45,1365,445,1488),radius=22,fill=wine,outline=gold,width=3)
+        d.text((245,1407),"स्वामी सत्येन्द्र नाथ जी",font=ft(30),fill=gold,anchor="mm")
+        d.text((245,1455),"भक्ति • ज्ञान • साधना",font=ft(23),fill=pale,anchor="mm")
+
+        # Panchang panel: clear label/value columns and fine separators, not cluttered boxes.
+        panel=(465,405,1035,1605)
+        d.rounded_rectangle(panel,radius=30,fill=(26,4,14,242),outline=gold,width=4)
+        d.rounded_rectangle((485,425,1015,510),radius=22,fill=(104,13,28,245),outline=(232,188,103,210),width=2)
+        d.text((750,468),"आज का पंचांग",font=ft(43),fill=gold,anchor="mm")
         lines=[
             ("विक्रम संवत",name(pd.get("vikram_samvat"))),
             ("मास / पक्ष",name(pd.get("masa"))+" / "+name(pd.get("paksha"))),
@@ -111,41 +125,38 @@ def create_poster(today,display,slot,post,pd,panchang_text):
             ("चंद्रोदय",clock(timings.get("moonrise"))),
             ("राहुकाल",clock(timings.get("rahukaal") or timings.get("rahu_kaal"))),
             ("यमगण्ड",clock(timings.get("yamaganda"))),
-            ("शुभ मुहूर्त",clock(timings.get("abhijit_muhurta"))),
+            ("अभिजीत मुहूर्त",clock(timings.get("abhijit_muhurta"))),
         ]
-        yy=525
-        for label,value in lines:
-            d.rounded_rectangle((555,yy,1010,yy+72),radius=13,fill=(67,8,18,220),outline=(211,153,54,210),width=2)
-            d.text((575,yy+36),label,font=ft(27),fill=gold,anchor="lm")
-            val=value if len(value)<24 else value[:22]+"…"
-            d.text((990,yy+36),val,font=ft(26),fill=cream,anchor="rm")
-            yy+=80
-        d.rounded_rectangle((550,1540,1015,1695),radius=24,fill=(104,13,21,238),outline=gold,width=3)
-        d.text((782,1585),"हर हर महादेव",font=ft(44),fill=gold,anchor="mm")
-        d.text((782,1645),"भक्ति • ज्ञान • सनातन संस्कृति",font=ft(25),fill=cream,anchor="mm")
+        yy=545
+        row_h=79
+        for idx,(label,value) in enumerate(lines):
+            if idx%2==0:
+                d.rounded_rectangle((488,yy-5,1012,yy+row_h-7),radius=13,fill=(76,10,26,135))
+            d.text((510,yy+32),label,font=ft(25),fill=gold,anchor="lm")
+            val=value if len(value)<20 else value[:18]+"…"
+            d.text((990,yy+32),val,font=ft(25),fill=pale,anchor="rm")
+            d.line((510,yy+row_h-4,990,yy+row_h-4),fill=(191,143,74,100),width=1)
+            yy+=row_h
+        d.rounded_rectangle((485,1535,1015,1695),radius=23,fill=(100,12,26,240),outline=gold,width=3)
+        d.text((750,1585),"हर हर महादेव",font=ft(43),fill=gold,anchor="mm")
+        d.text((750,1645),"शुभ दिन • मंगलमय जीवन",font=ft(27),fill=pale,anchor="mm")
     else:
-        # Deity-led artwork: no portrait and no oversized dashboard-style panel.
-        # A restrained cinematic title plate preserves the generated artwork.
-        d.rounded_rectangle((78,1450,1002,1735),radius=34,fill=(25,4,13,205),outline=(255,197,73,235),width=3)
+        d.rounded_rectangle((78,1450,1002,1735),radius=34,fill=(25,4,13,210),outline=gold,width=3)
         title=post.get("title",TOPICS[slot]).strip()[:48]
         d.text((540,1535),title,font=ft(52),fill=gold,anchor="mm",stroke_width=2,stroke_fill=(25,4,10))
-        d.text((540,1630),"भक्ति  •  ज्ञान  •  सनातन संस्कृति",font=ft(30),fill=cream,anchor="mm")
+        d.text((540,1630),"भक्ति  •  ज्ञान  •  सनातन संस्कृति",font=ft(30),fill=pale,anchor="mm")
         footer=("हर हर महादेव  🔱" if slot=="mahadev" else
                 "जय बजरंगबली  🚩" if slot=="hanuman" else
                 "जय माता दी  🔱" if slot=="durga" else "ॐ सनातनाय नमः")
         d.text((540,1690),footer,font=ft(36),fill=gold,anchor="mm")
-    if use_brand_photo:
-        d.rounded_rectangle((70,1760,1010,1860),radius=25,fill=(35,5,18,235),outline=gold,width=3)
-        d.text((540,1810),"अघोरी बाबा योगी सत्येन्द्र नाथ जी",font=ft(39),fill=gold,anchor="mm")
     path=f"generated/{today}-{slot}.jpg"
-    im.convert("RGB").save(path,"JPEG",quality=96,subsampling=0,optimize=True)
+    im.convert("RGB").save(path,"JPEG",quality=97,subsampling=0,optimize=True)
     with Image.open(path) as check:
         check.verify()
+        if check.size!=(W,H): raise RuntimeError("Poster dimensions failed")
     if use_brand_photo and hashlib.sha256(Path(BRAND_PHOTO).read_bytes()).hexdigest()!=photo_hash:
         raise RuntimeError("Original brand photo changed during poster generation")
-    with Image.open(path) as check:
-        if check.size!=(W,H): raise RuntimeError("Poster dimensions failed")
-    print("POSTER VERIFIED:",path,"1080x1920",("original photo SHA256 unchanged" if use_brand_photo else "deity-led artwork; creator portrait intentionally omitted"))
+    print("POSTER VERIFIED:",path,"1080x1920",("original photo SHA256 unchanged" if use_brand_photo else "creator portrait omitted"))
     return path
 
 def gemini_post(key,prompt):
