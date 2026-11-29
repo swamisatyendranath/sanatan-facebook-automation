@@ -62,7 +62,7 @@ def main():
     if SLOT not in SLOT_FILES: raise RuntimeError("Unknown visual slot: "+SLOT)
     out=Path("generated"); out.mkdir(exist_ok=True)
     target=out/f"{DATE}-{SLOT}-art.png"
-    chosen=next((ASSET_DIR/name for name in SLOT_FILES[SLOT] if (ASSET_DIR/name).is_file()),None)
+    chosen=next((candidate for name in SLOT_FILES[SLOT] for candidate in (ASSET_DIR/name, Path("assets")/name) if candidate.is_file()),None)
     if chosen:
         with Image.open(chosen) as src:
             art=src.convert("RGB")
