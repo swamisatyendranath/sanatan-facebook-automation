@@ -1,0 +1,9 @@
+{
+  "date": "2026-11-29",
+  "slot": "sanatan",
+  "title": "भीतर का प्रकाश: सनातन ज्ञान की अमर धारा",
+  "model": "gemini-2.5-flash-preview-tts",
+  "voice": "Charon",
+  "audio": "generated/2026-11-29-sanatan-voice.wav",
+  "duration_seconds": 40.13
+}
