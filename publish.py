@@ -274,7 +274,7 @@ def create_poster(today,display,slot,post,pd,panchang_text):
         for i,line in enumerate(lines):
             centered(d,(715,1580+i*48),line,27,CREAM,570,18)
         panel(d,(430,1770,980,1870),MAROON,GOLD,4,34)
-        centered(d,(705,1820),"🔱  हर हर महादेव  🔱",40,GOLD_LIGHT,500,25,stroke=1)
+        centered(d,(705,1820),"हर हर महादेव",42,GOLD_LIGHT,500,25,stroke=1)
     else:
         panel(d,(70,1450,1010,1740),DARK,GOLD,4,30)
         title=post.get("title",TOPICS[slot]).strip()[:48]
