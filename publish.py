@@ -53,7 +53,8 @@ def font_file():
     return candidates[0]
 
 def create_poster(today,display,slot,post,pd,panchang_text):
-    """Render the approved ornate Panchang reference layout; preserve creator photo pixels."""
+    """Render one complete 1080x1920 devotional image in the approved reference style."""
+    W,H=1080,1920
     use_brand_photo=(slot=="panchang")
     photo_hash=None
     if use_brand_photo:
@@ -61,208 +62,237 @@ def create_poster(today,display,slot,post,pd,panchang_text):
             raise FileNotFoundError("Original brand photo missing: "+BRAND_PHOTO)
         photo_hash=hashlib.sha256(Path(BRAND_PHOTO).read_bytes()).hexdigest()
 
-    fp=font_file()
-    def ft(sz): return ImageFont.truetype(fp,sz)
-    def fit(draw,text,max_width,size,min_size=17):
-        text=str(text or "")
-        for s in range(size,min_size-1,-1):
-            f=ft(s)
-            if draw.textbbox((0,0),text,font=f)[2] <= max_width: return f
-        return ft(min_size)
-    def raw(obj,*keys):
+    font_candidates=glob.glob("/usr/share/fonts/**/*NotoSansDevanagari*Regular.ttf",recursive=True)
+    if not font_candidates:
+        font_candidates=glob.glob("/usr/share/fonts/**/*Devanagari*.ttf",recursive=True)
+    if not font_candidates:
+        raise FileNotFoundError("Hindi-compatible Devanagari font not found")
+    font_path=font_candidates[0]
+    def ft(size):
+        try:
+            return ImageFont.truetype(font_path,size,layout_engine=ImageFont.Layout.RAQM)
+        except Exception:
+            return ImageFont.truetype(font_path,size)
+    GOLD=(255,205,112,255); GOLD_LIGHT=(255,226,160,255)
+    GOLD_DARK=(151,83,26,255); CREAM=(255,239,207,255)
+    MAROON=(64,4,19,245); DARK=(18,5,12,225)
+    INK=(47,23,12,255); WHITE=(255,248,232,255)
+    def nested(obj,*keys):
+        """Find a non-empty field at the current level, then in common nested containers."""
+        if not isinstance(obj,dict): return None
         for key in keys:
-            v=obj.get(key) if isinstance(obj,dict) else None
-            if v not in (None,"",[],{}): return v
+            val=obj.get(key)
+            if val not in (None,"",[],{}): return val
+        for container in ("data","panchang","hindu_calendar","calendar","timings","day_timings","muhurta"):
+            child=obj.get(container)
+            if isinstance(child,dict):
+                for key in keys:
+                    val=child.get(key)
+                    if val not in (None,"",[],{}): return val
         return None
-    def label(v):
-        if isinstance(v,dict):
-            return (v.get("name_local") or v.get("full_name_local") or v.get("name") or
-                    v.get("value") or v.get("text") or "")
-        return str(v) if v not in (None,"",[],{}) else ""
-    def field(obj,*keys): return label(raw(obj,*keys))
-    def time_value(obj,*keys):
-        v=raw(obj,*keys)
-        if isinstance(v,dict):
-            v=raw(v,"time","value","start","start_time","local","formatted","name_local")
-        if v in (None,"",[],{}): return ""
-        return clock(v) if isinstance(v,str) and ("T" in v or ":" in v) else str(v)
-    GOLD=(255,204,104,255); GOLD2=(177,104,30,255); CREAM=(255,239,204,255)
-    MAROON=(57,3,18,248); DEEP=(22,3,12,242); PARCH=(229,195,133,250)
-    INK=(47,22,10,255); WHITE=(255,247,226,255)
-
-    def add_panel(draw,box,fill,outline=GOLD,width=4,radius=26):
+    def text_value(value):
+        if isinstance(value,dict):
+            for k in ("name_local","full_name_local","name","value","text","label","formatted"):
+                if value.get(k) not in (None,"",[],{}):
+                    return str(value[k])
+            return ""
+        return "" if value in (None,"",[],{}) else str(value)
+    def field(obj,*keys):
+        return text_value(nested(obj,*keys))
+    def clock_value(value):
+        if isinstance(value,dict):
+            value=value.get("local") or value.get("formatted") or value.get("time") or value.get("value") or value.get("start_time") or value.get("start")
+        if value in (None,"",[],{}): return ""
+        s=str(value)
+        try:
+            from datetime import datetime as _dt
+            for fmt in ("%Y-%m-%dT%H:%M:%S","%Y-%m-%dT%H:%M","%Y-%m-%d %H:%M:%S","%Y-%m-%d %H:%M","%H:%M:%S","%H:%M"):
+                try: return _dt.strptime(s[:len(fmt)],fmt).strftime("%I:%M %p")
+                except ValueError: pass
+        except Exception: pass
+        return s
+    def timing(*keys):
+        return clock_value(nested(pd,*keys))
+    def panel(draw,box,fill=MAROON,outline=GOLD,width=4,radius=28):
         draw.rounded_rectangle(box,radius=radius,fill=fill,outline=outline,width=width)
         x1,y1,x2,y2=box
-        if x2-x1>35 and y2-y1>35:
-            draw.rounded_rectangle((x1+9,y1+9,x2-9,y2-9),radius=max(8,radius-8),
-                                   outline=(255,220,145,145),width=2)
-    W,H=1080,1920
+        draw.rounded_rectangle((x1+8,y1+8,x2-8,y2-8),radius=max(8,radius-8),
+                               outline=(255,220,145,135),width=2)
+    def centered(draw,xy,text,size,fill=GOLD,max_width=900,min_size=16,anchor="mm",stroke=0):
+        value=str(text or "")
+        for sz in range(size,min_size-1,-1):
+            font=ft(sz)
+            if draw.textbbox((0,0),value,font=font,stroke_width=stroke)[2] <= max_width:
+                draw.text(xy,value,font=font,fill=fill,anchor=anchor,
+                          stroke_width=stroke,stroke_fill=(30,3,10,255))
+                return
+        draw.text(xy,value,font=ft(min_size),fill=fill,anchor=anchor,
+                  stroke_width=stroke,stroke_fill=(30,3,10,255))
+    def wrap_lines(draw,value,font,max_width,max_lines=3):
+        words=str(value or "").replace("\n"," ").split()
+        lines=[]; line=""
+        for word in words:
+            candidate=(line+" "+word).strip()
+            if draw.textbbox((0,0),candidate,font=font)[2] <= max_width:
+                line=candidate
+            else:
+                if line: lines.append(line)
+                line=word
+        if line: lines.append(line)
+        if len(lines)>max_lines:
+            lines=lines[:max_lines]
+            last=lines[-1]
+            while last and draw.textbbox((0,0),last+"…",font=font)[2]>max_width:
+                last=last[:-1]
+            lines[-1]=last.rstrip()+"…"
+        return lines
+
     art_path=Path(f"generated/{today}-{slot}-art.png")
-    if not art_path.is_file(): raise FileNotFoundError("Devotional artwork missing: "+str(art_path))
+    if not art_path.is_file():
+        raise FileNotFoundError("Devotional artwork missing: "+str(art_path))
     with Image.open(art_path) as src:
         bg=ImageOps.fit(src.convert("RGB"),(W,H),method=Image.Resampling.LANCZOS)
-    im=Image.alpha_composite(bg.convert("RGBA"),Image.new("RGBA",(W,H),(5,1,8,55)))
+    im=Image.alpha_composite(bg.convert("RGBA"),Image.new("RGBA",(W,H),(8,2,8,72)))
     d=ImageDraw.Draw(im)
 
-    # Full premium frame with corner ornaments.
-    add_panel(d,(17,17,1063,1903),(0,0,0,0),GOLD,5,34)
-    d.rounded_rectangle((30,30,1050,1890),radius=29,outline=(255,226,158,180),width=2)
-    # Header, temple-bell silhouettes and small ornamental divider.
-    d.text((540,57),"ॐ  सनातन: सनातन का रहस्य  ॐ",font=fit(d,"ॐ  सनातन: सनातन का रहस्य  ॐ",900,42),fill=GOLD,anchor="mm",
-           stroke_width=2,stroke_fill=(35,5,8,255))
-    for bx in (70,1010):
-        d.ellipse((bx-20,92,bx+20,132),outline=GOLD,width=4)
-        d.rectangle((bx-12,110,bx+12,150),fill=GOLD2,outline=GOLD,width=2)
-        d.arc((bx-26,135,bx+26,165),0,180,fill=GOLD,width=4)
-        d.line((bx,165,bx,177),fill=GOLD,width=3)
-    d.line((105,130,975,130),fill=GOLD2,width=3)
-    # Main title plaque with layered gold filigree.
-    add_panel(d,(220,150,860,285),MAROON,GOLD,6,46)
-    d.text((540,217),"दैनिक पंचांग",font=fit(d,"दैनिक पंचांग",590,78,58),fill=GOLD,anchor="mm",
-           stroke_width=2,stroke_fill=(31,2,9,255))
+    # Ornate master frame and header.
+    panel(d,(14,14,1066,1906),(0,0,0,0),GOLD,5,36)
+    d.rounded_rectangle((29,29,1051,1891),radius=30,outline=(255,226,158,170),width=2)
+    centered(d,(540,55),"ॐ  सनातन: सनातन का रहस्य  ॐ",40,GOLD_LIGHT,940,25,stroke=1)
+    d.line((92,112,988,112),fill=GOLD_DARK,width=3)
+    for bx in (65,1015):
+        d.ellipse((bx-21,79,bx+21,121),outline=GOLD,width=4)
+        d.rectangle((bx-12,104,bx+12,151),fill=GOLD_DARK,outline=GOLD,width=3)
+        d.arc((bx-28,137,bx+28,168),0,180,fill=GOLD,width=4)
+    panel(d,(225,133,855,268),MAROON,GOLD,6,44)
+    centered(d,(540,200),"दैनिक पंचांग",76,GOLD_LIGHT,580,48,stroke=2)
     try:
         dt=datetime.strptime(today,"%Y-%m-%d")
         weekdays=["सोमवार","मंगलवार","बुधवार","गुरुवार","शुक्रवार","शनिवार","रविवार"]
         months=["जनवरी","फरवरी","मार्च","अप्रैल","मई","जून","जुलाई","अगस्त","सितम्बर","अक्टूबर","नवम्बर","दिसम्बर"]
         date_line=f"{weekdays[dt.weekday()]}, {dt.day} {months[dt.month-1]} {dt.year}"
-    except Exception: date_line=display
-    add_panel(d,(270,300,810,370),MAROON,GOLD2,3,30)
-    d.text((540,335),date_line,font=fit(d,date_line,500,39,25),fill=WHITE,anchor="mm")
+    except Exception:
+        date_line=display
+    panel(d,(270,280,810,350),MAROON,GOLD_DARK,3,28)
+    centered(d,(540,315),date_line,38,WHITE,500,24)
 
     if slot=="panchang":
-        # Main parchment table, matching the supplied reference: left artwork/portrait,
-        # right-side ornate Vedic data board.
-        panel=(445,400,1035,1050)
-        add_panel(d,panel,PARCH,GOLD,7,34)
-        d.rounded_rectangle((465,420,1015,510),radius=25,fill=MAROON,outline=GOLD,width=4)
-        d.text((740,465),"आज का शुभ वैदिक पंचांग",font=fit(d,"आज का शुभ वैदिक पंचांग",500,39,27),fill=GOLD,anchor="mm")
-        timings=raw(pd,"timings","day_timings","muhurta") or {}
-        if not isinstance(timings,dict): timings={}
-        masa=field(pd,"masa","month","hindu_month")
-        paksha=field(pd,"paksha")
+        # Left portrait column and right Vedic parchment panel, as in the reference.
+        panel(d,(438,375,1040,1035),(229,195,133,250),GOLD,7,32)
+        panel(d,(458,394,1020,486),MAROON,GOLD,4,24)
+        centered(d,(739,440),"आज का शुभ वैदिक पंचांग",37,GOLD_LIGHT,520,24)
         samvat=field(pd,"vikram_samvat","samvat","vikrama_samvat")
-        if samvat and not any(ch.isdigit() for ch in samvat): samvat=""
+        masa=field(pd,"masa","month","hindu_month","lunar_month")
+        paksha=field(pd,"paksha")
+        if not samvat: samvat="उपलब्ध नहीं"
+        if not any(ch.isdigit() for ch in samvat): samvat="उपलब्ध नहीं"
+        if not masa: masa="मास उपलब्ध नहीं"
+        if not paksha: paksha="पक्ष उपलब्ध नहीं"
         rows=[
             ("विक्रम संवत",samvat),
-            ("मास / पक्ष"," • ".join(x for x in (masa,paksha) if x)),
-            ("तिथि",field(pd,"tithi")),
-            ("नक्षत्र",field(pd,"nakshatra")),
-            ("योग",field(pd,"yoga")),
-            ("करण",field(pd,"karana")),
+            ("मास / पक्ष"," • ".join([x for x in (masa,paksha) if x])),
+            ("तिथि",field(pd,"tithi") or "उपलब्ध नहीं"),
+            ("नक्षत्र",field(pd,"nakshatra") or "उपलब्ध नहीं"),
+            ("योग",field(pd,"yoga") or "उपलब्ध नहीं"),
+            ("करण",field(pd,"karana") or "उपलब्ध नहीं"),
         ]
-        rows=[(a,b) for a,b in rows if b]
-        # Keep row heights even; long tithi/nakshatra names wrap to a second line.
-        y=530
-        usable=max(1,6)
-        row_h=78
-        for idx,(lab,v) in enumerate(rows[:6]):
+        row_y=496; row_h=86
+        for idx,(lab,val) in enumerate(rows):
+            y=row_y+idx*row_h
             if idx%2==0:
-                d.rounded_rectangle((468,y,1012,y+row_h-5),radius=13,fill=(255,246,221,125))
-            # Decorative icon medallion and label plaque.
-            cx=505; cy=y+35
-            d.ellipse((cx-25,cy-25,cx+25,cy+25),fill=MAROON,outline=GOLD,width=3)
-            d.ellipse((cx-8,cy-8,cx+8,cy+8),fill=GOLD)
-            d.ellipse((cx-15,cy-15,cx+15,cy+15),outline=(255,225,155,220),width=2)
-            d.rounded_rectangle((540,y+8,730,y+62),radius=22,fill=MAROON,outline=GOLD2,width=2)
-            d.text((635,y+35),lab,font=fit(d,lab,175,27,19),fill=GOLD,anchor="mm")
-            # Value area: wrap into at most two readable lines.
-            words=str(v).split()
-            lines=[]; line=""
-            for word in words:
-                trial=(line+" "+word).strip()
-                if d.textbbox((0,0),trial,font=ft(25))[2] <= 260: line=trial
-                else:
-                    if line: lines.append(line)
-                    line=word
-            if line: lines.append(line)
-            if len(lines)<=1:
-                d.text((985,cy),lines[0] if lines else "",font=fit(d,v,250,27,18),fill=INK,anchor="rm")
-            else:
-                d.text((985,y+25),lines[0],font=fit(d,lines[0],250,23,17),fill=INK,anchor="rm")
-                d.text((985,y+52),lines[1],font=fit(d,lines[1],250,21,16),fill=INK,anchor="rm")
-            d.line((480,y+row_h-4,1000,y+row_h-4),fill=(135,79,33,160),width=2)
-            y+=row_h
-        # Original creator photo on left, never generated or retouched.
+                d.rounded_rectangle((458,y,1020,y+row_h-4),radius=12,fill=(255,247,224,145))
+            cx,cy=493,y+40
+            d.ellipse((cx-25,cy-25,cx+25,cy+25),fill=MAROON,outline=GOLD_DARK,width=3)
+            # Small gold mandala-style marker.
+            for a in range(8):
+                import math
+                ang=math.pi*a/4
+                ex=cx+int(13*math.cos(ang)); ey=cy+int(13*math.sin(ang))
+                d.ellipse((ex-4,ey-4,ex+4,ey+4),fill=GOLD)
+            d.rounded_rectangle((528,y+13,714,y+65),radius=21,fill=MAROON,outline=GOLD_DARK,width=2)
+            centered(d,(621,y+39),lab,25,GOLD_LIGHT,170,18)
+            val_lines=wrap_lines(d,val,ft(25),284,2)
+            for li,line in enumerate(val_lines):
+                d.text((997,y+25+li*29),line,font=ft(25 if li==0 else 22),fill=INK,anchor="rm")
+            d.line((470,y+row_h-3,1007,y+row_h-3),fill=(132,76,35,170),width=2)
+
+        # Original user photo is placed as a separate foreground layer, never AI-edited.
         with Image.open(BRAND_PHOTO) as src:
-            photo=ImageOps.exif_transpose(src).convert("RGB")
-            photo=ImageOps.fit(photo,(390,485),method=Image.Resampling.LANCZOS,centering=(0.5,0.34))
-        d.rounded_rectangle((24,785,430,1285),radius=30,fill=DEEP,outline=GOLD,width=6)
-        im.paste(photo,(32,793))
+            portrait=ImageOps.exif_transpose(src).convert("RGB")
+            portrait=ImageOps.fit(portrait,(390,485),method=Image.Resampling.LANCZOS,centering=(0.5,0.34))
+        panel(d,(18,710,430,1218),DARK,GOLD,6,28)
+        im.paste(portrait,(28,720))
         d=ImageDraw.Draw(im)
-        # Gold identity ribbon.
-        d.rounded_rectangle((24,1270,430,1400),radius=25,fill=MAROON,outline=GOLD,width=4)
-        d.text((227,1314),"स्वामी सत्येन्द्र नाथ जी",font=fit(d,"स्वामी सत्येन्द्र नाथ जी",365,34,23),fill=GOLD,anchor="mm")
-        d.text((227,1362),"भक्ति  •  ज्ञान  •  साधना",font=ft(25),fill=CREAM,anchor="mm")
+        panel(d,(18,1200,430,1325),MAROON,GOLD,4,24)
+        centered(d,(224,1240),"स्वामी सत्येन्द्र नाथ जी",32,GOLD_LIGHT,370,21)
+        centered(d,(224,1284),"भक्ति  •  ज्ञान  •  साधना",24,CREAM,365,18)
 
-        # Sunrise / sunset data, from actual API only.
-        sunrise=time_value(timings,"sunrise","sun_rise") or time_value(pd,"sunrise","sun_rise")
-        sunset=time_value(timings,"sunset","sun_set") or time_value(pd,"sunset","sun_set")
-        moonrise=time_value(timings,"moonrise","moon_rise") or time_value(pd,"moonrise","moon_rise")
-        rahu=time_value(timings,"rahukaal","rahu_kaal","rahu_kalam") or time_value(pd,"rahukaal","rahu_kaal","rahu_kalam")
-        abhijit=time_value(timings,"abhijit_muhurta","abhijit") or time_value(pd,"abhijit_muhurta","abhijit")
-        yama=time_value(timings,"yamaganda","yama_ganda") or time_value(pd,"yamaganda","yama_ganda")
-        if sunrise or sunset:
-            add_panel(d,(445,1080,1035,1225),MAROON,GOLD,4,25)
-            d.text((740,1107),"सूर्योदय  •  सूर्यास्त",font=ft(30),fill=GOLD,anchor="mm")
-            d.line((740,1130,740,1208),fill=GOLD2,width=2)
-            d.text((590,1160),"सूर्योदय",font=ft(23),fill=CREAM,anchor="mm")
-            d.text((590,1196),sunrise or "—",font=ft(30),fill=GOLD,anchor="mm")
-            d.text((890,1160),"सूर्यास्त",font=ft(23),fill=CREAM,anchor="mm")
-            d.text((890,1196),sunset or "—",font=ft(30),fill=GOLD,anchor="mm")
-        if rahu or abhijit or yama or moonrise:
-            add_panel(d,(445,1245,1035,1450),MAROON,GOLD,4,25)
-            d.text((740,1274),"मुहूर्त एवं काल",font=ft(31),fill=GOLD,anchor="mm")
-            items=[("राहुकाल",rahu),("अभिजीत मुहूर्त",abhijit),("यमगण्ड",yama),("चंद्रोदय",moonrise)]
-            items=[(a,b) for a,b in items if b]
-            for i,(lab,v) in enumerate(items[:4]):
-                col=i%2; row=i//2; x=590+300*col; yy=1330+row*67
-                d.text((x,yy),lab,font=fit(d,lab,270,23,17),fill=CREAM,anchor="mm")
-                d.text((x,yy+29),v,font=fit(d,v,270,24,17),fill=GOLD,anchor="mm")
+        # Sun and moon timing panel.
+        sunrise=timing("sunrise","sun_rise")
+        sunset=timing("sunset","sun_set")
+        moonrise=timing("moonrise","moon_rise")
+        moonset=timing("moonset","moon_set")
+        rahu=timing("rahukaal","rahu_kaal","rahu_kalam")
+        yama=timing("yamaganda","yama_ganda")
+        gulika=timing("gulika","gulika_kaal","gulika_kalam")
+        abhijit=timing("abhijit_muhurta","abhijit")
+        panel(d,(438,1060,1040,1215),MAROON,GOLD,4,25)
+        centered(d,(739,1088),"सूर्योदय  •  सूर्यास्त",30,GOLD_LIGHT,540,20)
+        d.line((739,1110,739,1197),fill=GOLD_DARK,width=2)
+        centered(d,(590,1145),"सूर्योदय",23,CREAM,250,18)
+        centered(d,(590,1182),sunrise or "उपलब्ध नहीं",28,GOLD_LIGHT,260,18)
+        centered(d,(890,1145),"सूर्यास्त",23,CREAM,250,18)
+        centered(d,(890,1182),sunset or "उपलब्ध नहीं",28,GOLD_LIGHT,260,18)
 
-        # Left-bottom symbolic Shiva lingam illustration drawn as a decorative motif.
-        d.ellipse((100,1530,340,1615),fill=(20,8,10,255),outline=GOLD,width=4)
-        d.rounded_rectangle((145,1438,295,1580),radius=66,fill=(9,12,17,255),outline=GOLD,width=4)
-        d.ellipse((145,1425,295,1488),fill=(20,22,27,255),outline=GOLD,width=3)
-        for yy in (1460,1480,1500):
-            d.rounded_rectangle((174,yy,266,yy+8),radius=4,fill=WHITE)
-        d.ellipse((207,1482,233,1508),fill=(210,34,28,255),outline=GOLD,width=1)
-        d.ellipse((205,1410,235,1440),fill=(80,145,53,255),outline=(180,210,120,255),width=2)
-        # Special message board to balance the bottom half.
-        add_panel(d,(365,1510,1035,1765),MAROON,GOLD,5,30)
-        d.text((700,1555),"आज का विशेष",font=ft(40),fill=GOLD,anchor="mm")
+        panel(d,(438,1230,1040,1430),MAROON,GOLD,4,25)
+        centered(d,(739,1260),"चन्द्रमा एवं शुभ-अशुभ काल",29,GOLD_LIGHT,550,19)
+        # Compact two-column timing list; missing values are explicit, never invented.
+        time_rows=[
+            ("राहुकाल",rahu),("अभिजीत मुहूर्त",abhijit),
+            ("यमगण्ड",yama),("गुलिक काल",gulika),
+            ("चंद्रोदय",moonrise),("चंद्रास्त",moonset),
+        ]
+        for i,(lab,val) in enumerate(time_rows):
+            col=i%2; row=i//2; x=590+300*col; yy=1300+row*39
+            d.text((x,yy),lab,font=ft(20),fill=CREAM,anchor="mm")
+            d.text((x,yy+22),val or "उपलब्ध नहीं",font=ft(20),fill=GOLD_LIGHT,anchor="mm")
+
+        # Bottom-left Shiva lingam motif.
+        d.ellipse((70,1510,370,1605),fill=(22,8,12,255),outline=GOLD,width=4)
+        d.rounded_rectangle((135,1395,305,1570),radius=75,fill=(8,12,18,255),outline=GOLD,width=4)
+        d.ellipse((135,1380,305,1450),fill=(20,23,29,255),outline=GOLD,width=3)
+        for yy in (1430,1452,1474):
+            d.rounded_rectangle((164,yy,276,yy+9),radius=5,fill=WHITE)
+        d.ellipse((207,1448,233,1474),fill=(210,35,28,255),outline=GOLD,width=2)
+        d.ellipse((196,1362,244,1403),fill=(73,132,48,255),outline=(198,216,120,255),width=2)
+
+        panel(d,(390,1470,1040,1740),MAROON,GOLD,5,30)
+        centered(d,(715,1515),"आज का विशेष",39,GOLD_LIGHT,570,25)
         special=(post.get("special") or post.get("daily_message") or
-                 "ईश्वर-स्मरण, सद्कर्म और सेवा से अपने दिन को मंगलमय बनाएँ।")
-        special=str(special).replace("\n"," ").strip()[:125]
-        # Simple centered two-line wrapping.
-        words=special.split(); lines=[]; line=""
-        for word in words:
-            trial=(line+" "+word).strip()
-            if d.textbbox((0,0),trial,font=ft(27))[2] <= 590: line=trial
-            else:
-                if line: lines.append(line)
-                line=word
-        if line: lines.append(line)
-        for i,ln in enumerate(lines[:3]):
-            d.text((700,1620+i*43),ln,font=fit(d,ln,600,27,19),fill=CREAM,anchor="mm")
-        # Devotional footer.
-        add_panel(d,(430,1790,970,1870),MAROON,GOLD,3,32)
-        d.text((700,1830),"हर हर महादेव",font=fit(d,"हर हर महादेव",480,39,27),fill=GOLD,anchor="mm")
+                 "आज के दिन ईश्वर-स्मरण, सद्कर्म और सेवा का संकल्प लें।")
+        lines=wrap_lines(d,str(special),ft(27),570,4)
+        for i,line in enumerate(lines):
+            centered(d,(715,1580+i*48),line,27,CREAM,570,18)
+        panel(d,(430,1770,980,1870),MAROON,GOLD,4,34)
+        centered(d,(705,1820),"🔱  हर हर महादेव  🔱",40,GOLD_LIGHT,500,25,stroke=1)
     else:
-        add_panel(d,(78,1450,1002,1735),DEEP,GOLD,3,34)
+        panel(d,(70,1450,1010,1740),DARK,GOLD,4,30)
         title=post.get("title",TOPICS[slot]).strip()[:48]
-        d.text((540,1535),title,font=fit(d,title,850,52),fill=GOLD,anchor="mm")
-        d.text((540,1630),"भक्ति  •  ज्ञान  •  सनातन संस्कृति",font=ft(30),fill=CREAM,anchor="mm")
+        centered(d,(540,1530),title,48,GOLD_LIGHT,850,25)
+        centered(d,(540,1630),"भक्ति  •  ज्ञान  •  सनातन संस्कृति",30,CREAM,800,20)
         footer=("हर हर महादेव" if slot=="mahadev" else "जय बजरंगबली" if slot=="hanuman" else
                 "जय माता दी" if slot=="durga" else "ॐ सनातनाय नमः")
-        d.text((540,1690),footer,font=ft(36),fill=GOLD,anchor="mm")
+        centered(d,(540,1690),footer,38,GOLD_LIGHT,750,24)
+
     path=f"generated/{today}-{slot}.jpg"
     im.convert("RGB").save(path,"JPEG",quality=97,subsampling=0,optimize=True)
     with Image.open(path) as check:
         check.verify()
-        if check.size!=(W,H): raise RuntimeError("Poster dimensions failed")
+        if check.size!=(W,H):
+            raise RuntimeError("Poster dimensions failed: "+str(check.size))
     if use_brand_photo and hashlib.sha256(Path(BRAND_PHOTO).read_bytes()).hexdigest()!=photo_hash:
         raise RuntimeError("Original brand photo changed during poster generation")
-    print("POSTER VERIFIED:",path,"1080x1920",("original photo SHA256 unchanged" if use_brand_photo else "creator portrait omitted"))
+    print("POSTER VERIFIED:",path,"1080x1920",("original photo source SHA256 unchanged" if use_brand_photo else "creator portrait omitted"))
     return path
 
 def gemini_post(key,prompt):
