@@ -27,10 +27,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
-      - name: Checkout staging branch
+      - name: Checkout branch that triggered this run
         uses: actions/checkout@v4
         with:
-          ref: premium-upgrade
+          ref: ${{ github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -87,4 +87,4 @@ jobs:
           git config user.email "actions@github.com"
           git add generated/
           git diff --cached --quiet || git commit -m "Record premium Sanatan publishing run"
-          git push origin HEAD:premium-upgrade
+          git push origin HEAD:${GITHUB_REF_NAME}
