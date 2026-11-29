@@ -86,6 +86,10 @@ def create_poster(today,display,slot,post,pd,panchang_text):
             v=raw(v,"time","value","start","start_time","local","formatted","name_local")
         if v in (None,"",[],{}): return ""
         return clock(v) if isinstance(v,str) and ("T" in v or ":" in v) else str(v)
+    GOLD=(255,204,104,255); GOLD2=(177,104,30,255); CREAM=(255,239,204,255)
+    MAROON=(57,3,18,248); DEEP=(22,3,12,242); PARCH=(229,195,133,250)
+    INK=(47,22,10,255); WHITE=(255,247,226,255)
+
     def add_panel(draw,box,fill,outline=GOLD,width=4,radius=26):
         draw.rounded_rectangle(box,radius=radius,fill=fill,outline=outline,width=width)
         x1,y1,x2,y2=box
@@ -99,9 +103,6 @@ def create_poster(today,display,slot,post,pd,panchang_text):
         bg=ImageOps.fit(src.convert("RGB"),(W,H),method=Image.Resampling.LANCZOS)
     im=Image.alpha_composite(bg.convert("RGBA"),Image.new("RGBA",(W,H),(5,1,8,55)))
     d=ImageDraw.Draw(im)
-    GOLD=(255,204,104,255); GOLD2=(177,104,30,255); CREAM=(255,239,204,255)
-    MAROON=(57,3,18,248); DEEP=(22,3,12,242); PARCH=(229,195,133,250)
-    INK=(47,22,10,255); WHITE=(255,247,226,255)
 
     # Full premium frame with corner ornaments.
     add_panel(d,(17,17,1063,1903),(0,0,0,0),GOLD,5,34)
