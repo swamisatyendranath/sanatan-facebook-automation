@@ -11,7 +11,7 @@ SLOT=os.getenv("PUBLISH_SLOT","panchang")
 W,H=1080,1920
 ASSET_DIR=Path("assets/devotional-backgrounds")
 SLOT_FILES={
-    "panchang": ["panchang.png","panchang.jpg","panchang.webp"],
+    "panchang": ["panchang.png","panchang.jpg","panchang.webp","1795955034249.jpg"],
     "mahadev": ["mahadev.png","mahadev.jpg","mahadev.webp","1795955034249.jpg"],
     "hanuman": ["hanuman.png","hanuman.jpg","hanuman.webp"],
     "durga": ["durga.png","durga.jpg","durga.webp"],
