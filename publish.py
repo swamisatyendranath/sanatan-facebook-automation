@@ -160,8 +160,8 @@ def create_poster(today,display,slot,post,pd,panchang_text):
             # Decorative icon medallion and label plaque.
             cx=505; cy=y+35
             d.ellipse((cx-25,cy-25,cx+25,cy+25),fill=MAROON,outline=GOLD,width=3)
-            glyph=["ॐ","☾","✿","✥","☼","✺"][idx]
-            d.text((cx,cy),glyph,font=ft(28),fill=GOLD,anchor="mm")
+            d.ellipse((cx-8,cy-8,cx+8,cy+8),fill=GOLD)
+            d.ellipse((cx-15,cy-15,cx+15,cy+15),outline=(255,225,155,220),width=2)
             d.rounded_rectangle((540,y+8,730,y+62),radius=22,fill=MAROON,outline=GOLD2,width=2)
             d.text((635,y+35),lab,font=fit(d,lab,175,27,19),fill=GOLD,anchor="mm")
             # Value area: wrap into at most two readable lines.
@@ -245,7 +245,7 @@ def create_poster(today,display,slot,post,pd,panchang_text):
             d.text((700,1620+i*43),ln,font=fit(d,ln,600,27,19),fill=CREAM,anchor="mm")
         # Devotional footer.
         add_panel(d,(430,1790,970,1870),MAROON,GOLD,3,32)
-        d.text((700,1830),"🔱  हर हर महादेव  🔱",font=fit(d,"हर हर महादेव",480,39,27),fill=GOLD,anchor="mm")
+        d.text((700,1830),"हर हर महादेव",font=fit(d,"हर हर महादेव",480,39,27),fill=GOLD,anchor="mm")
     else:
         add_panel(d,(78,1450,1002,1735),DEEP,GOLD,3,34)
         title=post.get("title",TOPICS[slot]).strip()[:48]
