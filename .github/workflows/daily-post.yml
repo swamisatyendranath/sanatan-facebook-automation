@@ -1,4 +1,4 @@
- 
+
 name: Sanatan AI Content Generator
 
 on:
@@ -33,6 +33,26 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # CHECK ORIGINAL PHOTO
+      - name: Check original photo
+        run: |
+          echo "CURRENT BRANCH:"
+          git branch --show-current
+
+          echo "CURRENT COMMIT:"
+          git log -1 --oneline
+
+          echo "ASSETS FOLDER:"
+          ls -lah assets/
+
+          echo "EXPECTED PHOTO:"
+          if [ -f "assets/file_00000007b188211aa5f9196c1a4b353.webp" ]; then
+            echo "PHOTO FOUND"
+          else
+            echo "PHOTO NOT FOUND"
+            exit 1
+          fi
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -57,7 +77,6 @@ jobs:
           import os
           import json
           import glob
-          import time
           import requests
           import subprocess
           from datetime import datetime
@@ -633,11 +652,12 @@ jobs:
               print("REEL PUBLISH REQUEST ACCEPTED")
               print("REEL VIDEO ID:", reel_video_id)
 
-              # Keep the repository small
+              # Remove temporary files
               for temporary_file in [
                   reel_path,
                   "generated/golden-particles.gif",
-                  "generated/ambient-bed.wav"
+                  "generated/ambient-bed.wav",
+                  "generated/reel-frame.jpg"
               ]:
                   if os.path.isfile(temporary_file):
                       os.remove(temporary_file)
