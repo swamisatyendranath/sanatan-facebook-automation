@@ -72,6 +72,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-core
 
+          print("RAW PANCHANG API RESPONSE:")
+          print(json.dumps(panchang, ensure_ascii=False, indent=2))
+
       - name: Generate and publish Hindi post
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
