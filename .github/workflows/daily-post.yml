@@ -419,6 +419,7 @@ jobs:
 
               print("PANCHANG IMAGE CREATED:", image_path)
 
+          
           # -----------------------------------------
           # 5. GENERATE HINDI CONTENT WITH GEMINI
           # -----------------------------------------
@@ -459,19 +460,18 @@ jobs:
 
           gemini_url = (
               "https://generativelanguage.googleapis.com/"
-              "v1beta/models/gemini-2.5-flash:generateContent"
+              "v1beta/interactions"
           )
 
           response = requests.post(
               gemini_url,
-              params={"key": gemini_key},
+              headers={
+                  "x-goog-api-key": gemini_key,
+                  "Content-Type": "application/json"
+              },
               json={
-                  "contents": [
-                      {"parts": [{"text": prompt}]}
-                  ],
-                  "generationConfig": {
-                      "responseMimeType": "application/json"
-                  }
+                  "model": "gemini-3.8-flash",
+                  "input": prompt
               },
               timeout=120
           )
@@ -481,10 +481,25 @@ jobs:
               response.raise_for_status()
 
           result = response.json()
-          output = (
-              result["candidates"][0]["content"]["parts"][0]["text"]
-              .strip()
-          )
+
+          if result.get("status") != "completed":
+              raise RuntimeError(
+                  "Gemini interaction did not complete: "
+                  + str(result.get("status"))
+              )
+
+          output = ""
+
+          for step in result.get("steps", []):
+              if step.get("type") == "model_output":
+                  for item in step.get("content", []):
+                      if item.get("type") == "text":
+                          output += item.get("text", "")
+
+          output = output.strip()
+
+          if not output:
+              raise ValueError("Gemini returned empty text")
 
           if output.startswith("```"):
               output = output.split("\n", 1)[1]
@@ -499,17 +514,12 @@ jobs:
               "pinned_comment"
           ]:
               if not post.get(field):
-                  raise ValueError("Missing Gemini field: " + field)
+                  raise ValueError(
+                      "Missing Gemini field: " + field
+                  )
 
-          message = (
-              post["title"] + "\n\n" +
-              post["text"] + "\n\n"
-          )
+          print("GEMINI CONTENT GENERATED SUCCESSFULLY")
 
-          if slot == "panchang":
-              message += panchang_text + "\n\n"
-
-          message += post["hashtags"]
 
           # -----------------------------------------
           # 6. PUBLISH TEXT POSTS FOR OTHER SLOTS
