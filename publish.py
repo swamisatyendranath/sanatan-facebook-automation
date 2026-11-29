@@ -53,7 +53,7 @@ def font_file():
     return candidates[0]
 
 def create_poster(today,display,slot,post,pd,panchang_text):
-    """Render a premium editorial-style 9:16 poster; never alter the creator portrait."""
+    """Master Panchang design: cinematic Shiva/Kedarnath backdrop, original portrait, ornate data panels."""
     use_brand_photo = (slot == "panchang")
     photo_hash = None
     if use_brand_photo:
@@ -63,91 +63,141 @@ def create_poster(today,display,slot,post,pd,panchang_text):
 
     fp=font_file()
     def ft(sz): return ImageFont.truetype(fp,sz)
+    def fit_text(draw,text,max_width,size,min_size=18):
+        text=str(text or "")
+        for s in range(size,min_size-1,-1):
+            f=ft(s)
+            if draw.textbbox((0,0),text,font=f)[2] <= max_width: return f
+        return ft(min_size)
+    def val(obj,*keys):
+        for key in keys:
+            item=obj.get(key) if isinstance(obj,dict) else None
+            if item not in (None,"",[],{}):
+                return name(item) if isinstance(item,dict) else str(item)
+        return ""
+    def timeval(obj,*keys):
+        for key in keys:
+            item=obj.get(key) if isinstance(obj,dict) else None
+            if item not in (None,"",[],{}):
+                return clock(item)
+        return ""
+
     W,H=1080,1920
     art_path=Path(f"generated/{today}-{slot}-art.png")
     if not art_path.is_file():
         raise FileNotFoundError("Devotional artwork missing: "+str(art_path))
-    with Image.open(art_path) as a:
-        bg=ImageOps.fit(a.convert("RGB"),(W,H),method=Image.Resampling.LANCZOS)
-    # Dark cinematic veil preserves the uploaded artwork while making Hindi text legible.
-    veil=Image.new("RGBA",(W,H),(5,2,10,128))
-    im=Image.alpha_composite(bg.convert("RGBA"),veil)
+    with Image.open(art_path) as src:
+        bg=ImageOps.fit(src.convert("RGB"),(W,H),method=Image.Resampling.LANCZOS)
+    # Keep the uploaded Mahadev/Kedarnath artwork as the actual visual hero.
+    im=Image.alpha_composite(bg.convert("RGBA"),Image.new("RGBA",(W,H),(4,2,12,82)))
     d=ImageDraw.Draw(im)
-    gold=(239,190,92,255); pale=(255,241,211,255); muted=(218,195,158,255)
-    wine=(43,5,17,238); wine2=(67,9,24,225)
-    # Layered frame and editorial masthead.
-    d.rounded_rectangle((22,22,1058,1898),radius=38,outline=(198,146,64,235),width=5)
-    d.rounded_rectangle((36,36,1044,1884),radius=31,outline=(255,220,151,100),width=2)
-    d.text((540,88),"ॐ  सनातन: सनातन का रहस्य  ॐ",font=ft(39),fill=gold,anchor="mm",
-           stroke_width=1,stroke_fill=(22,3,10))
-    d.line((105,145,975,145),fill=(220,174,93,190),width=2)
-    d.text((540,218),TOPICS[slot],font=ft(66 if slot=="panchang" else 62),
-           fill=gold,anchor="mm",stroke_width=2,stroke_fill=(25,3,9))
-    d.rounded_rectangle((300,270,780,340),radius=28,fill=wine,outline=gold,width=2)
-    d.text((540,305),f"दिल्ली  •  {display}",font=ft(34),fill=pale,anchor="mm")
+    GOLD=(255,203,105,255); GOLD2=(211,151,57,255); CREAM=(255,243,215,255)
+    INK=(37,17,10,255); MAROON=(68,5,20,248); DEEP=(20,4,18,235)
+    # Fine double frame and premium masthead.
+    d.rounded_rectangle((20,20,1060,1900),radius=34,outline=GOLD,width=5)
+    d.rounded_rectangle((34,34,1046,1886),radius=29,outline=(255,225,155,150),width=2)
+    d.text((540,66),"ॐ  सनातन: सनातन का रहस्य  ॐ",font=ft(39),fill=GOLD,anchor="mm",
+           stroke_width=2,stroke_fill=(20,4,10,255))
+    # Ornate title plaque.
+    d.rounded_rectangle((250,105,830,235),radius=42,fill=(43,3,15,245),outline=GOLD,width=5)
+    d.rounded_rectangle((265,119,815,221),radius=34,outline=GOLD2,width=2)
+    d.text((540,171),"दैनिक पंचांग",font=ft(73),fill=GOLD,anchor="mm",
+           stroke_width=2,stroke_fill=(30,3,10,255))
+    try:
+        dt=datetime.strptime(today,"%Y-%m-%d")
+        weekday=["सोमवार","मंगलवार","बुधवार","गुरुवार","शुक्रवार","शनिवार","रविवार"][dt.weekday()]
+        month=["जनवरी","फरवरी","मार्च","अप्रैल","मई","जून","जुलाई","अगस्त","सितम्बर","अक्टूबर","नवम्बर","दिसम्बर"][dt.month-1]
+        date_line=f"{weekday}, {dt.day} {month} {dt.year}"
+    except Exception:
+        date_line=display
+    d.rounded_rectangle((300,250,780,315),radius=28,fill=(44,5,19,235),outline=GOLD2,width=2)
+    d.text((540,282),date_line,font=fit_text(d,date_line,440,36),fill=CREAM,anchor="mm")
 
     if slot=="panchang":
-        # Creator portrait stays a direct photographic composite; no AI retouching.
-        with Image.open(BRAND_PHOTO) as src:
-            source=ImageOps.exif_transpose(src).convert("RGB")
-            photo=ImageOps.contain(source,(390,690),method=Image.Resampling.LANCZOS)
-        px,py=48,650
-        d.rounded_rectangle((px-13,py-13,px+photo.width+13,py+photo.height+13),
-                            radius=34,fill=(24,3,12,250),outline=gold,width=6)
-        d.rounded_rectangle((px-5,py-5,px+photo.width+5,py+photo.height+5),
-                            radius=28,outline=(255,225,160,150),width=2)
-        im.paste(photo,(px,py))
-        d=ImageDraw.Draw(im)
-        # Small identity strip beneath the portrait.
-        d.rounded_rectangle((45,1365,445,1488),radius=22,fill=wine,outline=gold,width=3)
-        d.text((245,1407),"स्वामी सत्येन्द्र नाथ जी",font=ft(30),fill=gold,anchor="mm")
-        d.text((245,1455),"भक्ति • ज्ञान • साधना",font=ft(23),fill=pale,anchor="mm")
-
-        # Panchang panel: clear label/value columns and fine separators, not cluttered boxes.
-        panel=(465,405,1035,1605)
-        d.rounded_rectangle(panel,radius=30,fill=(26,4,14,242),outline=gold,width=4)
-        d.rounded_rectangle((485,425,1015,510),radius=22,fill=(104,13,28,245),outline=(232,188,103,210),width=2)
-        d.text((750,468),"आज का पंचांग",font=ft(43),fill=gold,anchor="mm")
-        lines=[
-            ("विक्रम संवत",name(pd.get("vikram_samvat"))),
-            ("मास / पक्ष",name(pd.get("masa"))+" / "+name(pd.get("paksha"))),
-            ("तिथि",name(pd.get("tithi"))),
-            ("नक्षत्र",name(pd.get("nakshatra"))),
-            ("योग",name(pd.get("yoga"))),
-            ("करण",name(pd.get("karana"))),
+        # Main right-hand parchment panel with six verified Panchang fields.
+        px1,py1,px2,py2=448,340,1035,1055
+        d.rounded_rectangle((px1,py1,px2,py2),radius=30,fill=(236,211,164,250),outline=GOLD,width=6)
+        d.rounded_rectangle((px1+12,py1+12,px2-12,py2-12),radius=23,outline=(116,62,22,220),width=2)
+        d.rounded_rectangle((px1+24,py1+24,px2-24,py1+110),radius=24,fill=MAROON,outline=GOLD,width=3)
+        d.text(((px1+px2)//2,py1+67),"आज का शुभ वैदिक पंचांग",font=ft(37),fill=GOLD,anchor="mm")
+        timings=pd.get("timings") if isinstance(pd.get("timings"),dict) else {}
+        month_name=val(pd,"masa","month","hindu_month")
+        paksha=val(pd,"paksha")
+        month_paksha=" • ".join(x for x in (month_name,paksha) if x)
+        fields=[
+            ("विक्रम संवत",val(pd,"vikram_samvat","samvat")),
+            ("मास / पक्ष",month_paksha),
+            ("तिथि",val(pd,"tithi")),
+            ("नक्षत्र",val(pd,"nakshatra")),
+            ("योग",val(pd,"yoga")),
+            ("करण",val(pd,"karana")),
         ]
-        timings=pd.get("timings") or {}
-        if not isinstance(timings,dict): timings={}
-        lines += [
-            ("सूर्योदय",clock(timings.get("sunrise"))),
-            ("सूर्यास्त",clock(timings.get("sunset"))),
-            ("चंद्रोदय",clock(timings.get("moonrise"))),
-            ("राहुकाल",clock(timings.get("rahukaal") or timings.get("rahu_kaal"))),
-            ("यमगण्ड",clock(timings.get("yamaganda"))),
-            ("अभिजीत मुहूर्त",clock(timings.get("abhijit_muhurta"))),
-        ]
-        yy=545
-        row_h=79
-        for idx,(label,value) in enumerate(lines):
+        fields=[(a,b) for a,b in fields if b]
+        y=py1+132
+        row_h=84
+        for idx,(label,value) in enumerate(fields[:6]):
             if idx%2==0:
-                d.rounded_rectangle((488,yy-5,1012,yy+row_h-7),radius=13,fill=(76,10,26,135))
-            d.text((510,yy+32),label,font=ft(25),fill=gold,anchor="lm")
-            val=value if len(value)<20 else value[:18]+"…"
-            d.text((990,yy+32),val,font=ft(25),fill=pale,anchor="rm")
-            d.line((510,yy+row_h-4,990,yy+row_h-4),fill=(191,143,74,100),width=1)
-            yy+=row_h
-        d.rounded_rectangle((485,1535,1015,1695),radius=23,fill=(100,12,26,240),outline=gold,width=3)
-        d.text((750,1585),"हर हर महादेव",font=ft(43),fill=gold,anchor="mm")
-        d.text((750,1645),"शुभ दिन • मंगलमय जीवन",font=ft(27),fill=pale,anchor="mm")
+                d.rounded_rectangle((px1+28,y,px2-28,y+row_h-7),radius=14,fill=(255,246,222,150))
+            d.text((px1+48,y+36),label,font=ft(27),fill=(112,55,18,255),anchor="lm")
+            d.text((px2-48,y+36),value,font=fit_text(d,value,285,29,18),fill=INK,anchor="rm")
+            d.line((px1+45,y+row_h-8,px2-45,y+row_h-8),fill=(143,91,40,150),width=2)
+            y+=row_h
+
+        # Creator's actual uploaded photograph: no AI generation, retouching or face replacement.
+        with Image.open(BRAND_PHOTO) as src:
+            photo=ImageOps.exif_transpose(src).convert("RGB")
+            photo=ImageOps.fit(photo,(365,510),method=Image.Resampling.LANCZOS,
+                               centering=(0.5,0.38))
+        photo_box=(34,850,414,1378)
+        d.rounded_rectangle(photo_box,radius=28,fill=DEEP,outline=GOLD,width=6)
+        im.paste(photo,(42,858))
+        d=ImageDraw.Draw(im)
+        d.rounded_rectangle((38,1370,410,1495),radius=24,fill=(65,5,19,245),outline=GOLD,width=4)
+        d.text((224,1412),"स्वामी सत्येन्द्र नाथ जी",font=fit_text(d,"स्वामी सत्येन्द्र नाथ जी",340,32),fill=GOLD,anchor="mm")
+        d.text((224,1460),"भक्ति  •  ज्ञान  •  साधना",font=ft(25),fill=CREAM,anchor="mm")
+
+        # Timings only appear when the API actually returns them; no fabricated clock values.
+        sunrise=timeval(timings,"sunrise") or timeval(pd,"sunrise")
+        sunset=timeval(timings,"sunset") or timeval(pd,"sunset")
+        moonrise=timeval(timings,"moonrise") or timeval(pd,"moonrise")
+        rahu=timeval(timings,"rahukaal","rahu_kaal","rahu_kalam") or timeval(pd,"rahukaal","rahu_kaal")
+        abhijit=timeval(timings,"abhijit_muhurta","abhijit") or timeval(pd,"abhijit_muhurta")
+        yama=timeval(timings,"yamaganda","yama_ganda") or timeval(pd,"yamaganda")
+        # Compact, legible timing cards along the lower right.
+        if sunrise or sunset:
+            d.rounded_rectangle((448,1080,1035,1228),radius=27,fill=(48,4,18,245),outline=GOLD,width=4)
+            d.text((741,1108),"सूर्योदय  •  सूर्यास्त",font=ft(29),fill=GOLD,anchor="mm")
+            d.line((741,1130,741,1210),fill=GOLD2,width=2)
+            d.text((590,1162),"सूर्योदय",font=ft(24),fill=CREAM,anchor="mm")
+            d.text((590,1198),sunrise or "—",font=ft(30),fill=GOLD,anchor="mm")
+            d.text((888,1162),"सूर्यास्त",font=ft(24),fill=CREAM,anchor="mm")
+            d.text((888,1198),sunset or "—",font=ft(30),fill=GOLD,anchor="mm")
+        timing_items=[("राहुकाल",rahu),("यमगण्ड",yama),("अभिजीत मुहूर्त",abhijit),("चंद्रोदय",moonrise)]
+        timing_items=[(a,b) for a,b in timing_items if b]
+        if timing_items:
+            d.rounded_rectangle((448,1248,1035,1510),radius=27,fill=(45,4,17,245),outline=GOLD,width=4)
+            d.text((741,1280),"शुभ-अशुभ समय",font=ft(31),fill=GOLD,anchor="mm")
+            for i,(label,value) in enumerate(timing_items[:4]):
+                col=i%2; row=i//2
+                x=590+col*300; yy=1340+row*78
+                d.text((x,yy),label,font=ft(23),fill=CREAM,anchor="mm")
+                d.text((x,yy+34),value,font=fit_text(d,value,260,26,18),fill=GOLD,anchor="mm")
+        # A restrained devotional message plaque; no invented Panchang claims.
+        d.rounded_rectangle((35,1530,1035,1745),radius=28,fill=(49,4,18,242),outline=GOLD,width=4)
+        d.text((535,1574),"आज का आध्यात्मिक संकल्प",font=ft(35),fill=GOLD,anchor="mm")
+        message="ईश्वर-स्मरण, सद्कर्म और सेवा से अपने दिन को मंगलमय बनाएँ।"
+        d.text((535,1640),message,font=fit_text(d,message,900,31,22),fill=CREAM,anchor="mm")
+        d.text((535,1700),"हर हर महादेव",font=ft(43),fill=GOLD,anchor="mm")
     else:
-        d.rounded_rectangle((78,1450,1002,1735),radius=34,fill=(25,4,13,210),outline=gold,width=3)
+        d.rounded_rectangle((78,1450,1002,1735),radius=34,fill=(25,4,13,210),outline=GOLD,width=3)
         title=post.get("title",TOPICS[slot]).strip()[:48]
-        d.text((540,1535),title,font=ft(52),fill=gold,anchor="mm",stroke_width=2,stroke_fill=(25,4,10))
-        d.text((540,1630),"भक्ति  •  ज्ञान  •  सनातन संस्कृति",font=ft(30),fill=pale,anchor="mm")
-        footer=("हर हर महादेव  🔱" if slot=="mahadev" else
-                "जय बजरंगबली  🚩" if slot=="hanuman" else
-                "जय माता दी  🔱" if slot=="durga" else "ॐ सनातनाय नमः")
-        d.text((540,1690),footer,font=ft(36),fill=gold,anchor="mm")
+        d.text((540,1535),title,font=fit_text(d,title,850,52),fill=GOLD,anchor="mm",
+               stroke_width=2,stroke_fill=(25,4,10))
+        d.text((540,1630),"भक्ति  •  ज्ञान  •  सनातन संस्कृति",font=ft(30),fill=CREAM,anchor="mm")
+        footer=("हर हर महादेव" if slot=="mahadev" else
+                "जय बजरंगबली" if slot=="hanuman" else
+                "जय माता दी" if slot=="durga" else "ॐ सनातनाय नमः")
+        d.text((540,1690),footer,font=ft(36),fill=GOLD,anchor="mm")
     path=f"generated/{today}-{slot}.jpg"
     im.convert("RGB").save(path,"JPEG",quality=97,subsampling=0,optimize=True)
     with Image.open(path) as check:
