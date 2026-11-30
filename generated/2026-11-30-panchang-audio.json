@@ -1,9 +1,9 @@
 {
   "date": "2026-11-30",
   "slot": "panchang",
-  "title": "ॐ श्री गणेशाय नमः | दैनिक पंचांग - 30 नवंबर 2026",
+  "title": "सनातन का रहस्य - दैनिक पंचांग | 30 नवंबर 2026",
   "model": "gemini-2.5-flash-preview-tts",
   "voice": "Charon",
   "audio": "generated/2026-11-30-panchang-voice.wav",
-  "duration_seconds": 59.41
+  "duration_seconds": 70.29
 }
