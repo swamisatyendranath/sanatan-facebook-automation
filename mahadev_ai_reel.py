@@ -1,120 +1,119 @@
-import os, json, base64, subprocess, textwrap
+import os, json, base64, subprocess
 from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import requests
-from PIL import Image
+from PIL import Image, ImageEnhance
 
-ACCOUNT = os.environ["CLOUDFLARE_ACCOUNT_ID"]
-TOKEN = os.environ["CLOUDFLARE_API_TOKEN"]
-BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/ai/run"
-HEADERS = {"Authorization": f"Bearer {TOKEN}"}
-OUT = Path("generated/mahadev")
-OUT.mkdir(parents=True, exist_ok=True)
-DATE = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+ACCOUNT=os.environ["CLOUDFLARE_ACCOUNT_ID"]
+TOKEN=os.environ["CLOUDFLARE_API_TOKEN"]
+BASE=f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/ai/run"
+HEADERS={"Authorization":f"Bearer {TOKEN}"}
+OUT=Path("generated/mahadev"); OUT.mkdir(parents=True,exist_ok=True)
+DATE=datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
 
-def run_model(model, payload, timeout=180):
-    r = requests.post(f"{BASE}/{model}", headers=HEADERS, json=payload, timeout=timeout)
-    if r.status_code != 200:
-        raise RuntimeError(f"Cloudflare {model} failed ({r.status_code}): {r.text[:500]}")
+def cf(model,payload,timeout=240):
+    r=requests.post(f"{BASE}/{model}",headers=HEADERS,json=payload,timeout=timeout)
+    if r.status_code!=200: raise RuntimeError(f"{model} failed {r.status_code}: {r.text[:500]}")
     return r
 
+def image_bytes(prompt):
+    r=cf("@cf/black-forest-labs/flux-1-schnell",{"prompt":prompt,"steps":4})
+    if "json" in r.headers.get("content-type",""):
+        obj=r.json().get("result",{}); data=obj.get("image") or obj.get("image_b64")
+        if not data: raise RuntimeError("Image model returned no image bytes")
+        return base64.b64decode(data)
+    return r.content
+
+def save_portrait(raw,path):
+    path.write_bytes(raw)
+    with Image.open(path) as im: im.verify()
+    with Image.open(path) as im:
+        im=im.convert("RGB"); w,h=im.size; ratio=9/16
+        if w/h>ratio:
+            nw=int(h*ratio); x=(w-nw)//2; im=im.crop((x,0,x+nw,h))
+        else:
+            nh=int(w/ratio); y=max(0,(h-nh)//2); im=im.crop((0,y,w,y+nh))
+        im=im.resize((1080,1920),Image.Resampling.LANCZOS)
+        im=ImageEnhance.Contrast(im).enhance(1.08)
+        im=ImageEnhance.Color(im).enhance(1.08)
+        im.save(path.with_suffix(".jpg"),quality=95)
+    path.unlink(missing_ok=True)
+
 def make_story():
-    prompt = """Write an original Hindi devotional micro-story for a 60-second Mahadev vertical reel.
-Return ONLY valid JSON with keys title, narration, scenes. title is short Hindi.
-narration: 105-125 Hindi words, emotionally moving, dignified, devotional, suitable for a warm mature male spoken narrator (not singing).
-scenes: exactly 6 short English image prompts, each a distinct cinematic shot in the SAME visual universe.
-Shiva must look identical in every scene: serene divine adult male, ash-blue skin, long matted dark hair with crescent moon, subtle Ganga stream, rudraksha beads, tiger-skin waist cloth, trident nearby, calm compassionate eyes. Respectful Hindu devotional iconography, photorealistic epic cinema, rich atmospheric lighting, intricate details.
-Build a coherent story arc: Himalayan dawn, devotee's struggle, Shiva's compassionate presence, blessing, transformation, peaceful final darshan.
-No text, letters, watermark, logos, modern objects, gore, or distorted anatomy. Compose for a vertical 9:16 crop with subject centered."""
-    data = run_model("@cf/meta/llama-3.2-3b-instruct", {
-        "messages":[{"role":"system","content":"You create respectful, high-quality Hindi devotional video scripts."},
-                    {"role":"user","content":prompt}],
-        "max_tokens":1800, "temperature":0.75
-    }).json()
-    result = data.get("result", {})
-    raw = result.get("response") or result.get("output") or ""
-    if not raw:
-        raise RuntimeError(f"Text model returned no response: {str(data)[:500]}")
-    raw = raw.strip().replace("```json","").replace("```","").strip()
-    start, end = raw.find("{"), raw.rfind("}")
-    obj = json.loads(raw[start:end+1])
-    if len(obj.get("scenes", [])) != 6 or not obj.get("narration"):
-        raise RuntimeError("Story response did not contain exactly six scenes and narration")
+    prompt="""Create a powerful, emotionally gripping Hindi Mahadev devotional reel script, about 60 seconds.
+Return ONLY JSON keys title,narration. Title must be a 3-6 word Hindi hook.
+Narration 95-110 Hindi words. First sentence must hook instantly and feel energetic, like a powerful devotional proclamation. Build momentum with short punchy lines, vivid imagery, emotional rise, and a memorable final line that viewers want to share. Theme: when a person feels defeated, Mahadev gives courage to rise and face life; avoid generic filler and avoid claiming miracles as fact. Include natural spoken Hindi, strong rhythm, clear rhymes only where natural, devotional dignity, not a lecture. Do not include stage directions, emojis, hashtags, or quotes."""
+    data=cf("@cf/meta/llama-3.2-3b-instruct",{"messages":[
+      {"role":"system","content":"Write original, compelling Hindi devotional short-form video scripts."},
+      {"role":"user","content":prompt}],"max_tokens":1000,"temperature":0.85}).json()
+    raw=(data.get("result",{}).get("response") or data.get("result",{}).get("output") or "").strip()
+    raw=raw.replace("```json","").replace("```","").strip()
+    a,b=raw.find("{"),raw.rfind("}")
+    if a<0 or b<=a: raise RuntimeError("Story model returned invalid JSON")
+    obj=json.loads(raw[a:b+1])
+    if not obj.get("narration") or not obj.get("title"): raise RuntimeError("Story missing title/narration")
     return obj
 
-def make_image(prompt, index):
-    full_prompt = ("Vertical cinematic devotional frame, 9:16 composition. " + prompt +
-      " Keep Shiva's facial features, ash-blue skin, hair, crescent moon, rudraksha and clothing consistent. "
-      "No text, no typography, no watermark. Respectful sacred atmosphere.")
-    r = run_model("@cf/black-forest-labs/flux-1-schnell", {"prompt":full_prompt, "steps":4}, timeout=240)
-    content_type = r.headers.get("content-type","")
-    if "json" in content_type:
-        data = r.json().get("result", {})
-        b64 = data.get("image") or data.get("image_b64")
-        if not b64:
-            raise RuntimeError(f"Image model returned unexpected JSON: {str(data)[:300]}")
-        raw = base64.b64decode(b64)
-    else:
-        raw = r.content
-    p = OUT / f"scene-{index:02d}.png"
-    p.write_bytes(raw)
-    with Image.open(p) as im:
-        im.verify()
-    # Standardize to portrait canvas using a center crop; source stays as generated.
-    with Image.open(p) as im:
-        im = im.convert("RGB")
-        w,h = im.size
-        target_ratio = 9/16
-        if w/h > target_ratio:
-            nw = int(h*target_ratio); x=(w-nw)//2; im=im.crop((x,0,x+nw,h))
-        else:
-            nh = int(w/target_ratio); y=max(0,(h-nh)//2); im=im.crop((0,y,w,y+nh))
-        im = im.resize((720,1280), Image.Resampling.LANCZOS)
-        im.save(OUT / f"scene-{index:02d}.jpg", quality=94)
-    p.unlink(missing_ok=True)
-    print(f"Scene {index}/6 generated and verified")
-
 def main():
-    story = make_story()
+    story=make_story()
     (OUT/"story.json").write_text(json.dumps(story,ensure_ascii=False,indent=2),encoding="utf-8")
-    for i, scene in enumerate(story["scenes"],1):
-        make_image(scene,i)
-    narration = story["narration"].strip()
-    env = os.environ.copy()
-    env.update({"NARRATION_TEXT":narration, "NARRATION_TITLE":story.get("title","महादेव"),
-                "PUBLISH_DATE":DATE, "PUBLISH_SLOT":"mahadev"})
-    subprocess.run(["python","generate_audio.py"],check=True,env=env)
-    voice = Path(f"generated/{DATE}-mahadev-voice.wav")
-    if not voice.exists():
-        raise RuntimeError("Hindi voice track was not created")
-    # Render six distinct scenes with slow cinematic motion, then concatenate.
+    # Generate ONE canonical Shiva portrait. Reuse its exact pixels for all Shiva shots:
+    # this guarantees facial identity consistency instead of asking text-to-image to recreate him.
+    shiva_prompt=("Master character portrait for a premium Hindu devotional film, vertical 9:16. "
+      "Lord Shiva shown respectfully as a serene divine adult male with ash-blue skin, same clear symmetrical face, "
+      "calm compassionate deep eyes, long dark matted jata with small crescent moon and subtle Ganga stream, "
+      "tripundra and small red tilak, rudraksha malas, tiger-skin cloth, trident visible beside him. "
+      "Full head and shoulders visible, centered composition, photorealistic epic Indian cinema, "
+      "deep indigo Himalayan night turning to golden dawn, dramatic volumetric light, crisp facial detail, "
+      "premium color grade. One person only. No text, no letters, no watermark, no extra faces.")
+    save_portrait(image_bytes(shiva_prompt),OUT/"master-shiva.png")
+    # Only devotee shots are separately generated; Shiva face never gets regenerated.
+    devotee_prompts=[
+      ("devotee-1.png","A humble Indian adult devotee in simple saffron shawl, seen from behind on a Himalayan mountain path before sunrise, hands joined, wind moving cloth, vast mountains and temple bells atmosphere, cinematic photorealism, vertical 9:16, no deity visible, no text."),
+      ("devotee-2.png","Close cinematic portrait of the SAME ordinary Indian male devotee, exhausted but finding courage, eyes lifting toward warm dawn light, hands joined in prayer, natural realistic face, simple saffron shawl, Himalayan background softly blurred, photorealistic Indian cinema, vertical 9:16, no deity visible, no text.")
+    ]
+    for name,prompt in devotee_prompts:
+        save_portrait(image_bytes(prompt),OUT/name)
+    # Exact same Shiva source image used in four shots; motion/crop changes, not face generation.
+    sources=["master-shiva.jpg","devotee-1.jpg","master-shiva.jpg","devotee-2.jpg","master-shiva.jpg","master-shiva.jpg"]
     parts=[]
-    for i in range(1,7):
-        src=OUT/f"scene-{i:02d}.jpg"
-        dst=OUT/f"part-{i:02d}.mp4"
-        vf=("scale=900:1600:force_original_aspect_ratio=increase,"
-            "crop=720:1280,zoompan=z='min(zoom+0.0007,1.08)':d=250:"
-            "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280:fps=25,"
-            "fade=t=in:st=0:d=0.6,fade=t=out:st=9.4:d=0.6,format=yuv420p")
+    for i,name in enumerate(sources,1):
+        src=OUT/name; dst=OUT/f"part-{i:02d}.mp4"
+        # 1080x1920, 30fps; alternating push/pull and lateral camera drift.
+        zoom="min(zoom+0.00065,1.055)" if i%2 else "max(zoom-0.00035,1.0)"
+        x="iw/2-(iw/zoom/2)" if i%2 else "iw/2-(iw/zoom/2)+8*sin(on/24)"
+        vf=(f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920,"
+            f"zoompan=z='{zoom}':d=300:x='{x}':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
+            "eq=contrast=1.06:saturation=1.08,fade=t=in:st=0:d=0.35,fade=t=out:st=9.65:d=0.35,format=yuv420p")
         subprocess.run(["ffmpeg","-y","-loop","1","-i",str(src),"-t","10","-vf",vf,
-                        "-an","-c:v","libx264","-preset","veryfast","-crf","21",str(dst)],
-                       check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+          "-an","-c:v","libx264","-preset","veryfast","-crf","20","-r","30",str(dst)],
+          check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
         parts.append(dst)
-    concat=OUT/"concat.txt"
-    concat.write_text("".join(f"file '{p.resolve()}'\n" for p in parts),encoding="utf-8")
-    silent=OUT/"visual-60s.mp4"
-    subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(concat),
-                    "-c","copy",str(silent)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-    final=OUT/"mahadev-test-reel.mp4"
-    subprocess.run(["ffmpeg","-y","-i",str(silent),"-i",str(voice),"-map","0:v:0","-map","1:a:0",
-                    "-t","60","-c:v","copy","-c:a","aac","-b:a","192k","-shortest",
-                    "-movflags","+faststart",str(final)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-    meta={"title":story.get("title","महादेव"),"date":DATE,"scenes":6,
-          "video":str(final),"narration":narration,
-          "note":"Spoken Hindi narration, not sung vocals. No Facebook publishing was performed."}
-    (OUT/"qa.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
-    print("TEST REEL READY:",final)
+    # Crossfade scenes instead of hard cuts.
+    current=parts[0]
+    for i,nxt in enumerate(parts[1:],1):
+        out=OUT/f"xfade-{i}.mp4"
+        offset=9.5*i
+        subprocess.run(["ffmpeg","-y","-i",str(current),"-i",str(nxt),"-filter_complex",
+          f"[0:v][1:v]xfade=transition=fade:duration=0.5:offset={offset},format=yuv420p[v]",
+          "-map","[v]","-an","-c:v","libx264","-preset","veryfast","-crf","20","-r","30",str(out)],
+          check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        current=out
+    env=os.environ.copy()
+    env.update({"NARRATION_TEXT":story["narration"],"NARRATION_TITLE":story["title"],
+      "PUBLISH_DATE":DATE,"PUBLISH_SLOT":"mahadev"})
+    subprocess.run(["python","generate_audio.py"],check=True,env=env)
+    voice=Path(f"generated/{DATE}-mahadev-voice.wav")
+    if not voice.exists(): raise RuntimeError("Hindi voice track missing")
+    final=OUT/"mahadev-test-reel-v2.mp4"
+    subprocess.run(["ffmpeg","-y","-i",str(current),"-i",str(voice),"-map","0:v:0","-map","1:a:0",
+      "-t","60","-c:v","copy","-c:a","aac","-b:a","192k","-shortest","-movflags","+faststart",str(final)],
+      check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    meta={"title":story["title"],"date":DATE,"scenes":6,"shiva_identity_method":"one identical master Shiva image reused across all four Shiva shots",
+      "resolution":"1080x1920","fps":30,"video":str(final),"narration":story["narration"],
+      "note":"Energetic spoken Hindi narration; no generated singing/music; no Facebook publishing."}
+    (OUT/"qa-v2.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
+    print("V2 TEST REEL READY:",final)
 
-if __name__=="__main__":
-    main()
+if __name__=="__main__": main()
