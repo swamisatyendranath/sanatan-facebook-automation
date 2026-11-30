@@ -2,6 +2,8 @@
 import hashlib, os, subprocess, sys
 from pathlib import Path
 from PIL import Image
+from datetime import date
+from panchang.display import build_display
 os.chdir(Path(__file__).resolve().parents[1])
 os.environ["PUBLISH_SLOT"]="panchang"
 os.environ["PUBLISH_DATE"]="2099-01-01"
@@ -16,8 +18,10 @@ sample={"vikram_samvat":"2083","masa":"मार्गशीर्ष","paksha":
 "timings":{"sunrise":"06:55","sunset":"17:24","moonrise":"22:37","moonset":"11:21",
 "rahukaal":"16:05 - 17:24","yamaganda":"12:09 - 13:28","gulika":"14:47 - 16:05",
 "abhijit_muhurta":"11:48 - 12:30"}}
+computed, warnings, missing = build_display(date(2099, 1, 1))
+if missing: raise SystemExit("Computed Panchang fields missing: " + ", ".join(missing))
 poster=create_poster("2099-01-01","01-01-2099","panchang",
-{"title":"दैनिक पंचांग","text":"नमस्कार","special":"ईश्वर-स्मरण और सेवा का संकल्प लें।"},sample,"offline QA sample")
+{"title":"दैनिक पंचांग","text":"नमस्कार","special":"ईश्वर-स्मरण और सेवा का संकल्प लें।"},sample,"offline QA sample",panchang_display=computed)
 with Image.open(poster) as image:
  image.verify()
 with Image.open(poster) as image:
