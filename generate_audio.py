@@ -9,9 +9,10 @@ import re
 MODELS=[os.getenv("GEMINI_TTS_MODEL","gemini-2.5-flash-preview-tts"),
         "gemini-2.5-pro-preview-tts"]
 VOICE=os.getenv("GEMINI_TTS_VOICE","Charon")
-STYLE=("Natural, clear Hindi. Mature warm male devotional narrator, calm and dignified, "
-       "emotionally resonant, moderate-slow pace, accurate Devanagari pronunciation. "
-       "Speak only the supplied text. Do not add or omit words.")
+STYLE=("Powerful, energetic Hindi devotional storyteller. Mature warm male voice, confident and resonant, "
+       "strong clear projection, lively rhythmic delivery, expressive emotional rises and falls, "
+       "crisp consonants, natural pauses, uplifting bhakti energy, never shouting or sounding angry. "
+       "Accurate Devanagari pronunciation. Speak only the supplied text; do not add or omit words.")
 
 def main():
     key=os.getenv("GEMINI_API_KEY")
