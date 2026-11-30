@@ -433,7 +433,7 @@ def main():
     post,model=gemini_post(key,prompt)
     subprocess.run(["python","generate_visual.py"],check=True,timeout=900,env={**os.environ,"PUBLISH_SLOT":slot,"PUBLISH_DATE":today})
     poster=create_poster(today,display,slot,post,pd,ptext,panchang_display)
-    message=post["title"]+"\n\n"+post["text"]+"\n\n"+(ptext+"\n\n" if ptext else "")+post["hashtags"]
+    message=post["title"]+"\n\n"+post["description"]+"\n\n"+(ptext+"\n\n" if ptext else "")+post["hashtags"]
     os.environ["NARRATION_TEXT"]=post["text"]
     os.environ["NARRATION_TITLE"]=post["title"]
     os.environ["PUBLISH_SLOT"]=slot
