@@ -338,7 +338,7 @@ def gemini_post(key,prompt):
                     match=re.search(r"\{.*\}",out,re.S)
                     if match: out=match.group(0)
                 post=json.loads(out)
-                for field in ("title","text","hashtags","pinned_comment"):
+                for field in ("title","text","description","hashtags","pinned_comment"):
                     if not isinstance(post.get(field),str) or not post[field].strip():
                         raise ValueError("Missing or empty "+field)
                 print("GEMINI TEXT SUCCESS:",model)
@@ -424,10 +424,12 @@ def main():
     prompt=f"""तुम Sanatan Ka Rahasya के हिंदी सोशल मीडिया लेखक और आध्यात्मिक कथावाचक हो। तारीख {display}।
 {instruction}
 पंचांग के सत्यापित तथ्य: {ptext or 'यह पंचांग स्लॉट नहीं है'}।
-मुख्य text लगभग 80 से 130 हिंदी शब्दों का हो, जिसे गंभीर, मधुर पुरुष आवाज में बोला जा सके।
-कोई झूठा चमत्कार, मनगढ़ंत शास्त्रीय उद्धरण या अप्रमाणित दावा नहीं।
+मुख्य narration "text" लगभग 80 से 130 हिंदी शब्दों का हो, गंभीर और मधुर पुरुष आवाज के लिए।
+" description " अलग Facebook Reel caption हो: आकर्षक पहली पंक्ति, आज की तिथि/पंचांग का संक्षिप्त सार, उपयोगी संदर्भ, अंत में स्वाभाविक CTA (भक्तों से अपनी राय/जयकारा कमेंट करने और पोस्ट साझा करने का अनुरोध)। विवरण 100-160 हिंदी शब्दों में हो।
+"hashtags" में केवल 10-14 प्रासंगिक और खोज-अनुकूल hashtags हों: हिंदी + कुछ अंग्रेज़ी, Panchang/सनातन/भक्ति/हिंदू कैलेंडर से संबंधित; दोहराव, भ्रामक trending tags या असंबंधित tags नहीं।
+किसी व्यक्ति या Page को जबरन टैग करने का दावा न करें। कोई झूठा चमत्कार, मनगढ़ंत शास्त्रीय उद्धरण या अप्रमाणित दावा नहीं।
 केवल वैध JSON दो, Markdown नहीं:
-{{"title":"शीर्षक","text":"मुख्य narration और पोस्ट विवरण","hashtags":"#सनातन #भक्ति","pinned_comment":"पिन कमेंट"}}"""
+{{"title":"शीर्षक","text":"केवल narration","description":"Facebook Reel caption","hashtags":"#दैनिकपंचांग #सनातनधर्म","pinned_comment":"भक्तिपूर्ण प्रश्न वाला पिन कमेंट"}}"""
     post,model=gemini_post(key,prompt)
     subprocess.run(["python","generate_visual.py"],check=True,timeout=900,env={**os.environ,"PUBLISH_SLOT":slot,"PUBLISH_DATE":today})
     poster=create_poster(today,display,slot,post,pd,ptext,panchang_display)
