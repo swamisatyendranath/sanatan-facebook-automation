@@ -59,8 +59,8 @@ jobs:
           SANATAN_PANCHANG_API_KEY: ${{ secrets.SANATAN_PANCHANG_API_KEY }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           MANUAL_SLOT: ${{ inputs.slot }}
-          DRY_RUN: 'true'
-          ALLOW_FACEBOOK_PUBLISH: 'false'
+          DRY_RUN: 'false'
+          ALLOW_FACEBOOK_PUBLISH: 'true'
           GEMINI_IMAGE_MODEL: gemini-2.5-flash-image
           GEMINI_TTS_MODEL: gemini-2.5-flash-preview-tts
           GEMINI_TTS_VOICE: Charon
