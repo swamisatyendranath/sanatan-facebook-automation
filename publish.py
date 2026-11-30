@@ -52,7 +52,7 @@ def font_file():
     if not candidates: raise FileNotFoundError("Hindi-compatible Noto Devanagari font not found")
     return candidates[0]
 
-def create_poster(today,display,slot,post,pd,panchang_text):
+def create_poster(today,display,slot,post,pd,panchang_text,panchang_display=None):
     """Render one complete 1080x1920 devotional image in the approved reference style."""
     W,H=1080,1920
     use_brand_photo=(slot=="panchang")
@@ -61,6 +61,26 @@ def create_poster(today,display,slot,post,pd,panchang_text):
         if not os.path.isfile(BRAND_PHOTO) or os.path.getsize(BRAND_PHOTO)<1000:
             raise FileNotFoundError("Original brand photo missing: "+BRAND_PHOTO)
         photo_hash=hashlib.sha256(Path(BRAND_PHOTO).read_bytes()).hexdigest()
+
+    if slot=="panchang":
+        # Premium maroon/gold/parchment renderer. All values come from panchang.display;
+        # a missing field stops the run instead of printing a placeholder.
+        from poster_panchang import render_panchang_poster
+        if not panchang_display:
+            raise RuntimeError("Panchang poster needs computed Panchang data")
+        art_path=Path(f"generated/{today}-{slot}-art.png")
+        if not art_path.is_file():
+            raise FileNotFoundError("Devotional artwork missing: "+str(art_path))
+        path=f"generated/{today}-{slot}.jpg"
+        render_panchang_poster(today,panchang_display,BRAND_PHOTO,art_path,path)
+        with Image.open(path) as check:
+            check.verify()
+        with Image.open(path) as check:
+            if check.size!=(W,H): raise RuntimeError("Poster dimensions failed: "+str(check.size))
+        if hashlib.sha256(Path(BRAND_PHOTO).read_bytes()).hexdigest()!=photo_hash:
+            raise RuntimeError("Original brand photo changed during poster generation")
+        print("POSTER VERIFIED:",path,"1080x1920","original photo source SHA256 unchanged")
+        return path
 
     font_candidates=glob.glob("/usr/share/fonts/**/*NotoSansDevanagari*Regular.ttf",recursive=True)
     if not font_candidates:
@@ -364,17 +384,41 @@ def main():
     slot=os.getenv("MANUAL_SLOT") or SLOTS.get(os.getenv("EVENT_SCHEDULE",""))
     if slot not in TOPICS: raise ValueError("Invalid slot: "+str(slot))
     now=datetime.now(IST); today=now.strftime("%Y-%m-%d"); display=now.strftime("%d-%m-%Y")
-    os.makedirs("generated",exist_ok=True); ptext=""; pd={}
+    os.makedirs("generated",exist_ok=True); ptext=""; pd={}; panchang_display=None
+    panchang_display=None
     if slot=="panchang":
-        if not pkey: raise RuntimeError("Missing SANATAN_PANCHANG_API_KEY")
-        raw=j(req("GET","https://api.tathaastuapi.com/v1/panchang","PANCHANG API",
-            headers={"X-API-Key":pkey},params={"date":today,"lat":28.6139,"lon":77.2090,"tz":"Asia/Kolkata","lang":"hi"},
-            timeout=(30,90)),"PANCHANG API")
-        pd=raw.get("data") if isinstance(raw.get("data"),dict) else raw
-        ptext=(f"दैनिक पंचांग - दिल्ली\nतारीख: {display}\nस्थान: दिल्ली, भारत\n\n"
-               f"वार: {name(pd.get('vara'))}\nतिथि: {name(pd.get('tithi'))}\n"
-               f"नक्षत्र: {name(pd.get('nakshatra'))}\nयोग: {name(pd.get('yoga'))}\n"
-               f"करण: {name(pd.get('karana'))}\nस्रोत: TathaAstu Panchang")
+        from panchang.display import build_display
+        api=None
+        if pkey:                                   # optional cross-check only; the engine does not depend on it
+            try:
+                raw=j(req("GET","https://api.tathaastuapi.com/v1/panchang","PANCHANG API",
+                    headers={"X-API-Key":pkey},params={"date":today,"lat":28.6139,"lon":77.2090,"tz":"Asia/Kolkata","lang":"hi"},
+                    timeout=(30,90)),"PANCHANG API")
+                os.makedirs("generated/raw",exist_ok=True)
+                Path(f"generated/raw/{today}-tathaastu.json").write_text(json.dumps(raw,ensure_ascii=False,indent=2),encoding="utf-8")
+                pd=raw.get("data") if isinstance(raw.get("data"),dict) else raw
+                api=pd
+            except Exception as exc:
+                print("PANCHANG API cross-check skipped:",exc)
+        panchang_display,warns,missing=build_display(now.date(),api=api)
+        if missing: raise RuntimeError("Panchang incomplete, stopping before poster: "+", ".join(missing))
+        for w in warns: print("PANCHANG MISMATCH (engine value used):",w)
+        Path(f"generated/{today}-panchang-check.json").write_text(json.dumps(
+            {"date":today,"engine":panchang_display.get("_backend"),"mismatches":warns,"display":panchang_display},
+            ensure_ascii=False,indent=2),encoding="utf-8")
+        D=panchang_display
+        ptext=(f"दैनिक पंचांग - दिल्ली\nतारीख: {D['date_line']}\nस्थान: दिल्ली, भारत\n\n"
+               f"विक्रम संवत: {D['samvat']}\nमास / पक्ष: {D['masa_paksha']}\n"
+               f"तिथि: {D['tithi']} ({D.get('tithi_sub','').replace(chr(10),', ')})\n"
+               f"नक्षत्र: {D['nakshatra']} ({D.get('nakshatra_sub','').replace(chr(10),', ')})\n"
+               f"योग: {D['yoga']}\nकरण: {D['karana']}\n"
+               f"सूर्योदय: {D['sunrise']} | सूर्यास्त: {D['sunset']}\n"
+               f"चन्द्रोदय: {D['moonrise']} | चन्द्रास्त: {D['moonset']}\n"
+               f"राहुकाल: {D['rahukaal'][0]} - {D['rahukaal'][1]}\n"
+               f"यमगण्ड: {D['yamaganda'][0]} - {D['yamaganda'][1]}\n"
+               f"गुलिक काल: {D['gulika'][0]} - {D['gulika'][1]}\n"
+               f"अभिजीत मुहूर्त: {D['abhijit'][0]} - {D['abhijit'][1]}\n"
+               f"गणना: दिल्ली, लाहिड़ी अयनांश, पूर्णिमांत मास")
     instruction=("दिए गए पंचांग तथ्यों को बिल्कुल न बदलते हुए भक्तिपूर्ण संक्षिप्त परिचय लिखो।" if slot=="panchang"
                  else f"विषय {TOPICS[slot]} पर मौलिक, तथ्य-सम्मत और भावपूर्ण हिंदी narration लिखो।")
     prompt=f"""तुम Sanatan Ka Rahasya के हिंदी सोशल मीडिया लेखक और आध्यात्मिक कथावाचक हो। तारीख {display}।
@@ -386,7 +430,7 @@ def main():
 {{"title":"शीर्षक","text":"मुख्य narration और पोस्ट विवरण","hashtags":"#सनातन #भक्ति","pinned_comment":"पिन कमेंट"}}"""
     post,model=gemini_post(key,prompt)
     subprocess.run(["python","generate_visual.py"],check=True,timeout=900,env={**os.environ,"PUBLISH_SLOT":slot,"PUBLISH_DATE":today})
-    poster=create_poster(today,display,slot,post,pd,ptext)
+    poster=create_poster(today,display,slot,post,pd,ptext,panchang_display)
     message=post["title"]+"\n\n"+post["text"]+"\n\n"+(ptext+"\n\n" if ptext else "")+post["hashtags"]
     os.environ["NARRATION_TEXT"]=post["text"]
     os.environ["NARRATION_TITLE"]=post["title"]
