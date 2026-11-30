@@ -9,8 +9,8 @@ IST=ZoneInfo("Asia/Kolkata")
 PAGE_ID="1528457077014340"
 GRAPH="https://graph.facebook.com/v27.0"
 MODELS=os.getenv("GEMINI_TEXT_MODELS","gemini-3.8-flash,gemini-3.7-flash,gemini-3.5-flash-lite").split(",")
-SLOTS={"30 1 * * *":"panchang","30 4 * * *":"mahadev","30 7 * * *":"hanuman","30 11 * * *":"durga","30 14 * * *":"sanatan"}
-TOPICS={"panchang":"दैनिक पंचांग","mahadev":"महादेव और महाकाल भक्ति","hanuman":"हनुमान भक्ति","durga":"माँ दुर्गा और शक्ति","sanatan":"सनातन ज्ञान और आध्यात्मिक प्रेरणा"}
+SLOTS={"30 1 * * *":"panchang"}
+TOPICS={"panchang":"दैनिक पंचांग"}
 BRAND_PHOTO=os.getenv("SANATAN_BRAND_PHOTO","assets/file_000000007b188211aa5f9196c1a4b353.webp")
 
 def req(method,url,label,attempts=5,**kw):
@@ -382,7 +382,7 @@ def main():
         raise RuntimeError("Facebook publishing blocked: set ALLOW_FACEBOOK_PUBLISH=true only after explicit owner approval")
     if not dry_run and not token: raise RuntimeError("Missing FACEBOOK_PAGE_ACCESS_TOKEN")
     slot=os.getenv("MANUAL_SLOT") or SLOTS.get(os.getenv("EVENT_SCHEDULE",""))
-    if slot not in TOPICS: raise ValueError("Invalid slot: "+str(slot))
+    if slot != "panchang": raise ValueError("Only the approved premium Panchang design is enabled; other post types are paused.")
     now=datetime.now(IST); today=now.strftime("%Y-%m-%d"); display=now.strftime("%d-%m-%Y")
     os.makedirs("generated",exist_ok=True); ptext=""; pd={}; panchang_display=None
     panchang_display=None
