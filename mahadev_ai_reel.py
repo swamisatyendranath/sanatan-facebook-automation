@@ -71,9 +71,9 @@ def render_scene(src,dst,index):
     else:
         zoom="min(zoom+0.00035,1.035)"; x="iw/2-(iw/zoom/2)+10*sin(on/22)"
     vf=(f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920,"
-        f"zoompan=z='{zoom}':d=300:x='{x}':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
-        "eq=contrast=1.07:saturation=1.10,fade=t=in:st=0:d=0.45,fade=t=out:st=9.55:d=0.45,format=yuv420p")
-    subprocess.run(["ffmpeg","-y","-loop","1","-i",str(src),"-t","10","-vf",vf,
+        f"zoompan=z='{zoom}':d=315:x='{x}':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
+        "eq=contrast=1.07:saturation=1.10,fade=t=in:st=0:d=0.45,fade=t=out:st=10.05:d=0.45,format=yuv420p")
+    subprocess.run(["ffmpeg","-y","-loop","1","-i",str(src),"-t","10.5","-vf",vf,
       "-an","-c:v","libx264","-preset","veryfast","-crf","19","-r","30",str(dst)],
       check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
 
@@ -99,7 +99,7 @@ def main():
     # Crossfade creates a smooth 57.5-second visual timeline.
     current=parts[0]
     for i,nxt in enumerate(parts[1:],1):
-        out=OUT/f"xfade-{i}.mp4"; offset=9.5*i
+        out=OUT/f"xfade-{i}.mp4"; offset=10.0*i
         subprocess.run(["ffmpeg","-y","-i",str(current),"-i",str(nxt),"-filter_complex",
           f"[0:v][1:v]xfade=transition=fade:duration=0.5:offset={offset},format=yuv420p[v]",
           "-map","[v]","-an","-c:v","libx264","-preset","veryfast","-crf","19","-r","30",str(out)],
