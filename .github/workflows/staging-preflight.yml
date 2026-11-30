@@ -31,7 +31,7 @@ jobs:
       - name: Run offline Panchang poster visual QA
         env:
           SANATAN_BRAND_PHOTO: assets/file_000000007b188211aa5f9196c1a4b353.webp
-        run: python scripts/test_panchang_poster.py
+        run: PYTHONPATH=. python scripts/test_panchang_poster.py
       - name: Upload preflight report
         if: always()
         uses: actions/upload-artifact@v4
