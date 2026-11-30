@@ -8,16 +8,6 @@ on:
         required: true
         type: choice
         options: [panchang]
-      dry_run:
-        description: Safe test only (does not publish to Facebook)
-        required: true
-        type: boolean
-        default: true
-      allow_publish:
-        description: Explicitly approve Facebook publishing (keep false for testing)
-        required: true
-        type: boolean
-        default: false
   schedule:
     - cron: '30 1 * * *'
 
@@ -69,8 +59,8 @@ jobs:
           SANATAN_PANCHANG_API_KEY: ${{ secrets.SANATAN_PANCHANG_API_KEY }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           MANUAL_SLOT: ${{ inputs.slot }}
-          DRY_RUN: ${{ github.event_name == 'schedule' && 'true' || inputs.dry_run }}
-          ALLOW_FACEBOOK_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_publish || 'false' }}
+          DRY_RUN: 'true'
+          ALLOW_FACEBOOK_PUBLISH: 'false'
           GEMINI_IMAGE_MODEL: gemini-2.5-flash-image
           GEMINI_TTS_MODEL: gemini-2.5-flash-preview-tts
           GEMINI_TTS_VOICE: Charon
