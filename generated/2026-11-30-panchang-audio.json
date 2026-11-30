@@ -1,9 +1,9 @@
 {
   "date": "2026-11-30",
   "slot": "panchang",
-  "title": "सनातन का रहस्य - दैनिक पंचांग | 30 नवंबर 2026",
+  "title": "सोमवार, 30 नवंबर 2026 - दैनिक पंचांग | सनातन का रहस्य",
   "model": "gemini-2.5-flash-preview-tts",
   "voice": "Charon",
   "audio": "generated/2026-11-30-panchang-voice.wav",
-  "duration_seconds": 62.13
+  "duration_seconds": 69.41
 }

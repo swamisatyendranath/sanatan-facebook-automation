@@ -1,9 +1,0 @@
-{
-  "date": "2026-11-30",
-  "slot": "hanuman",
-  "title": "हनुमान भक्ति: समर्पण की पराकाष्ठा",
-  "model": "gemini-2.5-flash-preview-tts",
-  "voice": "Charon",
-  "audio": "generated/2026-11-30-hanuman-voice.wav",
-  "duration_seconds": 41.69
-}

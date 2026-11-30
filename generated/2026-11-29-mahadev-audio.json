@@ -1,9 +1,0 @@
-{
-  "date": "2026-11-29",
-  "slot": "mahadev",
-  "title": "महाकाल: समय से परे की चेतना",
-  "model": "gemini-2.5-flash-preview-tts",
-  "voice": "Charon",
-  "audio": "generated/2026-11-29-mahadev-voice.wav",
-  "duration_seconds": 47.25
-}
