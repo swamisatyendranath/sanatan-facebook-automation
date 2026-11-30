@@ -14,15 +14,12 @@ W, H = 1080, 1920
 ASSET_DIR = Path("assets/devotional-backgrounds")
 
 SLOT_FILES = {
+    # One approved visual identity remains active until the other post designs are rebuilt.
     "panchang": ["panchang.png", "panchang.jpg", "panchang.webp"],
-    "mahadev": ["mahadev.png", "mahadev.jpg", "mahadev.webp"],
-    "hanuman": ["hanuman.png", "hanuman.jpg", "hanuman.webp"],
-    "durga": ["durga.png", "durga.jpg", "durga.webp"],
-    "sanatan": ["sanatan.png", "sanatan.jpg", "sanatan.webp"],
 }
 
-# Shared devotional artwork (Shiva / Kedarnath). Used only for the Panchang and Mahadev slots.
-DEFAULT_ART = {"panchang": "1795955034249.jpg", "mahadev": "1795955034249.jpg"}
+# Approved Shiva / Kedarnath artwork for the premium Panchang design.
+DEFAULT_ART = {"panchang": "1795955034249.jpg"}
 BRAND_PHOTO = os.getenv("SANATAN_BRAND_PHOTO", "assets/file_000000007b188211aa5f9196c1a4b353.webp")
 
 
