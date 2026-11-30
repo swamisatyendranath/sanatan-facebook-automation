@@ -39,6 +39,6 @@ jobs:
           name: sanatan-staging-preflight-${{ github.run_number }}
           path: |
             generated/preflight-report.json
-            generated/2099-01-01-panchang.jpg
+            generated/*-panchang.jpg
           if-no-files-found: warn
           retention-days: 14
