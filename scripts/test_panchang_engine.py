@@ -27,6 +27,21 @@ def main():
           ("षष्ठी", "पुष्य", "ब्रह्म", "गरज"), "29 Nov 2026 tithi/nakshatra/yoga/karana")
     check(r29["masa"] == "मार्गशीर्ष" and r29["paksha"] == "कृष्ण पक्ष" and r29["samvat"] == 2083,
           "29 Nov 2026 Purnimanta masa, paksha, Vikram Samvat")
+    # 30 Nov 2026 independent Delhi reference: Drik Panchang and VedicDrishti.
+    r30 = engine.compute_day(date(2026, 11, 30))
+    check((r30["tithi"]["name"], r30["nakshatra"]["name"], r30["yoga"]["name"], r30["karana"]["name"]) ==
+          ("सप्तमी", "आश्लेषा", "इन्द्र", "विष्टि (भद्रा)"), "30 Nov 2026 Delhi Panchang limbs")
+    check(r30["masa"] == "मार्गशीर्ष" and r30["paksha"] == "कृष्ण पक्ष" and r30["samvat"] == 2083,
+          "30 Nov 2026 Purnimanta masa, paksha, Vikram Samvat")
+    for got, want in ((r30["sunrise"], (6, 55)), (r30["sunset"], (17, 24))):
+        check(abs((got.hour * 60 + got.minute) - (want[0] * 60 + want[1])) <= 2,
+              f"30 Nov Delhi solar time {want[0]:02d}:{want[1]:02d} within 2 min")
+    for key, start, end in (("rahukaal",(8,13),(9,32)),("yamaganda",(10,51),(12,9)),
+                            ("gulika",(13,28),(14,46)),("abhijit",(11,48),(12,30))):
+        a,b=r30[key]
+        got=((a.hour*60+a.minute),(b.hour*60+b.minute))
+        exp=(start[0]*60+start[1],end[0]*60+end[1])
+        check(max(abs(got[0]-exp[0]),abs(got[1]-exp[1])) <= 2, f"30 Nov Delhi {key} within 2 min")
     # 2. Delhi sunrise/sunset within 2 minutes of the published 28 Nov values (06:53 / 17:24)
     for got, want in ((r28["sunrise"], (6, 53)), (r28["sunset"], (17, 24))):
         check(abs((got.hour * 60 + got.minute) - (want[0] * 60 + want[1])) <= 2, f"Delhi {want[0]:02d}:{want[1]:02d} within 2 min")
