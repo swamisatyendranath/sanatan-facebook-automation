@@ -62,6 +62,13 @@ jobs:
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
 
+      - name: Remove stale generated media from earlier runs
+        run: |
+          mkdir -p generated
+          find generated -mindepth 1 -maxdepth 1 \\
+            ! -name 'publishing-history.jsonl' \\
+            ! -name 'publishing-errors.jsonl' \\
+            -exec rm -rf -- {} +
       - name: Generate and publish premium content
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
