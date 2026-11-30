@@ -52,7 +52,7 @@ def _font_paths():
 
 _SERIF, _SANS, _LATIN_B, _LATIN_R = _font_paths()
 _FONT_CACHE = {}
-_LATIN_RUN = re.compile(r"[0-9:./APM\-]+|[^0-9:./APM\-]+")
+_LATIN_RUN = re.compile(r"[0-9A-Za-z:./ \-]+|[^0-9A-Za-z:./ \-]+")
 
 
 def _open(path, px, weight):
@@ -79,7 +79,7 @@ class FontPair:
         self.dev, self.lat = dev, lat
 
     def _runs(self, s):
-        return [(r, self.lat if _LATIN_RUN.fullmatch(r) and re.search(r"[0-9]", r) else self.dev)
+        return [(r, self.lat if _LATIN_RUN.fullmatch(r) and re.search(r"[0-9A-Za-z]", r) else self.dev)
                 for r in _LATIN_RUN.findall(s)]
 
     def length(self, s):
