@@ -40,10 +40,14 @@ def main():
 
     # A slowly moving poster, golden particles, warm glow, vignette and fade transitions.
     particle_src="nullsrc=s=1080x1920:r=30,format=rgba,geq=r='255':g='194':b='100':a='if(lt(random(1),0.0007),130,0)'"
-    vf=("[0:v]scale=1180:2100:force_original_aspect_ratio=increase,crop=1080:1920,"
-        "zoompan=z='min(zoom+0.00013,1.045)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-        "d=2250:s=1080x1920:fps=30,eq=contrast=1.07:saturation=1.08:brightness=-0.02,"
-        "vignette=PI/5,fade=t=in:st=0:d=1.2,format=rgba[base];"
+    vf=("[0:v]split=2[bgsrc][fgsrc];"
+        "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+        "gblur=sigma=28,eq=brightness=-0.28:saturation=0.72[bg];"
+        "[fgsrc]scale=1020:1813:force_original_aspect_ratio=decrease,"
+        "pad=1020:1813:(ow-iw)/2:(oh-ih)/2:color=black,"
+        "zoompan=z='min(zoom+0.00002,1.015)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        "d=2250:s=1020x1813:fps=30,eq=contrast=1.07:saturation=1.08:brightness=-0.02[fg];"
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2, vignette=PI/5,fade=t=in:st=0:d=1.2,format=rgba[base];"
         "[1:v]format=rgba[particles];[base][particles]overlay=shortest=1:format=auto,format=yuv420p[v];"
         "[2:a]aresample=48000,volume=1.15,apad,atrim=0:"+str(duration)+",asetpts=PTS-STARTPTS[voice];"
         "[3:a]aresample=48000,volume=0.18,apad,atrim=0:"+str(duration)+",asetpts=PTS-STARTPTS[bed];"
