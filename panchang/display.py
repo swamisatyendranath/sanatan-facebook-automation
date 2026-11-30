@@ -83,6 +83,10 @@ def build_display(day, computed=None, api=None):
     """Return (display dict, warnings list). ``day`` is a datetime.date (IST calendar day)."""
     c = computed or engine.compute_day(day)
     warnings = []
+    # Do not publish approximate lunar calculations as precise Panchang timings.
+    # The workflow installs pyswisseph; if it is unavailable, fail closed.
+    if c.get("approximate_moon") or c.get("backend") != "swisseph":
+        warnings.append("Swiss Ephemeris unavailable: lunar positions and limb end-times are approximate")
     # cross-check the API (if given). Computed values stay on the poster, so names and
     # end-times always belong together; any disagreement is reported, never hidden.
     for key, label in (("tithi", "tithi"), ("nakshatra", "nakshatra"), ("yoga", "yoga"), ("karana", "karana")):
@@ -117,4 +121,13 @@ def build_display(day, computed=None, api=None):
     d["waxing"] = c["waxing"]
     d["_backend"] = c["backend"]
     missing = [k for k in REQUIRED if not d.get(k)]
-    return d, warnings, missing
+    for key in ("tithi", "nakshatra", "yoga", "karana"):
+        if not c.get(key) or not c[key].get("name") or not c[key].get("end") or not c[key].get("next"):
+            missing.append(key + " calculation/name/end-time")
+    for key in ("sunrise", "sunset", "rahukaal", "yamaganda", "gulika", "abhijit"):
+        value = c.get(key)
+        if not value or (isinstance(value, tuple) and (len(value) != 2 or not all(value))):
+            missing.append(key + " timing")
+    if c.get("approximate_moon") or c.get("backend") != "swisseph":
+        missing.append("Swiss Ephemeris precision backend")
+    return d, warnings, sorted(set(missing))
