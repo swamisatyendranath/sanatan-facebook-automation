@@ -3,7 +3,7 @@ from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps, ImageFilter, ImageEnhance
 
 W,H,FPS,RATE=1080,1920,30,48000
 DATE=os.getenv("PUBLISH_DATE") or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
@@ -13,6 +13,7 @@ POSTER=ROOT/f"{DATE}-{SLOT}.jpg"
 VOICE=ROOT/f"{DATE}-{SLOT}-voice.wav"
 AMBIENT=ROOT/f"{DATE}-{SLOT}-ambient.wav"
 OUTPUT=ROOT/f"{DATE}-{SLOT}-reel.mp4"
+COVER=ROOT/f"{DATE}-{SLOT}-cover.jpg"
 
 def main():
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"): raise RuntimeError("FFmpeg/FFprobe missing")
@@ -38,6 +39,22 @@ def main():
     with wave.open(str(AMBIENT),"wb") as wf:
         wf.setnchannels(2); wf.setsampwidth(2); wf.setframerate(RATE); wf.writeframes(pcm.tobytes())
 
+    # Create a dedicated safe-area cover from the approved poster (never regenerate the portrait).
+    with Image.open(POSTER) as src:
+        poster = src.convert("RGB")
+        bg = ImageOps.fit(poster, (W,H), method=Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(28))
+        bg = ImageEnhance.Brightness(ImageEnhance.Color(bg).enhance(0.72)).enhance(0.72)
+        fg = ImageOps.contain(poster, (850,1510), method=Image.Resampling.LANCZOS)
+        cover = bg.copy()
+        x = (W-fg.width)//2
+        y = 90 + (1510-fg.height)//2
+        cover.paste(fg, (x,y))
+        cover.save(COVER, "JPEG", quality=96, optimize=True)
+    with Image.open(COVER) as check:
+        check.verify()
+        if check.size != (W,H): raise RuntimeError("Cover dimensions invalid")
+    print("REEL COVER VERIFIED:", COVER, "1080x1920")
+
     # A slowly moving poster, golden particles, warm glow, vignette and fade transitions.
     particle_src="nullsrc=s=1080x1920:r=30,format=rgba,geq=r='255':g='194':b='100':a='if(lt(random(1),0.0007),130,0)'"
     vf=("[0:v]split=2[bgsrc][fgsrc];"
@@ -45,9 +62,9 @@ def main():
         "gblur=sigma=28,eq=brightness=-0.28:saturation=0.72[bg];"
         "[fgsrc]scale=850:1510:force_original_aspect_ratio=decrease:force_divisible_by=2,"
         "pad=850:1510:(ow-iw)/2:(oh-ih)/2:color=black,"
-        "zoompan=z='min(zoom+0.00002,1.015)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        "zoompan=z='if(lte(on,45),1,min(zoom+0.00002,1.015))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
         "d=2250:s=850x1510:fps=30,eq=contrast=1.07:saturation=1.08:brightness=-0.02[fg];"
-        "[bg][fg]overlay=(W-w)/2:90, vignette=PI/5,fade=t=in:st=0:d=1.2,format=rgba[base];"
+        "[bg][fg]overlay=(W-w)/2:90, vignette=PI/5,format=rgba[base];"
         "[1:v]format=rgba[particles];[base][particles]overlay=shortest=1:format=auto,format=yuv420p[v];"
         "[2:a]aresample=48000,volume=1.15,apad,atrim=0:"+str(duration)+",asetpts=PTS-STARTPTS[voice];"
         "[3:a]aresample=48000,volume=0.18,apad,atrim=0:"+str(duration)+",asetpts=PTS-STARTPTS[bed];"
@@ -75,7 +92,7 @@ def main():
         raise RuntimeError("Audio codec/duration verification failed")
     if int(info.get("format",{}).get("size",0))<50000: raise RuntimeError("Output video too small")
     subprocess.run(["ffmpeg","-v","error","-i",str(OUTPUT),"-f","null","-"],check=True,timeout=600)
-    qa={"date":DATE,"slot":SLOT,"poster":str(POSTER),"voice":str(VOICE),"video":str(OUTPUT),
+    qa={"date":DATE,"slot":SLOT,"poster":str(POSTER),"cover":str(COVER),"voice":str(VOICE),"video":str(OUTPUT),
         "width":W,"height":H,"fps":FPS,"duration_seconds":round(actual,2),
         "bytes":OUTPUT.stat().st_size,"verified":True}
     (ROOT/f"{DATE}-{SLOT}-media-qa.json").write_text(json.dumps(qa,ensure_ascii=False,indent=2),encoding="utf-8")
