@@ -74,6 +74,7 @@ jobs:
           name: sanatan-publishing-${{ github.run_number }}
           path: |
             generated/*.jpg
+            generated/*-cover.jpg
             generated/*-art.png
             generated/*.mp4
             generated/*-audio.json
