@@ -41,18 +41,46 @@ def save_portrait(raw,path):
     path.unlink(missing_ok=True)
 
 def make_story():
-    prompt="""Create a powerful, emotionally gripping Hindi Mahadev devotional reel script, about 60 seconds.
-Return ONLY JSON keys title,narration. Title must be a 3-6 word Hindi hook.
-Narration 95-110 Hindi words. First sentence must hook instantly and feel energetic, like a powerful devotional proclamation. Build momentum with short punchy lines, vivid imagery, emotional rise, and a memorable final line that viewers want to share. Theme: when a person feels defeated, Mahadev gives courage to rise and face life; avoid generic filler and avoid claiming miracles as fact. Include natural spoken Hindi, strong rhythm, clear rhymes only where natural, devotional dignity, not a lecture. Do not include stage directions, emojis, hashtags, or quotes."""
+    prompt="""Write an original, energetic Hindi devotional message for a 60-second Mahadev Reel.
+Return exactly TWO plain-text lines, with no markdown and no JSON:
+TITLE: [a memorable 3-6 word Hindi hook]
+MESSAGE: [95-110 Hindi words]
+The first sentence must grab attention immediately with powerful bhakti energy. Use punchy spoken Hindi, rhythmic short lines, emotional build-up, strong memorable ending. Theme: when a person feels defeated, Mahadev inspires courage to rise and face life. Respectful devotional dignity; no generic filler, no miracle claims, no stage directions, emojis, hashtags or quotes."""
     data=cf("@cf/meta/llama-3.2-3b-instruct",{"messages":[
-      {"role":"system","content":"Write original, compelling Hindi devotional short-form video scripts."},
-      {"role":"user","content":prompt}],"max_tokens":1000,"temperature":0.85}).json()
-    raw=(data.get("result",{}).get("response") or data.get("result",{}).get("output") or "").strip()
-    raw=raw.replace("```json","").replace("```","").strip()
-    a,b=raw.find("{"),raw.rfind("}")
-    if a<0 or b<=a: raise RuntimeError("Story model returned invalid JSON")
-    obj=json.loads(raw[a:b+1])
-    if not obj.get("narration") or not obj.get("title"): raise RuntimeError("Story missing title/narration")
+      {"role":"system","content":"You write original Hindi devotional short-form scripts. Follow the requested two-line format exactly."},
+      {"role":"user","content":prompt}],"max_tokens":700,"temperature":0.8}).json()
+    result=data.get("result",{})
+    raw=(result.get("response") or result.get("output") or result.get("generated_text") or "").strip()
+    if not raw:
+        raise RuntimeError("Story model returned an empty response: "+json.dumps(data,ensure_ascii=False)[:500])
+    # Accept valid JSON if the model returns it despite the plain-text instruction.
+    cleaned=raw.replace("```json","").replace("```","").strip()
+    obj=None
+    a,b=cleaned.find("{"),cleaned.rfind("}")
+    if a>=0 and b>a:
+        try: obj=json.loads(cleaned[a:b+1])
+        except Exception: obj=None
+    if not obj:
+        title=""
+        lines=[]
+        for line in cleaned.splitlines():
+            line=line.strip().lstrip("*-• ").strip()
+            if line.upper().startswith("TITLE:"):
+                title=line.split(":",1)[1].strip()
+            elif line.upper().startswith("MESSAGE:"):
+                lines.append(line.split(":",1)[1].strip())
+            elif line:
+                lines.append(line)
+        narration=" ".join(lines).strip()
+        if not title:
+            title="हार मत मान, महादेव साथ हैं"
+        if len(narration.split())<35:
+            raise RuntimeError("Story model response was too short or malformed: "+raw[:400])
+        obj={"title":title,"narration":narration}
+    obj["title"]=str(obj.get("title","महादेव का संदेश")).strip()
+    obj["narration"]=str(obj.get("narration","")).strip()
+    if not obj["narration"]:
+        raise RuntimeError("Story missing narration: "+raw[:400])
     return obj
 
 def main():
