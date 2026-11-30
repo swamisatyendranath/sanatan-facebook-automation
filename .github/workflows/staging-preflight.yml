@@ -28,6 +28,8 @@ jobs:
           sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra
       - name: Run read-only preflight
         run: python scripts/preflight.py
+      - name: Run Panchang engine reference and completeness tests
+        run: PYTHONPATH=. python scripts/test_panchang_engine.py
       - name: Run offline Panchang poster visual QA
         env:
           SANATAN_BRAND_PHOTO: assets/file_000000007b188211aa5f9196c1a4b353.webp
