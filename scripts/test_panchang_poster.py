@@ -4,10 +4,13 @@ from pathlib import Path
 from PIL import Image
 from datetime import date
 from panchang.display import build_display
+from poster_panchang import font
 os.chdir(Path(__file__).resolve().parents[1])
 os.environ["PUBLISH_SLOT"]="panchang"
 os.environ["PUBLISH_DATE"]="2099-01-01"
 photo=Path(os.getenv("SANATAN_BRAND_PHOTO","assets/file_000000007b188211aa5f9196c1a4b353.webp"))
+clock_font=font(20)
+assert all(run_font is clock_font.lat for _, run_font in clock_font._runs("07:13 AM")), "AM/PM clock text must use the Latin font"
 if not photo.is_file() or photo.stat().st_size<1000: raise SystemExit(f"Original photo missing or invalid: {photo}")
 before=hashlib.sha256(photo.read_bytes()).hexdigest()
 subprocess.run([sys.executable,"generate_visual.py"],check=True,env=os.environ.copy())
