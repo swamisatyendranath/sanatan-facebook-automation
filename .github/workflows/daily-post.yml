@@ -7,7 +7,7 @@ on:
         description: Which post to prepare
         required: true
         type: choice
-        options: [panchang, mahadev, hanuman, durga, sanatan]
+        options: [panchang]
       dry_run:
         description: Safe test only (does not publish to Facebook)
         required: true
@@ -20,10 +20,6 @@ on:
         default: false
   schedule:
     - cron: '30 1 * * *'
-    - cron: '30 4 * * *'
-    - cron: '30 7 * * *'
-    - cron: '30 11 * * *'
-    - cron: '30 14 * * *'
 
 permissions:
   contents: write
