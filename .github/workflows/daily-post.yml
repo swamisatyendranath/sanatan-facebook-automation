@@ -1,58 +1,94 @@
-
 name: Sanatan AI Content Generator
+
 on:
   workflow_dispatch:
     inputs:
       slot:
-        description: Which post to publish
+        description: Which post to prepare
         required: true
         type: choice
-        options: [panchang, mahadev, hanuman, durga, sanatan]
+        options: [panchang]
   schedule:
     - cron: '30 1 * * *'
-    - cron: '30 4 * * *'
-    - cron: '30 7 * * *'
-    - cron: '30 11 * * *'
-    - cron: '30 14 * * *'
+
 permissions:
   contents: write
+
 concurrency:
   group: sanatan-content-publisher
   cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout branch that triggered this run
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install dependencies and Hindi font
+
+      - name: Install dependencies and Hindi fonts
         run: |
           python -m pip install --upgrade pip
           pip install requests pillow numpy google-genai
+          pip install pyswisseph || echo "pyswisseph unavailable; using built-in ephemeris"
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core
-      - name: Validate files
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra
+
+      - name: Validate scripts and original photo
         run: |
-          test -d assets
-          find assets -maxdepth 1 -type f -size +1k
-          python -m py_compile publish.py generate_audio.py make_reel.py
-      - name: Generate and publish
+          test -s assets/file_000000007b188211aa5f9196c1a4b353.webp
+          python -m py_compile publish.py generate_audio.py generate_visual.py make_reel.py
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+
+      - name: Remove stale generated media from earlier runs
+        run: |
+          mkdir -p generated
+          find generated -mindepth 1 -maxdepth 1 ! -name 'publishing-history.jsonl' ! -name 'publishing-errors.jsonl' -exec rm -rf -- {} +
+      - name: Generate and publish premium content
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
           SANATAN_PANCHANG_API_KEY: ${{ secrets.SANATAN_PANCHANG_API_KEY }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           MANUAL_SLOT: ${{ inputs.slot }}
+          DRY_RUN: 'true'
+          ALLOW_FACEBOOK_PUBLISH: 'false'
+          GEMINI_IMAGE_MODEL: gemini-2.5-flash-image
+          GEMINI_TTS_MODEL: gemini-2.5-flash-preview-tts
+          GEMINI_TTS_VOICE: Charon
+          SANATAN_BRAND_PHOTO: assets/file_000000007b188211aa5f9196c1a4b353.webp
         run: python publish.py
-      - name: Save generated files
+
+      - name: Upload media and QA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanatan-publishing-${{ github.run_number }}
+          path: |
+            generated/*.jpg
+            generated/*-art.png
+            generated/*.mp4
+            generated/*-audio.json
+            generated/*-media-qa.json
+            generated/*.json
+            generated/publishing-history.jsonl
+            generated/publishing-errors.jsonl
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Save publishing history and generated records
         if: always()
         run: |
           git config user.name "Sanatan AI Bot"
           git config user.email "actions@github.com"
           git add generated/
-          git diff --cached --quiet || git commit -m "Save generated Sanatan content"
-          git push
-          
+          git diff --cached --quiet || git commit -m "Record premium Sanatan publishing run"
+          git push origin HEAD:${GITHUB_REF_NAME}
