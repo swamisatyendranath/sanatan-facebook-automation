@@ -6,7 +6,7 @@ poster renderer as a distinct foreground photo.
 """
 import os, math
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 DATE = os.getenv("PUBLISH_DATE", "")
 SLOT = os.getenv("PUBLISH_SLOT", "panchang")
@@ -20,6 +20,11 @@ SLOT_FILES = {
     "durga": ["durga.png", "durga.jpg", "durga.webp"],
     "sanatan": ["sanatan.png", "sanatan.jpg", "sanatan.webp"],
 }
+
+# Shared devotional artwork (Shiva / Kedarnath). Used only for the Panchang and Mahadev slots.
+DEFAULT_ART = {"panchang": "1795955034249.jpg", "mahadev": "1795955034249.jpg"}
+BRAND_PHOTO = os.getenv("SANATAN_BRAND_PHOTO", "assets/file_000000007b188211aa5f9196c1a4b353.webp")
+
 
 def local_background():
     """Build a neutral dark-maroon/gold fallback without using personal photos."""
@@ -62,9 +67,13 @@ def main():
     chosen = next((candidate for name in SLOT_FILES[SLOT]
                    for candidate in (ASSET_DIR/name, Path("assets")/name)
                    if candidate.is_file()), None)
+    if not chosen and SLOT in DEFAULT_ART and (Path("assets")/DEFAULT_ART[SLOT]).is_file():
+        chosen = Path("assets")/DEFAULT_ART[SLOT]
+    if chosen and Path(chosen).resolve() == Path(BRAND_PHOTO).resolve():
+        raise RuntimeError("The creator portrait must never be used as artwork")
     if chosen:
         with Image.open(chosen) as src:
-            src.convert("RGB").save(target, "PNG", optimize=True)
+            ImageOps.fit(src.convert("RGB"), (W, H), Image.Resampling.LANCZOS).save(target, "PNG", optimize=True)
         print("USING SLOT-SPECIFIC DEVOTIONAL ART:", chosen)
     else:
         local_background().save(target, "PNG", optimize=True)
