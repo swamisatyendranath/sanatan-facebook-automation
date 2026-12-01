@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-01",
+  "slot": "panchang",
+  "title": "मंगलमय मार्गशीर्ष, दिल्ली पंचांग | 1 दिसम्बर 2026",
+  "model": "gemini-2.5-flash-preview-tts",
+  "voice": "Charon",
+  "audio": "generated/2026-12-01-panchang-voice.wav",
+  "duration_seconds": 56.13
+}

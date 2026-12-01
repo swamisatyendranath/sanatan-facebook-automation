@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-30",
+  "date": "2026-12-01",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Monday",
-    "name_hi": "सोमवार",
-    "name_sa": "Somavāra",
-    "name": "Monday",
-    "name_local": "सोमवार"
+    "name_en": "Tuesday",
+    "name_hi": "मंगलवार",
+    "name_sa": "Maṅgalavāra",
+    "name": "Tuesday",
+    "name_local": "मंगलवार"
   },
   "tithi": {
-    "number": 7,
-    "name": "Saptami",
+    "number": 8,
+    "name": "Ashtami",
     "paksha": "Krishna",
-    "full_name": "Krishna Saptami",
+    "full_name": "Krishna Ashtami",
     "period": {
-      "start": "2026-11-30 01:47",
-      "end": "2026-12-01 00:12"
+      "start": "2026-12-01 00:12",
+      "end": "2026-12-01 23:14"
     },
-    "name_local": "सप्तमी",
+    "name_local": "अष्टमी",
     "paksha_local": "कृष्ण",
-    "full_name_local": "कृष्ण सप्तमी"
+    "full_name_local": "कृष्ण अष्टमी"
   },
   "nakshatra": {
-    "number": 9,
-    "name": "Ashlesha",
-    "deity": "Naga",
-    "full_name": "Ashlesha",
+    "number": 10,
+    "name": "Magha",
+    "deity": "Pitris",
+    "full_name": "Magha",
     "period": {
-      "start": "2026-11-29 10:59",
-      "end": "2026-11-30 09:42"
+      "start": "2026-11-30 09:42",
+      "end": "2026-12-01 09:00"
     },
-    "name_local": "आश्लेषा",
-    "deity_local": "नाग",
-    "full_name_local": "आश्लेषा"
+    "name_local": "मघा",
+    "deity_local": "पितर",
+    "full_name_local": "माघ"
   },
   "yoga": {
-    "number": 26,
-    "name": "Indra",
-    "full_name": "Indra",
+    "number": 27,
+    "name": "Vaidhriti",
+    "full_name": "Vaidhriti",
     "period": {
-      "start": "2026-11-29 17:08",
-      "end": "2026-11-30 14:27"
+      "start": "2026-11-30 14:27",
+      "end": "2026-12-01 12:15"
     },
-    "name_local": "इन्द्र",
-    "full_name_local": "इन्द्र"
+    "name_local": "वैधृति",
+    "full_name_local": "वैधृति"
   },
   "karana": {
-    "number": 43,
-    "type_num": 7,
-    "name": "Vishti",
-    "full_name": "Vishti",
-    "auspicious": false,
+    "number": 45,
+    "type_num": 2,
+    "name": "Balava",
+    "full_name": "Balava",
+    "auspicious": true,
     "period": {
-      "start": "2026-11-30 01:47",
-      "end": "2026-11-30 12:55"
+      "start": "2026-12-01 00:12",
+      "end": "2026-12-01 11:38"
     },
-    "name_local": "विष्टि",
-    "full_name_local": "विष्टि"
+    "name_local": "बालव",
+    "full_name_local": "बालव"
   },
   "hindu_calendar": {
     "amanta": "Kartik",
@@ -92,7 +92,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Vrischika",
     "saura_maasa_num": 8,
-    "sun_longitude_sidereal": 223.82,
+    "sun_longitude_sidereal": 224.83,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -111,34 +111,34 @@
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 22,
-    "illumination": 60.8
+    "phase_index": 23,
+    "illumination": 49.8
   },
   "special_day_flags": {
     "is_ekadashi": false,
     "is_purnima": false,
     "is_amavasya": false,
     "is_panchak": false,
-    "is_bhadra": true,
+    "is_bhadra": false,
     "observance_level": "NORMAL",
     "observance_level_local": "सामान्य"
   },
   "next_transitions": {
     "tithi": {
-      "current": "Saptami",
-      "next": "Ashtami",
-      "transition_at": "2026-12-01 00:12",
+      "current": "Ashtami",
+      "next": "Navami",
+      "transition_at": "2026-12-01 23:14",
       "source": "Astronomical",
-      "current_local": "सप्तमी",
-      "next_local": "अष्टमी"
+      "current_local": "अष्टमी",
+      "next_local": "नवमी"
     },
     "nakshatra": {
-      "current": "Ashlesha",
-      "next": "Magha",
-      "transition_at": "2026-11-30 09:42",
+      "current": "Magha",
+      "next": "Purva Phalguni",
+      "transition_at": "2026-12-01 09:00",
       "source": "Astronomical",
-      "current_local": "आश्लेषा",
-      "next_local": "माघ"
+      "current_local": "माघ",
+      "next_local": "पूर्व फाल्गुनी"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",

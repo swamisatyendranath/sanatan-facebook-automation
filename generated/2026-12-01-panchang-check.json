@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-01",
+  "engine": "swisseph",
+  "mismatches": [],
+  "display": {
+    "date_line": "मंगलवार, 1 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "मार्गशीर्ष कृष्ण पक्ष",
+    "tithi": "अष्टमी",
+    "tithi_sub": "रात्रि 11:14 तक\nतत्पश्चात नवमी",
+    "nakshatra": "मघा",
+    "nakshatra_sub": "प्रातः 09:00 तक\nतत्पश्चात पूर्वाफाल्गुनी",
+    "yoga": "वैधृति",
+    "yoga_sub": "दोपहर 12:15 तक\nतत्पश्चात विष्कम्भ",
+    "karana": "बालव",
+    "karana_sub": "प्रातः 11:38 तक\nतत्पश्चात कौलव",
+    "moon_rashi": "सिंह",
+    "sunrise": "06:55 AM",
+    "sunset": "05:24 PM",
+    "moonrise": "आज नहीं",
+    "moonset": "12:37 PM",
+    "rahukaal": [
+      "02:47 PM",
+      "04:05 PM"
+    ],
+    "yamaganda": [
+      "09:32 AM",
+      "10:51 AM"
+    ],
+    "gulika": [
+      "12:10 PM",
+      "01:28 PM"
+    ],
+    "abhijit": [
+      "11:49 AM",
+      "12:30 PM"
+    ],
+    "abhijit_note": "",
+    "special": "अष्टमी तिथि भगवान शिव और माँ दुर्गा की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.5214723903437521,
+    "waxing": false,
+    "_backend": "swisseph"
+  }
+}
