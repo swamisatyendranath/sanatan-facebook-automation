@@ -43,16 +43,16 @@ def main():
     vf=("[0:v]split=2[bgsrc][fgsrc];"
         "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
         "gblur=sigma=28,eq=brightness=-0.28:saturation=0.72[bg];"
-        "[fgsrc]scale=1020:1814:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-        "pad=1020:1814:(ow-iw)/2:(oh-ih)/2:color=black,"
-        "zoompan=z='min(zoom+0.00002,1.015)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-        "d=2250:s=1020x1813:fps=30,eq=contrast=1.07:saturation=1.08:brightness=-0.02[fg];"
-        "[bg][fg]overlay=(W-w)/2:(H-h)/2, vignette=PI/5,fade=t=in:st=0:d=1.2,format=rgba[base];"
+        "[fgsrc]scale=850:1510:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+        "pad=850:1510:(ow-iw)/2:(oh-ih)/2:color=black,"
+        "zoompan=z='min(zoom+0.000015,1.008)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        "d=2250:s=850x1510:fps=30,eq=contrast=1.07:saturation=1.08:brightness=-0.02[fg];"
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2, vignette=PI/5,format=rgba[base];"
         "[1:v]format=rgba[particles];[base][particles]overlay=shortest=1:format=auto,format=yuv420p[v];"
         "[2:a]aresample=48000,volume=1.15,apad,atrim=0:"+str(duration)+",asetpts=PTS-STARTPTS[voice];"
         "[3:a]aresample=48000,volume=0.18,apad,atrim=0:"+str(duration)+",asetpts=PTS-STARTPTS[bed];"
         "[voice][bed]amix=inputs=2:duration=longest:dropout_transition=2,"
-        "loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=1.2,"
+        "loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.2,"
         "afade=t=out:st="+str(max(0,duration-2.5))+":d=2.5,atrim=0:"+str(duration)+"[a]")
     cmd=["ffmpeg","-y","-hide_banner","-loop","1","-framerate","30","-i",str(POSTER),
          "-f","lavfi","-i",particle_src,"-i",str(VOICE),"-i",str(AMBIENT),
