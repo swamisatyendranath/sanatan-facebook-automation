@@ -18,10 +18,12 @@ const initialForm = {
 
 const IMAGE_DB = "sanatan-studio-media";
 const IMAGE_STORE = "scene-images";
+const AUDIO_STORE = "voiceovers";
 function openMediaDB() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(IMAGE_DB, 1);
-    request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(IMAGE_STORE)) request.result.createObjectStore(IMAGE_STORE, { keyPath: "key" }); };
+    const request = indexedDB.open(IMAGE_DB, 2);
+    request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(IMAGE_STORE)) request.result.createObjectStore(IMAGE_STORE, { keyPath: "key" });
+      if (!request.result.objectStoreNames.contains(AUDIO_STORE)) request.result.createObjectStore(AUDIO_STORE, { keyPath: "projectId" }); };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
@@ -45,6 +47,16 @@ async function loadProjectImages(projectId) {
   db.close();
   return Object.fromEntries(rows.map(row => [String(row.sceneNumber), row.dataUrl]));
 }
+async function saveVoiceover(projectId, dataUrl) {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => { const tx = db.transaction(AUDIO_STORE, "readwrite"); tx.objectStore(AUDIO_STORE).put({ projectId, dataUrl }); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+  db.close();
+}
+async function loadVoiceover(projectId) {
+  const db = await openMediaDB();
+  const row = await new Promise((resolve, reject) => { const req = db.transaction(AUDIO_STORE, "readonly").objectStore(AUDIO_STORE).get(projectId); req.onsuccess = () => resolve(req.result || null); req.onerror = () => reject(req.error); });
+  db.close(); return row?.dataUrl || "";
+}
 function App() {
   const [form, setForm] = useState(initialForm);
   const [projects, setProjects] = useState([]);
@@ -64,6 +76,9 @@ function App() {
   const [renderBusy, setRenderBusy] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
   const [renderError, setRenderError] = useState("");
+  const [voiceoverUrl, setVoiceoverUrl] = useState("");
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
 
   const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
 
@@ -83,8 +98,10 @@ function App() {
 
   async function openProject(project) {
     setSelectedProject(project); setSelectedPlan(null); setPlanError(""); setSceneImages({}); setImageError("");
-    try { setSceneImages(await loadProjectImages(project.id)); }
-    catch { setImageError("Saved artwork could not be read from this browser. Downloaded copies remain safe."); }
+    try {
+      setSceneImages(await loadProjectImages(project.id));
+      setVoiceoverUrl(await loadVoiceover(project.id));
+    } catch { setImageError("Saved project media could not be read from this browser. Downloaded copies remain safe."); }
     try { const response = await fetch(`${API}/api/projects/${project.id}/plan`);
       if (!response.ok) throw new Error("Could not load this project plan.");
       const data = await response.json(); setSelectedPlan(data.plan || null);
@@ -142,6 +159,20 @@ function App() {
     document.body.appendChild(link); link.click(); link.remove();
   }
 
+  async function generateVoiceover() {
+    if (!selectedProject || !selectedPlan?.full_narration?.trim()) return;
+    setVoiceBusy(true); setVoiceError("");
+    try {
+      const response = await fetch(API + "/api/projects/" + selectedProject.id + "/voiceover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: selectedPlan.full_narration, language: selectedProject.language, voice: "Gacrux" }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Voiceover generation failed.");
+      const url = "data:" + data.mime_type + ";base64," + data.audio_data;
+      setVoiceoverUrl(url);
+      try { await saveVoiceover(selectedProject.id, url); } catch { setVoiceError("Voiceover generated, but browser storage is full. Download the WAV to keep it."); }
+    } catch (error) { setVoiceError(error.message || "Could not generate the voiceover."); }
+    finally { setVoiceBusy(false); }
+  }
+  function downloadVoiceover() { if (!voiceoverUrl) return; const link = document.createElement("a"); link.href = voiceoverUrl; link.download = "sanatan-narration.wav"; document.body.appendChild(link); link.click(); link.remove(); }
   async function renderCinematicDraft() {
     const scenes = (selectedPlan?.scenes || []).filter(scene => sceneImages[String(scene.scene_number)]);
     if (!scenes.length) { setRenderError("Generate at least one scene image before rendering."); return; }
@@ -165,6 +196,26 @@ function App() {
       const mimeType = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(type => MediaRecorder.isTypeSupported(type));
       if (!mimeType) throw new Error("This browser has no supported WebM video encoder.");
       stream = canvas.captureStream(24);
+      let audioElement = null;
+      let audioContext = null;
+      if (voiceoverUrl) {
+        audioElement = new Audio(voiceoverUrl);
+        audioElement.preload = "auto";
+        await new Promise((resolve, reject) => {
+          audioElement.oncanplaythrough = resolve;
+          audioElement.onerror = () => reject(new Error("The saved voiceover could not be loaded for video assembly."));
+          audioElement.load();
+        });
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (AudioContextClass) {
+          audioContext = new AudioContextClass();
+          await audioContext.resume();
+          const source = audioContext.createMediaElementSource(audioElement);
+          const destination = audioContext.createMediaStreamDestination();
+          source.connect(destination);
+          destination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
+        }
+      }
       const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4000000 });
       const chunks = [];
       recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
@@ -173,7 +224,8 @@ function App() {
         recorder.onerror = () => reject(new Error("Browser video recording failed."));
       });
       recorder.start(250);
-      const sceneMs = 2400;
+      if (audioElement && audioContext) await audioElement.play();
+      const sceneMs = Math.max(2400, ((audioElement?.duration || 0) * 1000) / loaded.length);
       for (let index = 0; index < loaded.length; index++) {
         const img = loaded[index].img;
         const start = performance.now();
@@ -187,7 +239,9 @@ function App() {
           await new Promise(resolve => requestAnimationFrame(resolve));
         }
       }
+      if (audioElement) audioElement.pause();
       recorder.stop(); await stopped;
+      if (audioContext) await audioContext.close();
       const blob = new Blob(chunks, { type: mimeType });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -366,7 +420,14 @@ function App() {
           {selectedPlan && <div className="generated-plan">
             <div className="generated-heading"><div className="eyebrow"><span/> AI PRODUCTION PLAN</div><h2>{selectedPlan.title}</h2></div>
             <div className="plan-block"><label>OPENING HOOK</label><p>{selectedPlan.hook}</p></div>
-            <div className="plan-block"><label>FULL NARRATION</label><p className="narration-text">{selectedPlan.full_narration}</p></div>
+            <div className="plan-block"><label>FULL NARRATION</label><p className="narration-text">{selectedPlan.full_narration}</p>
+              <div className="voiceover-tools">
+                <button className="secondary-btn" type="button" onClick={generateVoiceover} disabled={voiceBusy}>{voiceBusy ? <LoaderCircle className="spin" size={15}/> : <AudioLines size={15}/>} {voiceBusy ? "Generating Hindi voice…" : voiceoverUrl ? "Regenerate voiceover" : "Generate AI voiceover"}</button>
+                {voiceoverUrl && <button className="secondary-btn" type="button" onClick={downloadVoiceover}><Download size={15}/> Download WAV</button>}
+              </div>
+              {voiceoverUrl && <audio className="voiceover-player" controls preload="metadata" src={voiceoverUrl}/>}
+              {voiceError && <div className="notice"><AlertCircle size={16}/>{voiceError}</div>}
+            </div>
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
             <div className="visual-tools">
               <div><strong>Stage 2 · Scene artwork & cinematic draft</strong><span>Assemble generated artwork into a silent WebM preview with gentle camera movement. This is not AI image-to-video and has no voiceover.</span></div>
