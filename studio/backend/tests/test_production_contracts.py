@@ -93,8 +93,10 @@ class ProductionContractTests(unittest.TestCase):
         request = SceneImageRequest(
             prompt="Keep the same character",
             reference_images=["data:image/jpeg;base64,ZmFrZQ=="],
+            reference_labels=["श्री काल भैरव"],
         )
         self.assertEqual(len(request.reference_images), 1)
+        self.assertEqual(request.reference_labels[0], "श्री काल भैरव")
 
     def test_reference_image_request_rejects_non_image_data(self):
         with self.assertRaises(ValidationError):
