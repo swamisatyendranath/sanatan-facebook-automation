@@ -50,7 +50,10 @@ function App() {
   useEffect(() => { loadProjects(); }, []);
 
   async function openProject(project) {
-    setSelectedProject(project); setSelectedPlan(null); setPlanError("");
+    setSelectedProject(project); setSelectedPlan(null); setPlanError(""); setSceneImages({}); setImageError("");
+    const restoredImages = {};
+    try { for (let i = 1; i <= 20; i++) { const saved = localStorage.getItem(`sanatan-image-${project.id}-${i}`); if (saved) restoredImages[String(i)] = saved; } } catch { /* browser storage may be unavailable */ }
+    setSceneImages(restoredImages);
     try { const response = await fetch(`${API}/api/projects/${project.id}/plan`);
       if (!response.ok) throw new Error("Could not load this project plan.");
       const data = await response.json(); setSelectedPlan(data.plan || null);
@@ -80,18 +83,32 @@ function App() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Image generation failed.");
-      setSceneImages(current => ({ ...current, [key]: `data:${data.mime_type};base64,${data.image_data}` }));
+      const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
+      setSceneImages(current => ({ ...current, [key]: imageUrl }));
+      try { localStorage.setItem(`sanatan-image-${selectedProject.id}-${key}`, imageUrl); } catch { /* large images may exceed browser storage; keep current session preview */ }
+      return true;
     } catch (error) {
       setImageError(error.message || "Could not generate this scene image.");
+      return false;
     } finally { setImageBusy(""); }
   }
 
   async function generateAllSceneImages() {
     if (!selectedPlan?.scenes?.length) return;
+    setImageError("");
     for (const scene of selectedPlan.scenes) {
-      await generateSceneImage(scene);
-      if (imageError) break;
+      const ok = await generateSceneImage(scene);
+      if (!ok) break;
     }
+  }
+
+  function downloadSceneImage(scene) {
+    const imageUrl = sceneImages[String(scene.scene_number)];
+    if (!imageUrl) return;
+    const link = document.createElement("a");
+    link.href = imageUrl;
+    link.download = `sanatan-scene-${scene.scene_number}.png`;
+    document.body.appendChild(link); link.click(); link.remove();
   }
 
   async function copyPrompt(text, label) {
@@ -269,7 +286,7 @@ function App() {
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
               </button>
             </div>
-            {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}<div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p>{sceneImages[String(scene.scene_number)] && <img className="scene-image-preview" src={sceneImages[String(scene.scene_number)]} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/>}<button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>{imageBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>} {imageBusy === String(scene.scene_number) ? "Generating…" : sceneImages[String(scene.scene_number)] ? "Regenerate image" : "Generate scene image"}</button><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
+            {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}<div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p>{sceneImages[String(scene.scene_number)] && <><img className="scene-image-preview" src={sceneImages[String(scene.scene_number)]} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/><button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button></>}<button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>{imageBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>} {imageBusy === String(scene.scene_number) ? "Generating…" : sceneImages[String(scene.scene_number)] ? "Regenerate image" : "Generate scene image"}</button><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
             <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
             <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
             <div className="plan-block"><label>HASHTAGS</label><p>{(selectedPlan.hashtags || []).join(" ")}</p></div>
