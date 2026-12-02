@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone,
-  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X
+  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -28,6 +28,7 @@ function App() {
   const [selectedPlan, setSelectedPlan] = useState(null);
   const [planBusy, setPlanBusy] = useState(false);
   const [planError, setPlanError] = useState("");
+  const [copiedPrompt, setCopiedPrompt] = useState("");
 
   const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
 
@@ -64,6 +65,32 @@ function App() {
     } catch (error) { setPlanError(error.message || "Could not generate the script."); }
     finally { setPlanBusy(false); }
   }
+  async function copyPrompt(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedPrompt(label);
+      window.setTimeout(() => setCopiedPrompt(""), 1800);
+    } catch {
+      setPlanError("Clipboard access was blocked. Select and copy the prompt text manually.");
+    }
+  }
+
+  function downloadPromptPack() {
+    if (!selectedPlan?.scenes?.length) return;
+    const pack = selectedPlan.scenes.map(scene =>
+      `SCENE ${scene.scene_number}\\nIMAGE PROMPT\\n${scene.visual_prompt || ""}\\n\\nANIMATION PROMPT\\n${scene.animation_prompt || ""}`
+    ).join("\\n\\n========================================\\n\\n");
+    const file = new Blob([`SANATAN AI VIDEO STUDIO — VISUAL PROMPT PACK\\n${selectedPlan.title || selectedProject?.title || ""}\\n\\n${pack}`], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "sanatan-scene-prompts.txt";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
   async function createProject(event) {
     event.preventDefault();
     if (!form.topic.trim()) {
@@ -206,7 +233,14 @@ function App() {
             <div className="plan-block"><label>OPENING HOOK</label><p>{selectedPlan.hook}</p></div>
             <div className="plan-block"><label>FULL NARRATION</label><p className="narration-text">{selectedPlan.full_narration}</p></div>
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
-            <div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p><label>IMAGE PROMPT</label><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
+            <div className="visual-tools">
+              <div><strong>Stage 2 · Scene visual preparation</strong><span>Copy individual prompts into your chosen image tool. No image credits or paid APIs are used by these controls.</span></div>
+              <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
+              <button className="secondary-btn" type="button" onClick={() => copyPrompt((selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\\n${scene.visual_prompt || ""}`).join("\\n\\n"), "all")}>
+                {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
+              </button>
+            </div>
+            <div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
             <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
             <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
             <div className="plan-block"><label>HASHTAGS</label><p>{(selectedPlan.hashtags || []).join(" ")}</p></div>
