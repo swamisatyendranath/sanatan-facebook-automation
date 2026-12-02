@@ -163,18 +163,38 @@ Visual prompts must specify subject, setting, lighting, composition, camera/lens
 and continuity. Animation prompts must describe visible subject motion and camera motion, not just
 "make it cinematic". Do not claim miracles, medical cures, or unsupported historical facts.
 For scriptural or traditional claims, phrase them as "परंपरा/मान्यता के अनुसार" where appropriate.
+Before writing scenes, identify every recurring principal character and create a detailed reusable
+character bible. Each bible must include character_id, display_name, tradition_note, visual_identity
+(object of concise visual traits: face, complexion, hair, crown/headwear, costume, jewellery, body
+proportions, attributes/weapons, aura), fixed_attributes (list), continuity_rules (list),
+negative_constraints (list). Do not invent contradictory designs between scenes.
+Every scene must include character_ids (array; empty if no recurring character) and its visual_prompt
+must repeat the relevant character's fixed visual traits. Keep the same face, costume, crown,
+jewellery, complexion, body proportions and attribute placement across all scenes.
 Return ONLY valid JSON with exactly these keys:
 {{
  "title": "string",
  "hook": "string",
  "intro": "string",
  "full_narration": "complete narration string",
+ "character_bibles": [
+  {{
+   "character_id": "stable-kebab-case-id",
+   "display_name": "character name",
+   "tradition_note": "iconography caveat or tradition context",
+   "visual_identity": {{"face":"...", "complexion":"...", "hair":"...", "crown":"...", "costume":"...", "jewellery":"...", "body":"...", "attributes":"...", "aura":"..."}},
+   "fixed_attributes": ["..."],
+   "continuity_rules": ["..."],
+   "negative_constraints": ["..."]
+  }}
+ ],
  "scenes": [
   {{
    "scene_number": 1,
    "duration_seconds": 8,
    "narration": "spoken line",
-   "visual_prompt": "detailed still-image generation prompt",
+   "character_ids": ["stable-kebab-case-id"],
+   "visual_prompt": "detailed still-image prompt repeating character identity traits",
    "animation_prompt": "detailed image-to-video motion prompt",
    "on_screen_text": "short overlay text",
    "sound_design": "music and sound effects direction"
