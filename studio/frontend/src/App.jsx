@@ -72,6 +72,7 @@ function App() {
   const [copiedPrompt, setCopiedPrompt] = useState("");
   const [sceneImages, setSceneImages] = useState({});
   const [imageBusy, setImageBusy] = useState("");
+  const [characterSheetBusy, setCharacterSheetBusy] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [imageServiceConfigured, setImageServiceConfigured] = useState(null);
   const [imageError, setImageError] = useState("");
@@ -126,15 +127,55 @@ function App() {
     } catch (error) { setPlanError(error.message || "Could not generate the script."); }
     finally { setPlanBusy(false); }
   }
+  function characterIdentityText(character) {
+    const traits = Object.entries(character?.visual_identity || {})
+      .map(([name, value]) => `${name}: ${value}`).join("; ");
+    return `${character?.display_name || "Character"} — ${traits}. Fixed identity: ${(character?.fixed_attributes || []).join("; ")}.`;
+  }
+
+  async function generateCharacterSheets() {
+    if (!selectedProject || characterSheetBusy) return true;
+    const characters = selectedPlan?.character_bibles || [];
+    if (!characters.length) return true;
+    setCharacterSheetBusy(true); setImageError("");
+    try {
+      for (const character of characters) {
+        const key = `character-sheet:${character.character_id}`;
+        if (sceneImages[key]) continue;
+        const identity = characterIdentityText(character);
+        const prompt = `Create a premium professional CHARACTER REFERENCE SHEET for the same single character: ${character.display_name}. Identity bible: ${identity}. Tradition/context: ${character.tradition_note || ""}. Show the exact same character in a clean multi-view studio reference board: large front-facing full-body view, three-quarter view, side profile, and close-up face portrait. Keep identical face, complexion, hair, crown, costume, jewellery, body proportions and divine attributes in every view. Neutral dark warm-grey studio background, even soft cinematic reference lighting, full details visible, realistic high-end Indian mythological film concept art, no text, no labels, no watermark, no extra characters. This is a design reference sheet, not a poster.`;
+        const response = await fetch(`${API}/api/projects/${selectedProject.id}/scenes/0/image`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt, aspect_ratio: "16:9" })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || `Could not create the ${character.display_name} character sheet.`);
+        const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
+        setSceneImages(current => ({ ...current, [key]: imageUrl }));
+        try { await saveSceneImage(selectedProject.id, key, imageUrl); }
+        catch { setImageError("Character sheet generated, but browser storage is full. Download it before continuing."); }
+      }
+      return true;
+    } catch (error) {
+      setImageError(error.message || "Character sheet generation failed.");
+      return false;
+    } finally { setCharacterSheetBusy(false); }
+  }
+
   async function generateSceneImage(scene) {
-    if (!selectedProject || !scene?.visual_prompt) return;
+    if (!selectedProject || !scene?.visual_prompt) return false;
     const key = String(scene.scene_number);
     setImageBusy(key); setImageError("");
     try {
+      const characters = (selectedPlan?.character_bibles || []).filter(character =>
+        (scene.character_ids || []).includes(character.character_id)
+      );
+      const continuity = characters.map(characterIdentityText).join("\\n");
+      const prompt = [scene.visual_prompt, continuity ? `CHARACTER CONTINUITY — preserve these exact identity details: ${continuity}` : ""].filter(Boolean).join("\\n\\n");
       const response = await fetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: scene.visual_prompt, aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9" })
+        body: JSON.stringify({ prompt: prompt.slice(0, 2048), aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9" })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Image generation failed.");
@@ -151,8 +192,11 @@ function App() {
   async function generateAllSceneImages() {
     if (!selectedPlan?.scenes?.length || batchBusy) return;
     setBatchBusy(true); setImageError("");
-    try { for (const scene of selectedPlan.scenes) { const ok = await generateSceneImage(scene); if (!ok) break; } }
-    finally { setBatchBusy(false); }
+    try {
+      const sheetsReady = await generateCharacterSheets();
+      if (!sheetsReady) return;
+      for (const scene of selectedPlan.scenes) { const ok = await generateSceneImage(scene); if (!ok) break; }
+    } finally { setBatchBusy(false); }
   }
 
   function downloadSceneImage(scene) {
@@ -522,8 +566,8 @@ function App() {
             </div>
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
             <div className="visual-tools">
-              <div><strong>Stage 2 · Scene artwork & cinematic draft</strong><span>Assemble generated artwork into a cinematic WebM draft with gentle camera movement and optional narration. MP4 conversion runs locally in your browser.</span></div>
-              <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || !!imageBusy || imageServiceConfigured === false}>{batchBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy ? "Generating scene images…" : "Generate all scene images"}</button>
+              <div><strong>Stage 2 · Automatic character sheets & scene artwork</strong><span>The Director identifies recurring characters. The Studio creates a multi-view character reference sheet first, then carries the character bible into every linked scene prompt. The current image model uses text continuity guidance; direct reference-image conditioning is a later provider upgrade.</span></div>
+              <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || !!imageBusy || characterSheetBusy || imageServiceConfigured === false}>{batchBusy || characterSheetBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy || characterSheetBusy ? "Building character sheets & scenes…" : "Generate character sheets + all scenes"}</button>
               {imageServiceConfigured === false && <span className="service-warning">Image generation needs Cloudflare account credentials in Render.</span>}
               <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || !Object.keys(sceneImages).length}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
               <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
@@ -533,6 +577,7 @@ function App() {
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
               </button>
             </div>
+            {(selectedPlan.character_bibles || []).map(character => sceneImages[`character-sheet:${character.character_id}`] && <div className="plan-block" key={character.character_id}><label>AI CHARACTER SHEET · {character.display_name}</label><img className="scene-image-preview" src={sceneImages[`character-sheet:${character.character_id}`]} alt={`Character reference sheet for ${character.display_name}`} loading="lazy"/><p>Saved in this browser as the visual design guide. The current scene model still relies on the written identity details, not direct image-reference input.</p></div>)}
             {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}{renderError && <div className="notice"><AlertCircle size={16}/>{renderError}</div>}<div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p>{sceneImages[String(scene.scene_number)] && <><img className="scene-image-preview" src={sceneImages[String(scene.scene_number)]} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/><button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button></>}<button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>{imageBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>} {imageBusy === String(scene.scene_number) ? "Generating…" : sceneImages[String(scene.scene_number)] ? "Regenerate image" : "Generate scene image"}</button><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
             <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
             <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
