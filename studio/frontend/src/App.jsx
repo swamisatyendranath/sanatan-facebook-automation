@@ -188,7 +188,7 @@ function App() {
         const key = `character-sheet:${character.character_id}`;
         if (sceneImages[key]) continue;
         const identity = characterIdentityText(character);
-        const prompt = `Photorealistic live-action Indian mythological feature-film character reference sheet for one character only: ${character.display_name}. Identity: ${identity.slice(0, 850)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. One clean professional studio reference board showing the SAME realistic character in front full-body, three-quarter, side profile and face close-up views. Exact same facial anatomy, lifelike skin texture, complexion, hair, crown, costume, jewellery, body proportions and divine attributes in every view. Real metal, real fabric, physically based materials, cinematic studio lighting, neutral charcoal background, premium Indian epic film production design. Photorealistic live-action still, not cartoon, not anime, not illustration, not painting, not toy-like 3D. No text, no labels, no watermark.`;
+        const prompt = `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. Identity bible: ${identity.slice(0, 700)}. Tradition: ${(character.tradition_note || "").slice(0, 100)}. The actor wears physically real handcrafted costume, real antique gold metal crown and jewellery, detailed fabric, practical prosthetic makeup and realistic skin pores. Photographed on a real cinematic set with a dark atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
         const response = await fetch(`${API}/api/projects/${selectedProject.id}/scenes/0/image`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ prompt, aspect_ratio: "16:9" })
@@ -282,8 +282,8 @@ function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           image_data: sceneImages[sceneNumber],
-          motion_prompt: scene.animation_prompt,
-          duration_seconds: 3.5,
+          motion_prompt: `${scene.animation_prompt}. Create one continuous clearly readable action for the full shot: the subject must visibly move throughout the clip, with a deliberate beginning, middle and end; include natural body movement, cloth/hair movement and environmental motion. Use a slow controlled cinematic camera push-in or tracking move. Preserve the exact face, costume and anatomy. No static freeze, no tiny idle motion, no sudden cuts, no morphing.`,
+          duration_seconds: 5,
           seed: 42
         })
       });
