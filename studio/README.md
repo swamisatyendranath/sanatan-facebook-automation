@@ -3,16 +3,34 @@
 A free-first, installable web app for planning devotional videos and managing production projects.
 
 ## Current stage
-This first scaffold provides:
-- Responsive React + Vite PWA frontend
-- Android-installable web app manifest
-- FastAPI backend with SQLite project storage
+- Responsive React + Vite PWA frontend, hosted on GitHub Pages
+- FastAPI backend, deployable to Render
+- PostgreSQL support for a Neon database; SQLite remains available for local development
 - Reels (9:16) and YouTube (16:9) project presets
-- No paid API calls, no publishing, and no changes to the existing automation pipeline
+- Project brief saving only; AI generation providers and FFmpeg worker are not connected yet
+- No automatic Facebook/YouTube publishing
 
-AI generation providers and the FFmpeg worker are deliberately separate next steps. The app does not pretend to generate videos until those providers are configured.
+## Deploy the backend (free-first test setup)
 
-## Run locally
+1. Create a free PostgreSQL project at https://neon.com/ and copy its **pooled connection string**. Keep it private.
+2. Open https://dashboard.render.com/ and choose **New → Blueprint**.
+3. Connect this repository and select the `premium-upgrade` branch.
+4. Render will detect the root `render.yaml`. Review the service named `sanatan-video-studio-api`.
+5. When asked for `DATABASE_URL`, paste the Neon pooled connection string. Do not put it in GitHub files or the frontend.
+6. Choose the Free plan and deploy. Render may take about a minute to wake after inactivity.
+7. After deployment, open `https://YOUR-SERVICE.onrender.com/api/health`. It should return JSON with `"status":"ok"` and `"database":"connected"`.
+
+The Render free web service sleeps after 15 minutes without traffic and can take about a minute to wake. Neon Free currently includes 1 GB storage per project and 100 compute-hours per month. This is suitable for a small prototype, not a production uptime guarantee. Do not use a Render free Postgres database for permanent storage because Render says free Postgres expires after 30 days.
+
+## Connect the frontend
+
+After the backend is live:
+1. In GitHub, open repository **Settings → Secrets and variables → Actions → Variables**.
+2. Add a repository variable named `STUDIO_API_URL` with the backend base URL, e.g. `https://your-service.onrender.com` (no trailing slash).
+3. Open Actions → **Deploy Sanatan Video Studio** → **Run workflow** on `premium-upgrade`.
+4. Once the deployment succeeds, reload the GitHub Pages app. The status should change to **Studio engine connected**.
+
+## Local development
 
 ### Backend
 ```bash
@@ -24,7 +42,6 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
 ### Frontend
-In another terminal:
 ```bash
 cd studio/frontend
 npm install
@@ -34,8 +51,6 @@ npm run dev
 Open the Vite URL shown in the terminal. The frontend expects the API at `http://localhost:8000` by default. Set `VITE_API_BASE_URL` to override it.
 
 ## Safety and cost controls
-- Never put API keys in frontend code.
-- Add provider keys only as backend environment secrets.
-- Paid generation providers must remain disabled until explicitly enabled.
-- The first milestone creates and saves project briefs only.
-- Do not connect Facebook publishing or scheduled publishing in this studio MVP.
+- Never put API keys or database connection strings in frontend code or committed files.
+- Keep paid generation providers disabled until explicitly approved.
+- The first milestone only saves project briefs; it does not generate or publish content.
