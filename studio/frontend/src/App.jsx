@@ -19,11 +19,13 @@ const initialForm = {
 const IMAGE_DB = "sanatan-studio-media";
 const IMAGE_STORE = "scene-images";
 const AUDIO_STORE = "voiceovers";
+const VIDEO_STORE = "scene-videos";
 function openMediaDB() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(IMAGE_DB, 2);
+    const request = indexedDB.open(IMAGE_DB, 3);
     request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(IMAGE_STORE)) request.result.createObjectStore(IMAGE_STORE, { keyPath: "key" });
-      if (!request.result.objectStoreNames.contains(AUDIO_STORE)) request.result.createObjectStore(AUDIO_STORE, { keyPath: "projectId" }); };
+      if (!request.result.objectStoreNames.contains(AUDIO_STORE)) request.result.createObjectStore(AUDIO_STORE, { keyPath: "projectId" });
+      if (!request.result.objectStoreNames.contains(VIDEO_STORE)) request.result.createObjectStore(VIDEO_STORE, { keyPath: "key" }); };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
@@ -46,6 +48,25 @@ async function loadProjectImages(projectId) {
   });
   db.close();
   return Object.fromEntries(rows.map(row => [String(row.sceneNumber), row.dataUrl]));
+}
+async function saveSceneVideo(projectId, sceneNumber, dataUrl, metadata = {}) {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(VIDEO_STORE, "readwrite");
+    tx.objectStore(VIDEO_STORE).put({ key: projectId + ":" + sceneNumber, projectId, sceneNumber, dataUrl, metadata });
+    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+async function loadProjectVideos(projectId) {
+  const db = await openMediaDB();
+  const rows = await new Promise((resolve, reject) => {
+    const req = db.transaction(VIDEO_STORE, "readonly").objectStore(VIDEO_STORE).getAll();
+    req.onsuccess = () => resolve(req.result.filter(row => row.projectId === projectId));
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return Object.fromEntries(rows.map(row => [String(row.sceneNumber), row]));
 }
 async function saveVoiceover(projectId, dataUrl) {
   const db = await openMediaDB();
@@ -71,6 +92,9 @@ function App() {
   const [planError, setPlanError] = useState("");
   const [copiedPrompt, setCopiedPrompt] = useState("");
   const [sceneImages, setSceneImages] = useState({});
+  const [animatedClips, setAnimatedClips] = useState({});
+  const [animationBusy, setAnimationBusy] = useState("");
+  const [animationError, setAnimationError] = useState("");
   const [imageBusy, setImageBusy] = useState("");
   const [characterSheetBusy, setCharacterSheetBusy] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -106,9 +130,10 @@ function App() {
   useEffect(() => { loadProjects(); }, []);
 
   async function openProject(project) {
-    setSelectedProject(project); setSelectedPlan(null); setPlanError(""); setSceneImages({}); setImageError("");
+    setSelectedProject(project); setSelectedPlan(null); setPlanError(""); setSceneImages({}); setAnimatedClips({}); setAnimationError(""); setImageError("");
     try {
       setSceneImages(await loadProjectImages(project.id));
+      setAnimatedClips(await loadProjectVideos(project.id));
       setVoiceoverUrl(await loadVoiceover(project.id));
     } catch { setImageError("Saved project media could not be read from this browser. Downloaded copies remain safe."); }
     try { const response = await fetch(`${API}/api/projects/${project.id}/plan`);
@@ -244,6 +269,41 @@ function App() {
     const link = document.createElement("a");
     link.href = imageUrl;
     link.download = `sanatan-scene-${scene.scene_number}.png`;
+    document.body.appendChild(link); link.click(); link.remove();
+  }
+
+  async function animateScene(scene) {
+    if (!selectedProject || !scene?.animation_prompt || !sceneImages[String(scene.scene_number)]) return;
+    const sceneNumber = String(scene.scene_number);
+    setAnimationBusy(sceneNumber); setAnimationError("");
+    try {
+      const response = await fetch(`${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image_data: sceneImages[sceneNumber],
+          motion_prompt: scene.animation_prompt,
+          duration_seconds: 3.5,
+          seed: 42
+        })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "AI animation could not be generated.");
+      const videoUrl = `data:${data.mime_type};base64,${data.video_data}`;
+      const record = { dataUrl: videoUrl, metadata: { provider: data.provider, model: data.model, duration_seconds: data.duration_seconds, fps: data.fps, resolution_note: data.resolution_note } };
+      await saveSceneVideo(selectedProject.id, sceneNumber, videoUrl, record.metadata);
+      setAnimatedClips(current => ({ ...current, [sceneNumber]: record }));
+    } catch (error) {
+      setAnimationError(error.message || "The free AI video queue is unavailable. Your still image is safe.");
+    } finally { setAnimationBusy(""); }
+  }
+
+  function downloadAnimatedClip(sceneNumber) {
+    const clip = animatedClips[String(sceneNumber)];
+    if (!clip?.dataUrl) return;
+    const link = document.createElement("a");
+    link.href = clip.dataUrl;
+    link.download = `sanatan-scene-${sceneNumber}-ai.mp4`;
     document.body.appendChild(link); link.click(); link.remove();
   }
 
@@ -617,7 +677,7 @@ function App() {
               </button>
             </div>
             {(selectedPlan.character_bibles || []).map(character => sceneImages[`character-sheet:${character.character_id}`] && <div className="plan-block" key={character.character_id}><label>AI CHARACTER SHEET · {character.display_name}</label><img className="scene-image-preview" src={sceneImages[`character-sheet:${character.character_id}`]} alt={`Character reference sheet for ${character.display_name}`} loading="lazy"/><p>Saved in this browser as the visual design guide. The current scene model still relies on the written identity details, not direct image-reference input.</p></div>)}
-            {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}{renderError && <div className="notice"><AlertCircle size={16}/>{renderError}</div>}<div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p>{sceneImages[String(scene.scene_number)] && <><img className="scene-image-preview" src={sceneImages[String(scene.scene_number)]} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/><button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button></>}<button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>{imageBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>} {imageBusy === String(scene.scene_number) ? "Generating…" : sceneImages[String(scene.scene_number)] ? "Regenerate image" : "Generate scene image"}</button><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
+            {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}{animationError && <div className="notice"><AlertCircle size={16}/>{animationError}</div>}{renderError && <div className="notice"><AlertCircle size={16}/>{renderError}</div>}<div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p>{sceneImages[String(scene.scene_number)] && <><img className="scene-image-preview" src={sceneImages[String(scene.scene_number)]} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/><button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button></>}{animatedClips[String(scene.scene_number)]?.dataUrl && <div className="scene-ai-video"><video controls playsInline preload="metadata" src={animatedClips[String(scene.scene_number)].dataUrl}/><div className="scene-card-top"><span>REAL AI VIDEO · WAN 2.2</span><button className="text-copy-btn" type="button" onClick={() => downloadAnimatedClip(scene.scene_number)}><Download size={13}/> Download MP4</button></div><small>{animatedClips[String(scene.scene_number)].metadata?.resolution_note || "AI-generated motion clip"}</small></div>}<button className="secondary-btn scene-generate-btn" type="button" onClick={() => animateScene(scene)} disabled={!sceneImages[String(scene.scene_number)] || !!animationBusy}>{animationBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Film size={14}/>} {animationBusy === String(scene.scene_number) ? "Waiting for free GPU…" : animatedClips[String(scene.scene_number)] ? "Regenerate AI video" : "Animate image with AI"}</button><button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>{imageBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>} {imageBusy === String(scene.scene_number) ? "Generating…" : sceneImages[String(scene.scene_number)] ? "Regenerate image" : "Generate scene image"}</button><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
             <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
             <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
             <div className="plan-block"><label>HASHTAGS</label><p>{(selectedPlan.hashtags || []).join(" ")}</p></div>
