@@ -348,12 +348,12 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
     prompt = payload.prompt.strip()
     ratio_instruction = "Compose for a vertical 9:16 frame." if payload.aspect_ratio == "9:16" else "Compose for a horizontal 16:9 frame."
-    full_prompt = f"{prompt}\\n\\n{ratio_instruction} Premium cinematic devotional documentary artwork, intricate details, realistic lighting, no text, no watermark."
+    full_prompt = f"{prompt}\n\n{ratio_instruction} Premium cinematic devotional documentary artwork, intricate details, realistic lighting, no text, no watermark."
     try:
         async with httpx.AsyncClient(timeout=180) as client:
             if use_references:
                 form_data = {
-                    "prompt": full_prompt + "\\nPreserve the identity of the supplied character reference image(s). Do not redesign face, costume, crown or ornaments.",
+                    "prompt": full_prompt + "\nPreserve the identity of the supplied character reference image(s). Do not redesign face, costume, crown or ornaments.",
                     "width": "1024" if payload.aspect_ratio == "16:9" else "768",
                     "height": "768" if payload.aspect_ratio == "16:9" else "1024",
                 }
@@ -403,7 +403,7 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         else:
             detail = f"Cloudflare image generation failed (HTTP {status}). {details}".strip()
         raise HTTPException(status_code=502, detail=detail[:700]) from exc
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, ValueError, binascii.Error) as exc:
         raise HTTPException(status_code=502, detail=f"Image response could not be processed: {type(exc).__name__}.") from exc
 
     return {
