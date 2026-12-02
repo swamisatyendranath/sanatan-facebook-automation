@@ -75,6 +75,7 @@ function App() {
   const [characterSheetBusy, setCharacterSheetBusy] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [imageServiceConfigured, setImageServiceConfigured] = useState(null);
+  const [referenceImageServiceConfigured, setReferenceImageServiceConfigured] = useState(false);
   const [imageError, setImageError] = useState("");
   const [renderBusy, setRenderBusy] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
@@ -96,7 +97,7 @@ function App() {
       const data = await response.json();
       setProjects(data.projects || []);
       setApiState("online");
-      try { const statusResponse = await fetch(API + "/api/media/status"); if (statusResponse.ok) setImageServiceConfigured((await statusResponse.json()).image_generation_configured === true); } catch { setImageServiceConfigured(false); }
+      try { const statusResponse = await fetch(API + "/api/media/status"); if (statusResponse.ok) { const mediaStatus = await statusResponse.json(); setImageServiceConfigured(mediaStatus.image_generation_configured === true); setReferenceImageServiceConfigured(mediaStatus.reference_image_generation_configured === true); } } catch { setImageServiceConfigured(false); }
     } catch {
       setApiState("offline");
     }
@@ -127,6 +128,25 @@ function App() {
     } catch (error) { setPlanError(error.message || "Could not generate the script."); }
     finally { setPlanBusy(false); }
   }
+  async function makeCharacterReferenceImage(imageUrl) {
+    const image = await new Promise((resolve, reject) => {
+      const element = new window.Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error("Could not prepare the character reference image."));
+      element.src = imageUrl;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = 448; canvas.height = 448;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#171717";
+    context.fillRect(0, 0, 448, 448);
+    const scale = Math.min(416 / image.width, 416 / image.height);
+    const width = Math.round(image.width * scale);
+    const height = Math.round(image.height * scale);
+    context.drawImage(image, (448 - width) / 2, (448 - height) / 2, width, height);
+    return canvas.toDataURL("image/jpeg", 0.86);
+  }
+
   function characterIdentityText(character) {
     const traits = Object.entries(character?.visual_identity || {})
       .map(([name, value]) => `${name}: ${value}`).join("; ");
@@ -152,8 +172,12 @@ function App() {
         if (!response.ok) throw new Error(data.detail || `Could not create the ${character.display_name} character sheet.`);
         const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
         setSceneImages(current => ({ ...current, [key]: imageUrl }));
-        try { await saveSceneImage(selectedProject.id, key, imageUrl); }
-        catch { setImageError("Character sheet generated, but browser storage is full. Download it before continuing."); }
+        try {
+          await saveSceneImage(selectedProject.id, key, imageUrl);
+          const referenceImage = await makeCharacterReferenceImage(imageUrl);
+          setSceneImages(current => ({ ...current, [`character-reference:${character.character_id}`]: referenceImage }));
+          await saveSceneImage(selectedProject.id, `character-reference:${character.character_id}`, referenceImage);
+        } catch { setImageError("Character sheet generated, but browser storage could not save its reference copy. Download it before continuing."); }
       }
       return true;
     } catch (error) {
@@ -172,10 +196,17 @@ function App() {
       );
       const continuity = characters.map(characterIdentityText).join("\\n");
       const prompt = [scene.visual_prompt, continuity ? `CHARACTER CONTINUITY — preserve these exact identity details: ${continuity}` : ""].filter(Boolean).join("\\n\\n");
+      const referenceImages = referenceImageServiceConfigured
+        ? characters.map(character => sceneImages[`character-reference:${character.character_id}`]).filter(Boolean).slice(0, 4)
+        : [];
       const response = await fetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: prompt.slice(0, 2048), aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9" })
+        body: JSON.stringify({
+          prompt: prompt.slice(0, 2048),
+          aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9",
+          reference_images: referenceImages
+        })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Image generation failed.");
@@ -566,7 +597,7 @@ function App() {
             </div>
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
             <div className="visual-tools">
-              <div><strong>Stage 2 · Automatic character sheets & scene artwork</strong><span>The Director identifies recurring characters. The Studio creates a multi-view character reference sheet first, then carries the character bible into every linked scene prompt. The current image model uses text continuity guidance; direct reference-image conditioning is a later provider upgrade.</span></div>
+              <div><strong>Stage 2 · Automatic character sheets & scene artwork</strong><span>The Director identifies recurring characters. The Studio creates a multi-view character reference sheet first, then carries the character bible into every linked scene prompt. {referenceImageServiceConfigured ? "Reference-image conditioning is enabled for scene generation." : "Reference-image conditioning is available as an opt-in provider setting; the current default remains text-only to avoid unexpected paid usage."}</span></div>
               <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || !!imageBusy || characterSheetBusy || imageServiceConfigured === false}>{batchBusy || characterSheetBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy || characterSheetBusy ? "Building character sheets & scenes…" : "Generate character sheets + all scenes"}</button>
               {imageServiceConfigured === false && <span className="service-warning">Image generation needs Cloudflare account credentials in Render.</span>}
               <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || !Object.keys(sceneImages).length}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
