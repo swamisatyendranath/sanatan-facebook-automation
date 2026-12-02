@@ -1,5 +1,10 @@
 const CACHE_NAME = "sanatan-studio-shell-v1";
-const APP_SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
+const APP_BASE = new URL("./", self.location.href);
+const APP_SHELL = [
+  APP_BASE.href,
+  new URL("manifest.webmanifest", APP_BASE).href,
+  new URL("icon.svg", APP_BASE).href
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -27,6 +32,6 @@ self.addEventListener("fetch", (event) => {
         caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
       }
       return response;
-    }).catch(() => caches.match(request).then((cached) => cached || caches.match("/")))
+    }).catch(() => caches.match(request).then((cached) => cached || caches.match(APP_BASE.href)))
   );
 });
