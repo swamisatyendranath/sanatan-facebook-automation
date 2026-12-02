@@ -354,18 +354,34 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         "CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"
     ).strip()
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
-    prompt = payload.prompt.strip()
-    ratio_instruction = "Compose for a vertical 9:16 frame." if payload.aspect_ratio == "9:16" else "Compose for a horizontal 16:9 frame."
-    full_prompt = f"{prompt}\n\n{ratio_instruction} Premium cinematic devotional documentary artwork, intricate details, realistic lighting, no text, no watermark."
+    ratio_instruction = "Vertical 9:16 cinematic composition." if payload.aspect_ratio == "9:16" else "Horizontal 16:9 cinematic composition."
+    style_instruction = (
+        "Photorealistic live-action Indian mythological feature-film frame; natural human-like facial anatomy "
+        "and lifelike skin texture, realistic eyes, physically based materials, intricate real metal and fabric, "
+        "dramatic anamorphic cinematography, motivated volumetric lighting, atmospheric depth, subtle film grain, "
+        "rich but natural color grade. NOT cartoon, NOT anime, NOT illustration, NOT painting, NOT 3D render, "
+        "no toy-like surfaces, no text, no lettering, no watermark."
+    )
+    reference_instructions = ""
+    if use_references:
+        labels = " ".join(
+            f"Reference {index + 1} is the canonical identity reference for {label}."
+            for index, label in enumerate(payload.reference_labels[:len(payload.reference_images)])
+        )
+        reference_instructions = (
+            " Match the supplied identity references faithfully; preserve the same face, costume, crown "
+            "and ornaments. Do not merge identities. " + labels
+        )
+    suffix = f" {ratio_instruction} {style_instruction}{reference_instructions}"
+    # Cloudflare FLUX validates the FINAL prompt, including our style and reference guidance.
+    # Reserve space for that suffix so the provider never receives >2048 characters.
+    prompt_budget = max(1, 2048 - len(suffix))
+    full_prompt = payload.prompt.strip()[:prompt_budget].rstrip() + suffix
     try:
         async with httpx.AsyncClient(timeout=180) as client:
             if use_references:
-                reference_instructions = " ".join(
-                    f"Image {index} is the canonical character reference for {label}."
-                    for index, label in enumerate(payload.reference_labels[:len(payload.reference_images)])
-                )
                 form_data = {
-                    "prompt": full_prompt + "\nUse the supplied reference images as identity anchors. " + reference_instructions + " Preserve each character's own face, costume, crown and ornaments; do not merge identities.",
+                    "prompt": full_prompt,
                     "width": "1024" if payload.aspect_ratio == "16:9" else "768",
                     "height": "768" if payload.aspect_ratio == "16:9" else "1024",
                 }
