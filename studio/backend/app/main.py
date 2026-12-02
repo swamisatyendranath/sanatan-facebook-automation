@@ -291,6 +291,7 @@ class SceneImageRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=2048)
     aspect_ratio: Literal["9:16", "16:9"] = "9:16"
     reference_images: list[str] = Field(default_factory=list, max_length=4)
+    reference_labels: list[str] = Field(default_factory=list, max_length=4)
 
     @field_validator("reference_images")
     @classmethod
