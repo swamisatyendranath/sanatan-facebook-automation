@@ -29,6 +29,9 @@ function App() {
   const [planBusy, setPlanBusy] = useState(false);
   const [planError, setPlanError] = useState("");
   const [copiedPrompt, setCopiedPrompt] = useState("");
+  const [sceneImages, setSceneImages] = useState({});
+  const [imageBusy, setImageBusy] = useState("");
+  const [imageError, setImageError] = useState("");
 
   const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
 
@@ -65,6 +68,32 @@ function App() {
     } catch (error) { setPlanError(error.message || "Could not generate the script."); }
     finally { setPlanBusy(false); }
   }
+  async function generateSceneImage(scene) {
+    if (!selectedProject || !scene?.visual_prompt) return;
+    const key = String(scene.scene_number);
+    setImageBusy(key); setImageError("");
+    try {
+      const response = await fetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: scene.visual_prompt, aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9" })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Image generation failed.");
+      setSceneImages(current => ({ ...current, [key]: `data:${data.mime_type};base64,${data.image_data}` }));
+    } catch (error) {
+      setImageError(error.message || "Could not generate this scene image.");
+    } finally { setImageBusy(""); }
+  }
+
+  async function generateAllSceneImages() {
+    if (!selectedPlan?.scenes?.length) return;
+    for (const scene of selectedPlan.scenes) {
+      await generateSceneImage(scene);
+      if (imageError) break;
+    }
+  }
+
   async function copyPrompt(text, label) {
     try {
       await navigator.clipboard.writeText(text);
@@ -240,7 +269,7 @@ function App() {
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
               </button>
             </div>
-            <div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
+            {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}<div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p>{sceneImages[String(scene.scene_number)] && <img className="scene-image-preview" src={sceneImages[String(scene.scene_number)]} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/>}<button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>{imageBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>} {imageBusy === String(scene.scene_number) ? "Generating…" : sceneImages[String(scene.scene_number)] ? "Regenerate image" : "Generate scene image"}</button><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
             <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
             <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
             <div className="plan-block"><label>HASHTAGS</label><p>{(selectedPlan.hashtags || []).join(" ")}</p></div>
