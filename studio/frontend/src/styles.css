@@ -30,3 +30,10 @@
 @media(max-width:650px){.voiceover-tools .secondary-btn{width:100%}}
 
 .service-warning{flex:1 1 100%;font-size:9px;color:#d8a56b;line-height:1.5;padding:5px 2px}
+
+
+.mp4-progress-panel{grid-column:1/-1;width:100%;max-width:520px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#111114}
+.mp4-progress-copy{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#c9c4bb;font-size:12px;margin-bottom:9px}
+.mp4-progress-copy strong{color:var(--gold);font-variant-numeric:tabular-nums}
+.mp4-progress-track{height:7px;border-radius:99px;background:#29272a;overflow:hidden}
+.mp4-progress-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#9d783d,#e0c17b);transition:width .25s ease}
