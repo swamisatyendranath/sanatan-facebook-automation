@@ -30,67 +30,63 @@ def scene(number=1, character_ids=None):
 
 class ProductionContractTests(unittest.TestCase):
     def test_plan_accepts_character_and_unique_scenes(self):
-    plan = ProductionDirectorPlan(
-        title="Kaal Bhairav",
-        target_duration_seconds=30,
-        documentary_thesis="A devotional introduction.",
-        opening_hook="Who is Kaal Bhairav?",
-        chapter_outline=["Introduction"],
-        full_narration="A short narration.",
-        character_bibles=[character()],
-        scenes=[scene(1), scene(2)],
-    )
+        plan = ProductionDirectorPlan(
+            title="Kaal Bhairav",
+            target_duration_seconds=30,
+            documentary_thesis="A devotional introduction.",
+            opening_hook="Who is Kaal Bhairav?",
+            chapter_outline=["Introduction"],
+            full_narration="A short narration.",
+            character_bibles=[character()],
+            scenes=[scene(1), scene(2)],
+        )
         self.assertEqual(len(plan.scenes), 2)
 
-
     def test_plan_rejects_duplicate_scene_numbers(self):
-    with self.assertRaises(ValidationError):
-        ProductionDirectorPlan(
-            title="Kaal Bhairav",
-            target_duration_seconds=30,
-            documentary_thesis="A devotional introduction.",
-            opening_hook="Hook",
-            chapter_outline=["Introduction"],
-            full_narration="Narration",
-            character_bibles=[character()],
-            scenes=[scene(1), scene(1)],
-        )
-
+        with self.assertRaises(ValidationError):
+            ProductionDirectorPlan(
+                title="Kaal Bhairav",
+                target_duration_seconds=30,
+                documentary_thesis="A devotional introduction.",
+                opening_hook="Hook",
+                chapter_outline=["Introduction"],
+                full_narration="Narration",
+                character_bibles=[character()],
+                scenes=[scene(1), scene(1)],
+            )
 
     def test_plan_rejects_unknown_character_id(self):
-    with pytest.raises(ValidationError):
-        ProductionDirectorPlan(
-            title="Kaal Bhairav",
-            target_duration_seconds=30,
-            documentary_thesis="A devotional introduction.",
-            opening_hook="Hook",
-            chapter_outline=["Introduction"],
-            full_narration="Narration",
-            character_bibles=[character()],
-            scenes=[scene(1, ["unknown-character"])],
-        )
-
+        with self.assertRaises(ValidationError):
+            ProductionDirectorPlan(
+                title="Kaal Bhairav",
+                target_duration_seconds=30,
+                documentary_thesis="A devotional introduction.",
+                opening_hook="Hook",
+                chapter_outline=["Introduction"],
+                full_narration="Narration",
+                character_bibles=[character()],
+                scenes=[scene(1, ["unknown-character"])],
+            )
 
     def test_user_voice_requires_consent(self):
-    with pytest.raises(ValidationError):
-        VoiceSegment(
-            segment_id="v1",
-            scene_number=1,
-            text="Test",
-            role="dialogue",
-            voice_source="user_owned_voice",
-        )
-
+        with self.assertRaises(ValidationError):
+            VoiceSegment(
+                segment_id="v1",
+                scene_number=1,
+                text="Test",
+                role="dialogue",
+                voice_source="user_owned_voice",
+            )
 
     def test_offscreen_narration_cannot_request_lip_sync(self):
-    with pytest.raises(ValidationError):
-        VoiceSegment(
-            segment_id="v1",
-            scene_number=1,
-            text="Test",
-            role="narration",
-            requires_lip_sync=True,
-        )
+        with self.assertRaises(ValidationError):
+            VoiceSegment(
+                segment_id="v1",
+                scene_number=1,
+                text="Test",
+                role="narration",
+                requires_lip_sync=True,
+            )
 
 
 if __name__ == "__main__":
