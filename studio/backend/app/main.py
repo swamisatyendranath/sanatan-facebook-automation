@@ -157,6 +157,7 @@ LANGUAGE: {language}
 TARGET DURATION: {duration} seconds
 FORMAT: {aspect}
 VISUAL STYLE: {project['style']}
+VISUAL REALISM REQUIREMENT: Generate live-action photorealistic Indian mythological feature-film frames, like a high-budget epic movie photographed with real actors and practical sets. Natural facial anatomy, lifelike skin texture, realistic eyes, physically based metal and fabric, cinematic lens depth, volumetric light, atmospheric haze and film-grade color. Avoid cartoon, anime, illustration, painting, comic-book art, plastic skin and toy-like 3D rendering. Respect traditional divine iconography while keeping the image convincingly photographic.
 Create approximately {scene_count} scenes whose durations add up to about {duration} seconds.
 Write all spoken narration and on-screen text in {language}. Keep narration natural, pronounceable,
 and suitable for a warm, dignified Indian male narrator. Begin with a strong hook in the first
