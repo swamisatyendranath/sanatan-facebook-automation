@@ -4,6 +4,7 @@ import unittest
 from app.production_contracts import (
     CharacterBible, ProductionDirectorPlan, SceneManifest, VoiceSegment
 )
+from app.main import SceneImageRequest
 
 
 def character():
@@ -87,6 +88,17 @@ class ProductionContractTests(unittest.TestCase):
                 role="narration",
                 requires_lip_sync=True,
             )
+
+    def test_reference_image_request_accepts_compact_image_data_url(self):
+        request = SceneImageRequest(
+            prompt="Keep the same character",
+            reference_images=["data:image/jpeg;base64,ZmFrZQ=="],
+        )
+        self.assertEqual(len(request.reference_images), 1)
+
+    def test_reference_image_request_rejects_non_image_data(self):
+        with self.assertRaises(ValidationError):
+            SceneImageRequest(prompt="test", reference_images=["https://example.com/image.jpg"])
 
 
 if __name__ == "__main__":
