@@ -84,3 +84,26 @@ The project workspace can generate a WAV narration using the Gemini 3.8 Flash-Li
 The pricing page currently lists free-tier input and audio output for Gemini 3.8 Flash-Lite TTS. Free-tier availability, rate limits and model access are controlled by Google and may change; requests stop with a quota error rather than silently switching to a paid provider. Google notes that free-tier content may be used to improve its products. Do not submit confidential narration. Check the live [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing) before use.
 
 The **Render cinematic draft** control assembles available scene stills into a 720p vertical or 1280x720 landscape WebM using browser Canvas/MediaRecorder, with gentle pan/zoom. If a voiceover has been generated, the browser attempts to include it as an audio track. This is not true AI image-to-video. MP4 export is available through an optional in-browser FFmpeg WebAssembly conversion. The first conversion downloads about 31 MB of FFmpeg core assets; it is memory-intensive and best attempted on desktop Chrome. Soundtrack library/mixing, true AI image-to-video and guaranteed Android-browser compatibility are still pending. Download the WAV and WebM drafts before clearing browser data.
+
+
+## Automatic character sheets and visual continuity
+
+The Director now returns a `character_bibles` array and links each scene to recurring characters with `character_ids`. When you choose **Generate character sheets + all scenes**, the Studio:
+1. Creates a multi-view character reference sheet for each recurring character.
+2. Stores the sheet and a compact 448×448 reference copy in this browser's IndexedDB.
+3. Adds the character's fixed visual traits to each linked scene prompt.
+4. Sends the compact reference image to the optional reference-capable provider when that provider is explicitly configured.
+
+### Optional reference-image conditioning
+
+Cloudflare's FLUX.2 Klein 4B supports up to four reference images per request. To opt in, set this Render environment variable yourself:
+
+```text
+CLOUDFLARE_REFERENCE_IMAGE_MODEL=@cf/black-forest-labs/flux-2-klein-4b
+```
+
+Keep `CLOUDFLARE_IMAGE_MODEL` as `@cf/black-forest-labs/flux-1-schnell` for ordinary text-to-image requests. The reference-capable model is used only when a scene actually has saved character reference images. It may consume more Workers AI allocation and can incur charges if the account's free allocation is exceeded or billing is enabled. Check Cloudflare's current pricing before enabling it. This setting is deliberately not enabled automatically.
+
+The character sheet is a visual guide, not a guarantee of identical faces. Provider conditioning improves continuity but can still vary between generations. Keep the approved reference image and review each scene.
+
+Official model documentation: https://developers.cloudflare.com/workers-ai/models/flux-2-klein-4b/ and https://developers.cloudflare.com/changelog/post/2026-01-15-flux-2-klein-4b-workers-ai/.
