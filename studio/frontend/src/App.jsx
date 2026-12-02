@@ -81,6 +81,7 @@ function App() {
   const [webmBlob, setWebmBlob] = useState(null);
   const [mp4Busy, setMp4Busy] = useState(false);
   const [mp4Progress, setMp4Progress] = useState(0);
+  const [mp4Status, setMp4Status] = useState("");
   const [voiceoverUrl, setVoiceoverUrl] = useState("");
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceError, setVoiceError] = useState("");
@@ -284,19 +285,48 @@ function App() {
 
   async function convertDraftToMp4() {
     if (!webmBlob) { setRenderError("Render a cinematic WebM draft first."); return; }
-    setMp4Busy(true); setMp4Progress(0); setRenderError("");
+    setMp4Busy(true); setMp4Progress(1); setMp4Status("Starting MP4 converter…"); setRenderError("");
     let ffmpeg;
+    const engineUrls = [];
     try {
-      const [{ FFmpeg }, { fetchFile, toBlobURL }] = await Promise.all([import("@ffmpeg/ffmpeg"), import("@ffmpeg/util")]);
+      setMp4Status("Preparing converter modules…");
+      const [{ FFmpeg }, { fetchFile }] = await Promise.all([import("@ffmpeg/ffmpeg"), import("@ffmpeg/util")]);
       ffmpeg = new FFmpeg();
-      ffmpeg.on("progress", ({ progress }) => setMp4Progress(Math.max(0, Math.min(100, Math.round(progress * 100)))));
-      const baseURL = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
-      await ffmpeg.load({
-        coreURL: await toBlobURL(baseURL + "/ffmpeg-core.js", "text/javascript"),
-        wasmURL: await toBlobURL(baseURL + "/ffmpeg-core.wasm", "application/wasm")
+      ffmpeg.on("progress", ({ progress }) => {
+        const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
+        setMp4Progress(25 + Math.round(pct * 0.7));
+        setMp4Status(pct >= 100 ? "Finishing MP4 file…" : "Encoding video… " + pct + "%");
       });
+      const baseURL = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+      async function fetchEngineAsset(url, label, start, span, mime) {
+        setMp4Status("Downloading " + label + "…");
+        const response = await fetch(url);
+        if (!response.ok || !response.body) throw new Error("Could not download " + label + " (HTTP " + response.status + ").");
+        const total = Number(response.headers.get("content-length")) || 0;
+        const reader = response.body.getReader();
+        const chunks = [];
+        let received = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value); received += value.length;
+          if (total) setMp4Progress(start + Math.min(span, Math.round((received / total) * span)));
+        }
+        const blobUrl = URL.createObjectURL(new Blob(chunks, { type: mime }));
+        engineUrls.push(blobUrl);
+        setMp4Progress(start + span);
+        return blobUrl;
+      }
+      const coreURL = await fetchEngineAsset(baseURL + "/ffmpeg-core.js", "MP4 engine", 3, 4, "text/javascript");
+      const wasmURL = await fetchEngineAsset(baseURL + "/ffmpeg-core.wasm", "video encoder", 7, 17, "application/wasm");
+      setMp4Status("Starting video encoder…");
+      await ffmpeg.load({ coreURL, wasmURL });
+      setMp4Progress(25);
+      setMp4Status("Preparing your video…");
       await ffmpeg.writeFile("sanatan-input.webm", await fetchFile(webmBlob));
+      setMp4Status("Encoding MP4…");
       await ffmpeg.exec(["-i", "sanatan-input.webm", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "sanatan-output.mp4"]);
+      setMp4Status("Preparing download…");
       const output = await ffmpeg.readFile("sanatan-output.mp4");
       const mp4 = new Blob([output.buffer], { type: "video/mp4" });
       const url = URL.createObjectURL(mp4);
@@ -305,11 +335,13 @@ function App() {
       link.download = (selectedProject.title || "sanatan-video").replace(/[^a-z0-9-]/gi, "-").toLowerCase() + ".mp4";
       document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      setMp4Progress(100);
+      setMp4Progress(100); setMp4Status("MP4 ready — download started.");
     } catch (error) {
-      setRenderError("MP4 conversion failed: " + (error.message || "browser memory or codec limitation") + ". Try a shorter draft on desktop Chrome.");
+      setMp4Status("Conversion stopped.");
+      setRenderError("MP4 conversion failed: " + (error.message || "browser memory or codec limitation") + ". On phone/tablet, try a shorter draft or use desktop Chrome.");
     } finally {
       if (ffmpeg) ffmpeg.terminate();
+      engineUrls.forEach(url => URL.revokeObjectURL(url));
       setMp4Busy(false);
     }
   }
@@ -495,6 +527,7 @@ function App() {
               {imageServiceConfigured === false && <span className="service-warning">Image generation needs Cloudflare account credentials in Render.</span>}
               <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || !Object.keys(sceneImages).length}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
               <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
+              {(mp4Busy || mp4Status) && <div className="mp4-progress-panel" role="status" aria-live="polite"><div className="mp4-progress-copy"><span>{mp4Status}</span><strong>{mp4Progress}%</strong></div><div className="mp4-progress-track"><div className="mp4-progress-fill" style={{width: mp4Progress + "%"}}/></div></div>}
               <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
               <button className="secondary-btn" type="button" onClick={() => copyPrompt((selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\\n${scene.visual_prompt || ""}`).join("\\n\\n"), "all")}>
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
