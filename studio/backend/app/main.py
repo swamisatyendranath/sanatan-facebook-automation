@@ -207,7 +207,7 @@ async def generate_project_plan(project_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Project not found")
 
     project = dict(project_row)
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     payload = {
         "contents": [{"role": "user", "parts": [{"text": build_gemini_prompt(project)}]}],
