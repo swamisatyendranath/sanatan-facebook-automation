@@ -25,6 +25,9 @@ function App() {
   const [mobileNav, setMobileNav] = useState(false);
   const [active, setActive] = useState("create");
   const [selectedProject, setSelectedProject] = useState(null);
+  const [selectedPlan, setSelectedPlan] = useState(null);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planError, setPlanError] = useState("");
 
   const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
 
@@ -42,6 +45,25 @@ function App() {
 
   useEffect(() => { loadProjects(); }, []);
 
+  async function openProject(project) {
+    setSelectedProject(project); setSelectedPlan(null); setPlanError("");
+    try { const response = await fetch(`${API}/api/projects/${project.id}/plan`);
+      if (!response.ok) throw new Error("Could not load this project plan.");
+      const data = await response.json(); setSelectedPlan(data.plan || null);
+    } catch (error) { setPlanError(error.message || "Could not load the saved plan."); }
+  }
+
+  async function generatePlan() {
+    if (!selectedProject) return;
+    setPlanBusy(true); setPlanError("");
+    try { const response = await fetch(`${API}/api/projects/${selectedProject.id}/plan`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Script generation failed.");
+      setSelectedPlan(data.plan);
+      setProjects(current => current.map(project => project.id === selectedProject.id ? {...project, status:"script_ready"} : project));
+    } catch (error) { setPlanError(error.message || "Could not generate the script."); }
+    finally { setPlanBusy(false); }
+  }
   async function createProject(event) {
     event.preventDefault();
     if (!form.topic.trim()) {
@@ -183,7 +205,7 @@ function App() {
         {active === "projects" && !selectedProject && <section className="content">
           <div className="page-heading"><div className="eyebrow"><span/> YOUR WORKSPACE</div><h1>My <em>projects.</em></h1><p>Every production brief, in one place.</p></div>
           {projects.length === 0 ? <div className="empty-state"><Film size={34}/><h3>No projects yet</h3><p>Your saved video projects will appear here.</p><button className="primary-btn" onClick={() => setActive("create")}><Plus size={16}/> Create your first project</button></div> :
-            <div className="project-list">{projects.map(project => <article className="project-row" key={project.id} role="button" tabIndex={0} onClick={() => setSelectedProject(project)} onKeyDown={event => {if(event.key === "Enter" || event.key === " ") {event.preventDefault();setSelectedProject(project);}}} aria-label={`Open project ${project.title}`}><div className="project-thumb"><Clapperboard size={22}/></div><div className="project-info"><strong>{project.title}</strong><span>{project.topic}</span><small>{project.language} · {project.format === "reel" ? "9:16 Reel" : "16:9 YouTube"} · {project.duration_seconds}s</small></div><span className="draft-status"><Clock3 size={13}/> Brief saved</span></article>)}</div>}
+            <div className="project-list">{projects.map(project => <article className="project-row" key={project.id} role="button" tabIndex={0} onClick={() => openProject(project)} onKeyDown={event => {if(event.key === "Enter" || event.key === " ") {event.preventDefault();openProject(project);}}} aria-label={`Open project ${project.title}`}><div className="project-thumb"><Clapperboard size={22}/></div><div className="project-info"><strong>{project.title}</strong><span>{project.topic}</span><small>{project.language} · {project.format === "reel" ? "9:16 Reel" : "16:9 YouTube"} · {project.duration_seconds}s</small></div><span className="draft-status"><Clock3 size={13}/> Brief saved</span></article>)}</div>}
         </section>}
 
         {active === "pipeline" && <section className="content">
