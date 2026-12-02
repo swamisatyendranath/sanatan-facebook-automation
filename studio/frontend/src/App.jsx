@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone,
-  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check
+  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -78,6 +78,19 @@ async function loadVoiceover(projectId) {
   const row = await new Promise((resolve, reject) => { const req = db.transaction(AUDIO_STORE, "readonly").objectStore(AUDIO_STORE).get(projectId); req.onsuccess = () => resolve(req.result || null); req.onerror = () => reject(req.error); });
   db.close(); return row?.dataUrl || "";
 }
+async function clearAllStudioMedia() {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => {
+    const stores = [IMAGE_STORE, AUDIO_STORE, VIDEO_STORE].filter(name => db.objectStoreNames.contains(name));
+    const tx = db.transaction(stores, "readwrite");
+    stores.forEach(name => tx.objectStore(name).clear());
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error("Could not clear local media."));
+  });
+  db.close();
+}
+
 function App() {
   const [form, setForm] = useState(initialForm);
   const [projects, setProjects] = useState([]);
@@ -113,6 +126,32 @@ function App() {
   const [voiceError, setVoiceError] = useState("");
 
   const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
+
+  async function deleteAllProjects() {
+    if (busy) return;
+    const confirmed = window.confirm("Permanently delete ALL saved Studio projects, scripts, scene images, voiceovers and generated clips from this Studio? This cannot be undone.");
+    if (!confirmed) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch(`${API}/api/projects`, { method: "DELETE" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Could not delete saved projects.");
+      await clearAllStudioMedia();
+      setProjects([]);
+      setSelectedProject(null);
+      setSelectedPlan(null);
+      setSceneImages({});
+      setAnimatedClips({});
+      setVoiceoverUrl("");
+      setWebmBlob(null);
+      setNotice(`Clean workspace ready. ${data.deleted || 0} old project(s) deleted.`);
+    } catch (error) {
+      setNotice(error.message || "Cleanup failed. Your saved data has not been confirmed deleted.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function loadProjects() {
     try {
@@ -688,7 +727,7 @@ function App() {
         </section>}
 
         {active === "projects" && !selectedProject && <section className="content">
-          <div className="page-heading"><div className="eyebrow"><span/> YOUR WORKSPACE</div><h1>My <em>projects.</em></h1><p>Every production brief, in one place.</p></div>
+          <div className="page-heading"><div className="eyebrow"><span/> YOUR WORKSPACE</div><h1>My <em>projects.</em></h1><p>Every production brief, in one place.</p>{projects.length > 0 && <button className="secondary-btn" type="button" onClick={deleteAllProjects} disabled={busy}><Trash2 size={15}/>{busy ? "Cleaning..." : "Delete all old projects"}</button>}{notice && <p role="status">{notice}</p>}</div>
           {projects.length === 0 ? <div className="empty-state"><Film size={34}/><h3>No projects yet</h3><p>Your saved video projects will appear here.</p><button className="primary-btn" onClick={() => setActive("create")}><Plus size={16}/> Create your first project</button></div> :
             <div className="project-list">{projects.map(project => <article className="project-row" key={project.id} role="button" tabIndex={0} onClick={() => openProject(project)} onKeyDown={event => {if(event.key === "Enter" || event.key === " ") {event.preventDefault();openProject(project);}}} aria-label={`Open project ${project.title}`}><div className="project-thumb"><Clapperboard size={22}/></div><div className="project-info"><strong>{project.title}</strong><span>{project.topic}</span><small>{project.language} · {project.format === "reel" ? "9:16 Reel" : "16:9 YouTube"} · {project.duration_seconds}s</small></div><span className="draft-status"><Clock3 size={13}/> Brief saved</span></article>)}</div>}
         </section>}
