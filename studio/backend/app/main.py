@@ -321,6 +321,10 @@ def media_status() -> dict:
         "provider": "Cloudflare Workers AI",
         "model": os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"),
         "video_rendering": "browser_webm_draft",
+        "ai_video_generation_available": True,
+        "ai_video_provider": "Hugging Face public ZeroGPU",
+        "ai_video_model": os.getenv("HF_VIDEO_SPACE", "zerogpu-aoti/wan2-2-fp8da-aoti-faster"),
+        "ai_video_requires_user_token": bool(os.getenv("HF_TOKEN")),
         "voiceover_generation_configured": bool(os.getenv("GEMINI_API_KEY")),
         "voiceover_provider": "Gemini TTS",
     }
