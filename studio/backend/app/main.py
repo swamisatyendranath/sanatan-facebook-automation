@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -16,7 +18,6 @@ APP_DIR = Path(__file__).resolve().parent
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 if DATABASE_URL:
-    # Render/Neon may provide the legacy postgres:// scheme.
     if DATABASE_URL.startswith("postgres://"):
         DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg://", 1)
     elif DATABASE_URL.startswith("postgresql://"):
@@ -35,7 +36,7 @@ else:
         connect_args={"check_same_thread": False},
     )
 
-app = FastAPI(title="Sanatan AI Video Studio API", version="0.2.0")
+app = FastAPI(title="Sanatan AI Video Studio API", version="0.3.0")
 
 allowed_origins = os.getenv(
     "STUDIO_CORS_ORIGINS",
@@ -75,6 +76,13 @@ def init_db() -> None:
                 created_at VARCHAR(40) NOT NULL
             )
         """))
+        connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS project_plans (
+                project_id VARCHAR(36) PRIMARY KEY,
+                plan_json TEXT NOT NULL,
+                created_at VARCHAR(40) NOT NULL
+            )
+        """))
 
 
 @app.on_event("startup")
@@ -87,7 +95,8 @@ def health() -> dict:
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
-        return {"status": "ok", "database": "connected", "app": "Sanatan AI Video Studio", "version": "0.2.0"}
+        return {"status": "ok", "database": "connected", "app": "Sanatan AI Video Studio", "version": "0.3.0",
+                "script_generation_configured": bool(os.getenv("GEMINI_API_KEY"))}
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
@@ -117,3 +126,124 @@ def create_project(payload: ProjectCreate) -> dict:
             project,
         )
     return {"project": project}
+
+
+@app.get("/api/projects/{project_id}/plan")
+def get_project_plan(project_id: str) -> dict:
+    with engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT plan_json, created_at FROM project_plans WHERE project_id = :project_id"),
+            {"project_id": project_id},
+        ).mappings().first()
+    if not row:
+        return {"plan": None}
+    return {"plan": json.loads(row["plan_json"]), "created_at": row["created_at"]}
+
+
+def build_gemini_prompt(project: dict) -> str:
+    language = project["language"]
+    duration = int(project["duration_seconds"])
+    scene_count = max(4, min(14, round(duration / 12)))
+    aspect = "9:16 vertical" if project["format"] == "reel" else "16:9 horizontal"
+    return f"""
+You are the senior scriptwriter and documentary storyboard director for Sanatan AI Video Studio.
+Create a premium, emotionally engaging devotional/mythological video production plan.
+PROJECT TITLE: {project['title']}
+TOPIC: {project['topic']}
+LANGUAGE: {language}
+TARGET DURATION: {duration} seconds
+FORMAT: {aspect}
+VISUAL STYLE: {project['style']}
+Create approximately {scene_count} scenes whose durations add up to about {duration} seconds.
+Write all spoken narration and on-screen text in {language}. Keep narration natural, pronounceable,
+and suitable for a warm, dignified Indian male narrator. Begin with a strong hook in the first
+few seconds. Give every scene a distinct visual composition and clear cinematic camera movement.
+Visual prompts must specify subject, setting, lighting, composition, camera/lens feel, aspect ratio,
+and continuity. Animation prompts must describe visible subject motion and camera motion, not just
+"make it cinematic". Do not claim miracles, medical cures, or unsupported historical facts.
+For scriptural or traditional claims, phrase them as "परंपरा/मान्यता के अनुसार" where appropriate.
+Return ONLY valid JSON with exactly these keys:
+{{
+ "title": "string",
+ "hook": "string",
+ "intro": "string",
+ "full_narration": "complete narration string",
+ "scenes": [
+  {{
+   "scene_number": 1,
+   "duration_seconds": 8,
+   "narration": "spoken line",
+   "visual_prompt": "detailed still-image generation prompt",
+   "animation_prompt": "detailed image-to-video motion prompt",
+   "on_screen_text": "short overlay text",
+   "sound_design": "music and sound effects direction"
+  }}
+ ],
+ "thumbnail_prompt": "premium thumbnail image prompt with composition and readable title placement",
+ "description": "social video description",
+ "hashtags": ["#tag1", "#tag2"],
+ "youtube_tags": ["tag1", "tag2"],
+ "editing_notes": ["practical edit note 1", "practical edit note 2"]
+}}
+Do not use markdown fences. Keep scene count and narration proportionate to the target duration.
+""".strip()
+
+
+@app.post("/api/projects/{project_id}/plan")
+async def generate_project_plan(project_id: str) -> dict:
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini is not connected yet. Add GEMINI_API_KEY in Render Environment Variables to enable script generation.",
+        )
+
+    with engine.connect() as connection:
+        project_row = connection.execute(
+            text("SELECT * FROM projects WHERE id = :project_id"),
+            {"project_id": project_id},
+        ).mappings().first()
+    if not project_row:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    project = dict(project_row)
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": build_gemini_prompt(project)}]}],
+        "generationConfig": {"temperature": 0.7, "responseMimeType": "application/json"},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=90) as client:
+            response = await client.post(url, params={"key": api_key}, json=payload)
+            response.raise_for_status()
+        data = response.json()
+        text_parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        generated_text = "".join(part.get("text", "") for part in text_parts).strip()
+        plan = json.loads(generated_text)
+        if not isinstance(plan, dict) or not isinstance(plan.get("scenes"), list) or not plan["scenes"]:
+            raise ValueError("The generated plan is missing its scene list.")
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        detail = "Gemini rejected the request. Check that the API key is valid and the selected model is available."
+        if status == 429:
+            detail = "Gemini rate limit or quota reached. Check your Google AI Studio quota and try later."
+        raise HTTPException(status_code=502, detail=detail) from exc
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=502, detail="Gemini could not return a valid storyboard. Please try again.") from exc
+
+    created_at = datetime.now(timezone.utc).isoformat()
+    serialized = json.dumps(plan, ensure_ascii=False)
+    with engine.begin() as connection:
+        connection.execute(
+            text("""INSERT INTO project_plans (project_id, plan_json, created_at)
+                    VALUES (:project_id, :plan_json, :created_at)
+                    ON CONFLICT (project_id) DO UPDATE SET
+                    plan_json = excluded.plan_json, created_at = excluded.created_at"""),
+            {"project_id": project_id, "plan_json": serialized, "created_at": created_at},
+        )
+        connection.execute(
+            text("UPDATE projects SET status = 'script_ready' WHERE id = :project_id"),
+            {"project_id": project_id},
+        )
+    return {"plan": plan, "created_at": created_at}
