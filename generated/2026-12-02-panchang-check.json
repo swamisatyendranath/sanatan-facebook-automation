@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-02",
+  "engine": "swisseph",
+  "mismatches": [
+    "nakshatra: API='पूर्व फाल्गुनी' engine='पूर्वाफाल्गुनी'"
+  ],
+  "display": {
+    "date_line": "बुधवार, 2 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "मार्गशीर्ष कृष्ण पक्ष",
+    "tithi": "नवमी",
+    "tithi_sub": "रात्रि 10:52 तक\nतत्पश्चात दशमी",
+    "nakshatra": "पूर्वाफाल्गुनी",
+    "nakshatra_sub": "प्रातः 08:55 तक\nतत्पश्चात उत्तराफाल्गुनी",
+    "yoga": "विष्कम्भ",
+    "yoga_sub": "प्रातः 10:31 तक\nतत्पश्चात प्रीति",
+    "karana": "तैतिल",
+    "karana_sub": "प्रातः 10:59 तक\nतत्पश्चात गरज",
+    "moon_rashi": "सिंह",
+    "sunrise": "06:56 AM",
+    "sunset": "05:24 PM",
+    "moonrise": "12:37 AM",
+    "moonset": "01:08 PM",
+    "rahukaal": [
+      "12:10 PM",
+      "01:28 PM"
+    ],
+    "yamaganda": [
+      "08:15 AM",
+      "09:33 AM"
+    ],
+    "gulika": [
+      "10:51 AM",
+      "12:10 PM"
+    ],
+    "abhijit": [
+      "11:49 AM",
+      "12:31 PM"
+    ],
+    "abhijit_note": "wednesday",
+    "special": "नवमी तिथि माँ दुर्गा की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.4136493737759329,
+    "waxing": false,
+    "_backend": "swisseph"
+  }
+}

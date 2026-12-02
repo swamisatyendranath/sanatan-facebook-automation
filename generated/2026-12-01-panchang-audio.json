@@ -1,9 +1,0 @@
-{
-  "date": "2026-12-01",
-  "slot": "panchang",
-  "title": "मंगलमय मार्गशीर्ष और सनातन का रहस्य",
-  "model": "gemini-2.5-flash-preview-tts",
-  "voice": "Charon",
-  "audio": "generated/2026-12-01-panchang-voice.wav",
-  "duration_seconds": 58.93
-}

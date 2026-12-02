@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-01",
+  "date": "2026-12-02",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Tuesday",
-    "name_hi": "मंगलवार",
-    "name_sa": "Maṅgalavāra",
-    "name": "Tuesday",
-    "name_local": "मंगलवार"
+    "name_en": "Wednesday",
+    "name_hi": "बुधवार",
+    "name_sa": "Budhavāra",
+    "name": "Wednesday",
+    "name_local": "बुधवार"
   },
   "tithi": {
-    "number": 8,
-    "name": "Ashtami",
+    "number": 9,
+    "name": "Navami",
     "paksha": "Krishna",
-    "full_name": "Krishna Ashtami",
+    "full_name": "Krishna Navami",
     "period": {
-      "start": "2026-12-01 00:12",
-      "end": "2026-12-01 23:14"
+      "start": "2026-12-01 23:14",
+      "end": "2026-12-02 22:52"
     },
-    "name_local": "अष्टमी",
+    "name_local": "नवमी",
     "paksha_local": "कृष्ण",
-    "full_name_local": "कृष्ण अष्टमी"
+    "full_name_local": "कृष्ण नवमी"
   },
   "nakshatra": {
-    "number": 10,
-    "name": "Magha",
-    "deity": "Pitris",
-    "full_name": "Magha",
+    "number": 11,
+    "name": "Purva Phalguni",
+    "deity": "Bhaga",
+    "full_name": "Purva Phalguni",
     "period": {
-      "start": "2026-11-30 09:42",
-      "end": "2026-12-01 09:00"
+      "start": "2026-12-01 09:00",
+      "end": "2026-12-02 08:55"
     },
-    "name_local": "मघा",
-    "deity_local": "पितर",
-    "full_name_local": "माघ"
+    "name_local": "पूर्व फाल्गुनी",
+    "deity_local": "भग",
+    "full_name_local": "पूर्व फाल्गुनी"
   },
   "yoga": {
-    "number": 27,
-    "name": "Vaidhriti",
-    "full_name": "Vaidhriti",
+    "number": 1,
+    "name": "Vishkambha",
+    "full_name": "Vishkumbha",
     "period": {
-      "start": "2026-11-30 14:27",
-      "end": "2026-12-01 12:15"
+      "start": "2026-12-01 12:15",
+      "end": "2026-12-02 10:31"
     },
-    "name_local": "वैधृति",
-    "full_name_local": "वैधृति"
+    "name_local": "विष्कम्भ",
+    "full_name_local": "विष्कम्भ"
   },
   "karana": {
-    "number": 45,
-    "type_num": 2,
-    "name": "Balava",
-    "full_name": "Balava",
+    "number": 47,
+    "type_num": 4,
+    "name": "Taitila",
+    "full_name": "Taitila",
     "auspicious": true,
     "period": {
-      "start": "2026-12-01 00:12",
-      "end": "2026-12-01 11:38"
+      "start": "2026-12-01 23:14",
+      "end": "2026-12-02 10:59"
     },
-    "name_local": "बालव",
-    "full_name_local": "बालव"
+    "name_local": "तैतिल",
+    "full_name_local": "तैतिल"
   },
   "hindu_calendar": {
     "amanta": "Kartik",
@@ -92,7 +92,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Vrischika",
     "saura_maasa_num": 8,
-    "sun_longitude_sidereal": 224.83,
+    "sun_longitude_sidereal": 225.84,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -111,8 +111,8 @@
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 23,
-    "illumination": 49.8
+    "phase_index": 24,
+    "illumination": 39.2
   },
   "special_day_flags": {
     "is_ekadashi": false,
@@ -125,20 +125,20 @@
   },
   "next_transitions": {
     "tithi": {
-      "current": "Ashtami",
-      "next": "Navami",
-      "transition_at": "2026-12-01 23:14",
+      "current": "Navami",
+      "next": "Dashami",
+      "transition_at": "2026-12-02 22:52",
       "source": "Astronomical",
-      "current_local": "अष्टमी",
-      "next_local": "नवमी"
+      "current_local": "नवमी",
+      "next_local": "दशमी"
     },
     "nakshatra": {
-      "current": "Magha",
-      "next": "Purva Phalguni",
-      "transition_at": "2026-12-01 09:00",
+      "current": "Purva Phalguni",
+      "next": "Uttara Phalguni",
+      "transition_at": "2026-12-02 08:55",
       "source": "Astronomical",
-      "current_local": "माघ",
-      "next_local": "पूर्व फाल्गुनी"
+      "current_local": "पूर्व फाल्गुनी",
+      "next_local": "उत्तर फाल्गुनी"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",
