@@ -39,5 +39,6 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r studio/backend/requirements.txt
-      - run: python -m compileall -q studio/backend/app
-      - run: python -c "from studio.backend.app.main import app; print(app.title)"
+      - run: python -m compileall -q studio/backend/app studio/backend/tests
+      - run: python -c "from studio.backend.app.main import app; from studio.backend.app.production_contracts import ProductionDirectorPlan; print(app.title, ProductionDirectorPlan.__name__)"
+      - run: python -m unittest discover -s studio/backend/tests -v
