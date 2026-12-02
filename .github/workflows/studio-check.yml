@@ -1,0 +1,41 @@
+name: Sanatan Video Studio - Build Check
+
+on:
+  push:
+    branches: [premium-upgrade]
+    paths:
+      - "studio/**"
+      - ".github/workflows/studio-check.yml"
+  pull_request:
+    paths:
+      - "studio/**"
+      - ".github/workflows/studio-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: studio/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: studio/frontend/package.json
+      - run: npm install
+      - run: npm run build
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m compileall -q studio/backend/app
