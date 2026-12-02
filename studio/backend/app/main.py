@@ -280,7 +280,9 @@ def media_status() -> dict:
         ),
         "provider": "Cloudflare Workers AI",
         "model": os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"),
-        "video_rendering": "not_configured",
+        "video_rendering": "browser_webm_draft",
+        "voiceover_generation_configured": bool(os.getenv("GEMINI_API_KEY")),
+        "voiceover_provider": "Gemini TTS",
     }
 
 
@@ -349,4 +351,89 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         "image_data": image_b64,
         "provider": "Cloudflare Workers AI",
         "model": model,
+    }
+
+class VoiceoverRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=24000)
+    language: Literal["Hindi", "English", "Hinglish"] = "Hindi"
+    voice: str = Field(default="Gacrux", max_length=40)
+
+
+@app.post("/api/projects/{project_id}/voiceover")
+async def generate_project_voiceover(project_id: str, payload: VoiceoverRequest) -> dict:
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Gemini API key is not configured on the Studio backend.")
+    with engine.connect() as connection:
+        project_row = connection.execute(
+            text("SELECT id FROM projects WHERE id = :project_id"),
+            {"project_id": project_id},
+        ).mappings().first()
+    if not project_row:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
+    voice = payload.voice.strip()
+    style = (
+        "Speak in natural Hindi with a warm, emotionally expressive, dignified Indian male "
+        "documentary narrator delivery. Clear pronunciation, measured pace, gentle gravitas, "
+        "and natural pauses. Do not sing."
+        if payload.language in ("Hindi", "Hinglish")
+        else "Speak in a warm, clear, emotionally engaging documentary narrator voice with measured pace. Do not sing."
+    )
+    request_body = {
+        "model": model,
+        "input": [{
+            "type": "user_input",
+            "content": [{
+                "type": "text",
+                "text": payload.text.strip(),
+                "annotations": [{"type": "speech_metadata", "style": style}],
+            }],
+        }],
+        "response_format": {"type": "audio"},
+        "generation_config": {"speech_config": [{"voice": voice}]},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=240) as client:
+            response = await client.post(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=request_body,
+            )
+            response.raise_for_status()
+        data = response.json()
+        audio_b64 = None
+        for step in data.get("steps", []):
+            if step.get("type") == "model_output":
+                for item in step.get("content", []):
+                    if item.get("type") == "audio" and item.get("data"):
+                        audio_b64 = item["data"]
+        if not audio_b64 and isinstance(data.get("output_audio"), dict):
+            audio_b64 = data["output_audio"].get("data")
+        if not audio_b64:
+            raise ValueError("Gemini returned no audio data.")
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        try:
+            detail_text = exc.response.text[:500]
+        except Exception:
+            detail_text = ""
+        if status == 429:
+            detail = "Gemini TTS free-tier quota or rate limit reached. Try again after the quota resets."
+        elif status in (401, 403):
+            detail = f"Gemini TTS permission error ({status}). Check the API key and model access. {detail_text}".strip()
+        else:
+            detail = f"Gemini TTS returned HTTP {status}. {detail_text}".strip()
+        raise HTTPException(status_code=502, detail=detail[:700]) from exc
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=502, detail=f"Voiceover response could not be processed: {type(exc).__name__}.") from exc
+
+    return {
+        "project_id": project_id,
+        "mime_type": "audio/wav",
+        "audio_data": audio_b64,
+        "provider": "Gemini TTS",
+        "model": model,
+        "voice": voice,
     }
