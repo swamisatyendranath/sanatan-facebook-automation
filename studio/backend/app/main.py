@@ -11,7 +11,7 @@ from uuid import uuid4
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
@@ -290,6 +290,17 @@ async def generate_project_plan(project_id: str) -> dict:
 class SceneImageRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=2048)
     aspect_ratio: Literal["9:16", "16:9"] = "9:16"
+    reference_images: list[str] = Field(default_factory=list, max_length=4)
+
+    @field_validator("reference_images")
+    @classmethod
+    def validate_reference_images(cls, images: list[str]) -> list[str]:
+        for image in images:
+            if not image.startswith("data:image/") or ";base64," not in image:
+                raise ValueError("Reference images must be base64 image data URLs.")
+            if len(image) > 2_000_000:
+                raise ValueError("Each reference image must be under 1.5 MB.")
+        return images
 
 
 @app.get("/api/media/status")
@@ -298,6 +309,12 @@ def media_status() -> dict:
         "image_generation_configured": bool(
             os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN")
         ),
+        "reference_image_generation_configured": bool(
+            os.getenv("CLOUDFLARE_ACCOUNT_ID")
+            and os.getenv("CLOUDFLARE_API_TOKEN")
+            and os.getenv("CLOUDFLARE_REFERENCE_IMAGE_MODEL")
+        ),
+        "reference_image_model": os.getenv("CLOUDFLARE_REFERENCE_IMAGE_MODEL", ""),
         "provider": "Cloudflare Workers AI",
         "model": os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"),
         "video_rendering": "browser_webm_draft",
@@ -323,18 +340,43 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
     if not project_row:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell").strip()
+    reference_model = os.getenv("CLOUDFLARE_REFERENCE_IMAGE_MODEL", "").strip()
+    use_references = bool(reference_model and payload.reference_images)
+    model = reference_model if use_references else os.getenv(
+        "CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"
+    ).strip()
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
     prompt = payload.prompt.strip()
     ratio_instruction = "Compose for a vertical 9:16 frame." if payload.aspect_ratio == "9:16" else "Compose for a horizontal 16:9 frame."
-    request_body = {"prompt": f"{prompt}\n\n{ratio_instruction} Premium cinematic devotional documentary artwork, intricate details, realistic lighting, no text, no watermark.", "steps": 4}
+    full_prompt = f"{prompt}\\n\\n{ratio_instruction} Premium cinematic devotional documentary artwork, intricate details, realistic lighting, no text, no watermark."
     try:
         async with httpx.AsyncClient(timeout=180) as client:
-            response = await client.post(
-                url,
-                headers={"Authorization": f"Bearer {api_token}", "Content-Type": "application/json"},
-                json=request_body,
-            )
+            if use_references:
+                form_data = {
+                    "prompt": full_prompt + "\\nPreserve the identity of the supplied character reference image(s). Do not redesign face, costume, crown or ornaments.",
+                    "width": "1024" if payload.aspect_ratio == "16:9" else "768",
+                    "height": "768" if payload.aspect_ratio == "16:9" else "1024",
+                }
+                files = {}
+                for index, data_url in enumerate(payload.reference_images[:4]):
+                    header, encoded = data_url.split(",", 1)
+                    mime_type = header[5:].split(";", 1)[0]
+                    image_bytes = base64.b64decode(encoded, validate=True)
+                    extension = "png" if mime_type == "image/png" else "jpg"
+                    files[f"input_image_{index}"] = (
+                        f"character-reference-{index}.{extension}", image_bytes, mime_type
+                    )
+                response = await client.post(
+                    url, headers={"Authorization": f"Bearer {api_token}"},
+                    data=form_data, files=files,
+                )
+            else:
+                request_body = {"prompt": full_prompt, "steps": 4}
+                response = await client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {api_token}", "Content-Type": "application/json"},
+                    json=request_body,
+                )
             response.raise_for_status()
         content_type = response.headers.get("content-type", "image/jpeg")
         if "application/json" in content_type:
@@ -371,6 +413,7 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         "image_data": image_b64,
         "provider": "Cloudflare Workers AI",
         "model": model,
+        "reference_images_used": use_references,
     }
 
 class VoiceoverRequest(BaseModel):
