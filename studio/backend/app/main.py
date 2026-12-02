@@ -225,12 +225,29 @@ async def generate_project_plan(project_id: str) -> dict:
             raise ValueError("The generated plan is missing its scene list.")
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
-        detail = "Gemini rejected the request. Check that the API key is valid and the selected model is available."
+        try:
+            error_payload = exc.response.json()
+            google_message = error_payload.get("error", {}).get("message", "")
+            google_status = error_payload.get("error", {}).get("status", "")
+        except (ValueError, json.JSONDecodeError):
+            google_message = ""
+            google_status = ""
+
         if status == 429:
-            detail = "Gemini rate limit or quota reached. Check your Google AI Studio quota and try later."
-        raise HTTPException(status_code=502, detail=detail) from exc
+            detail = "Gemini quota/rate limit reached. Check the free-tier quota in Google AI Studio and try again later."
+        elif status in (401, 403):
+            detail = f"Gemini authentication/permission error ({status}). Check that this API key is active and allowed to use the Gemini API. {google_message}".strip()
+        elif status == 404:
+            detail = f"Gemini model not found (404). Check GEMINI_MODEL in Render. {google_message}".strip()
+        else:
+            detail = f"Gemini API returned HTTP {status}"
+            if google_status:
+                detail += f" ({google_status})"
+            if google_message:
+                detail += f": {google_message}"
+        raise HTTPException(status_code=502, detail=detail[:700]) from exc
     except (httpx.HTTPError, ValueError, KeyError, IndexError, json.JSONDecodeError) as exc:
-        raise HTTPException(status_code=502, detail="Gemini could not return a valid storyboard. Please try again.") from exc
+        raise HTTPException(status_code=502, detail=f"Gemini response could not be processed: {type(exc).__name__}. Please try again.") from exc
 
     created_at = datetime.now(timezone.utc).isoformat()
     serialized = json.dumps(plan, ensure_ascii=False)
