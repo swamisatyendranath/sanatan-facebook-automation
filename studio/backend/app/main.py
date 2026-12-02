@@ -491,12 +491,10 @@ async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimat
             config_response.raise_for_status()
             config = config_response.json()
             api_prefix = config.get("api_prefix", "/gradio_api")
-            dependency = next(
-                (item for item in config.get("dependencies", []) if item.get("api_name") == "/generate_video"),
-                None,
-            )
-            if dependency is None or dependency.get("id") is None:
-                raise ValueError("The selected Wan Space no longer exposes /generate_video.")
+            # Gradio 6 exposes the stable REST call API. Do not depend on
+            # config.dependencies/api_name/fn_index: public Spaces can omit those
+            # metadata fields even while the callable endpoint is available.
+            api_prefix = config.get("api_prefix") or "/gradio_api"
             upload_response = await client.post(
                 base_url + api_prefix + "/upload",
                 headers=headers,
@@ -512,46 +510,46 @@ async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimat
                 "extra limbs, deformed hands, duplicated objects, text, subtitles, watermark, "
                 "sudden scene cut, camera shake"
             )
-            queue_payload = {
+            call_payload = {
                 "data": [
                     image_file, payload.motion_prompt, 4, negative_prompt,
                     payload.duration_seconds, 1, 1, payload.seed, False,
-                ],
-                "fn_index": dependency["id"],
-                "event_data": None,
-                "trigger_id": None,
-                "session_hash": session_hash,
+                ]
             }
-            joined = await client.post(
-                base_url + api_prefix + "/queue/join", headers=headers, json=queue_payload
+            submitted = await client.post(
+                base_url + api_prefix + "/call/generate_video",
+                headers=headers,
+                json=call_payload,
             )
-            joined.raise_for_status()
+            submitted.raise_for_status()
+            event_id = submitted.json().get("event_id")
+            if not event_id:
+                raise ValueError("The Wan Space did not return a Gradio event ID.")
             completed = None
             async with client.stream(
-                "GET", base_url + api_prefix + "/queue/data",
-                headers=headers, params={"session_hash": session_hash},
+                "GET", base_url + api_prefix + "/call/generate_video/" + event_id,
+                headers=headers,
             ) as stream:
                 stream.raise_for_status()
+                current_event = ""
                 async for line in stream.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if not raw:
-                        continue
-                    event = json.loads(raw)
-                    if event.get("msg") == "unexpected_error":
-                        raise RuntimeError(event.get("message", "Wan GPU queue failed."))
-                    if event.get("msg") == "process_completed":
-                        if not event.get("success"):
-                            raise RuntimeError(str(event.get("output", "Wan generation failed."))[:500])
-                        completed = event.get("output", {}).get("data", [])
-                        break
+                    if line.startswith("event:"):
+                        current_event = line[6:].strip()
+                    elif line.startswith("data:"):
+                        raw = line[5:].strip()
+                        if not raw:
+                            continue
+                        if current_event == "error":
+                            raise RuntimeError(raw[:500])
+                        if current_event == "complete":
+                            completed = json.loads(raw)
+                            break
             if not completed:
                 raise TimeoutError("The Wan queue ended without returning a video.")
 
             def find_file(value):
                 if isinstance(value, dict):
-                    if value.get("url"):
+                    if value.get("url") or value.get("path"):
                         return value
                     for nested in value.values():
                         found = find_file(nested)
@@ -567,10 +565,12 @@ async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimat
             video_file = find_file(completed)
             if not video_file:
                 raise ValueError("Wan completed but did not return an MP4 file.")
-            video_url = video_file["url"]
-            if video_url.startswith("/"):
+            video_url = video_file.get("url") or video_file.get("path")
+            if video_url.startswith("http"):
+                pass
+            elif video_url.startswith("/"):
                 video_url = base_url + video_url
-            elif not video_url.startswith("http"):
+            else:
                 video_url = base_url + api_prefix + "/file=" + video_url
             video_response = await client.get(video_url, headers=headers)
             video_response.raise_for_status()
