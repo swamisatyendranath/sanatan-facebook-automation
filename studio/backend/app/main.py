@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
@@ -88,8 +88,8 @@ def health() -> dict:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
         return {"status": "ok", "database": "connected", "app": "Sanatan AI Video Studio", "version": "0.2.0"}
-    except Exception:
-        return {"status": "error", "database": "unavailable", "app": "Sanatan AI Video Studio"}, 503
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
 
 @app.get("/api/projects")
