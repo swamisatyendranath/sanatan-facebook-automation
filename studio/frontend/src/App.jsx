@@ -304,7 +304,7 @@ function App() {
       if (!response.ok) throw new Error("Could not save the project. Check that the backend is running.");
       const data = await response.json();
       setProjects(current => [data.project, ...current]);
-      setNotice("Project brief saved. AI generation will be connected in the next build stage.");
+      setNotice("Project brief saved. Open it from My Projects to create the script, artwork, voiceover and video draft.");
       setForm(initialForm);
       setSelectedProject(null);
       setActive("projects");
@@ -457,11 +457,11 @@ function App() {
           <div className="page-heading"><div className="eyebrow"><span/> PRODUCTION ENGINE</div><h1>The creative <em>pipeline.</em></h1><p>Each stage will become an independently testable module.</p></div>
           <div className="pipeline-list">
             {[
-              [WandSparkles,"01","Script & storyboard","Gemini prompt planning · not connected yet"],
-              [Image,"02","Scene artwork","Image provider adapter · awaiting selection"],
-              [Film,"03","Video animation","Flow-assisted/manual handoff first"],
-              [AudioLines,"04","Voice & sound","TTS provider adapter · awaiting selection"],
-              [Clapperboard,"05","Assembly & export","FFmpeg render worker · next milestone"]
+              [WandSparkles,"01","Script & storyboard","Gemini script and scene planning · connected"],
+              [Image,"02","Scene artwork","Cloudflare Workers AI adapter · credentials required"],
+              [Film,"03","Cinematic draft","Browser pan/zoom WebM assembly · connected"],
+              [AudioLines,"04","Voiceover","Gemini TTS WAV generation · connected"],
+              [Clapperboard,"05","Final assembly & export","Narrated WebM draft · MP4 and generative motion pending"]
             ].map(([Icon,num,title,desc]) => <div className="pipeline-row" key={num}><div className="pipeline-number">{num}</div><div className="pipeline-icon"><Icon size={19}/></div><div className="pipeline-text"><strong>{title}</strong><span>{desc}</span></div><span className="planned">PLANNED</span></div>)}
           </div>
         </section>}
