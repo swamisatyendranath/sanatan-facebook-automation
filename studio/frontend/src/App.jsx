@@ -186,7 +186,7 @@ function App() {
     } finally { setCharacterSheetBusy(false); }
   }
 
-  async function generateSceneImage(scene) {
+  async function generateSceneImage(scene, availableImages = sceneImages) {
     if (!selectedProject || !scene?.visual_prompt) return false;
     const key = String(scene.scene_number);
     setImageBusy(key); setImageError("");
@@ -197,7 +197,7 @@ function App() {
       const continuity = characters.map(characterIdentityText).join("\\n");
       const prompt = [scene.visual_prompt, continuity ? `CHARACTER CONTINUITY — preserve these exact identity details: ${continuity}` : ""].filter(Boolean).join("\\n\\n");
       const referenceImages = referenceImageServiceConfigured
-        ? characters.map(character => sceneImages[`character-reference:${character.character_id}`]).filter(Boolean).slice(0, 4)
+        ? characters.map(character => availableImages[`character-reference:${character.character_id}`]).filter(Boolean).slice(0, 4)
         : [];
       const response = await fetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
         method: "POST",
@@ -227,7 +227,14 @@ function App() {
     try {
       const sheetsReady = await generateCharacterSheets();
       if (!sheetsReady) return;
-      for (const scene of selectedPlan.scenes) { const ok = await generateSceneImage(scene); if (!ok) break; }
+      // React state updates are asynchronous; reload IndexedDB so the freshly
+      // created character references are available in this same batch.
+      const availableImages = await loadProjectImages(selectedProject.id);
+      setSceneImages(availableImages);
+      for (const scene of selectedPlan.scenes) {
+        const ok = await generateSceneImage(scene, availableImages);
+        if (!ok) break;
+      }
     } finally { setBatchBusy(false); }
   }
 
