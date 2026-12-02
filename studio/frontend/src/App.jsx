@@ -16,6 +16,35 @@ const initialForm = {
   duration: "60"
 };
 
+const IMAGE_DB = "sanatan-studio-media";
+const IMAGE_STORE = "scene-images";
+function openMediaDB() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(IMAGE_DB, 1);
+    request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(IMAGE_STORE)) request.result.createObjectStore(IMAGE_STORE, { keyPath: "key" }); };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+async function saveSceneImage(projectId, sceneNumber, dataUrl) {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(IMAGE_STORE, "readwrite");
+    tx.objectStore(IMAGE_STORE).put({ key: projectId + ":" + sceneNumber, projectId, sceneNumber, dataUrl });
+    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+async function loadProjectImages(projectId) {
+  const db = await openMediaDB();
+  const rows = await new Promise((resolve, reject) => {
+    const req = db.transaction(IMAGE_STORE, "readonly").objectStore(IMAGE_STORE).getAll();
+    req.onsuccess = () => resolve(req.result.filter(row => row.projectId === projectId));
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return Object.fromEntries(rows.map(row => [String(row.sceneNumber), row.dataUrl]));
+}
 function App() {
   const [form, setForm] = useState(initialForm);
   const [projects, setProjects] = useState([]);
@@ -32,6 +61,9 @@ function App() {
   const [sceneImages, setSceneImages] = useState({});
   const [imageBusy, setImageBusy] = useState("");
   const [imageError, setImageError] = useState("");
+  const [renderBusy, setRenderBusy] = useState(false);
+  const [renderProgress, setRenderProgress] = useState(0);
+  const [renderError, setRenderError] = useState("");
 
   const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
 
@@ -51,9 +83,8 @@ function App() {
 
   async function openProject(project) {
     setSelectedProject(project); setSelectedPlan(null); setPlanError(""); setSceneImages({}); setImageError("");
-    const restoredImages = {};
-    try { for (let i = 1; i <= 20; i++) { const saved = localStorage.getItem(`sanatan-image-${project.id}-${i}`); if (saved) restoredImages[String(i)] = saved; } } catch { /* browser storage may be unavailable */ }
-    setSceneImages(restoredImages);
+    try { setSceneImages(await loadProjectImages(project.id)); }
+    catch { setImageError("Saved artwork could not be read from this browser. Downloaded copies remain safe."); }
     try { const response = await fetch(`${API}/api/projects/${project.id}/plan`);
       if (!response.ok) throw new Error("Could not load this project plan.");
       const data = await response.json(); setSelectedPlan(data.plan || null);
@@ -85,7 +116,7 @@ function App() {
       if (!response.ok) throw new Error(data.detail || "Image generation failed.");
       const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
       setSceneImages(current => ({ ...current, [key]: imageUrl }));
-      try { localStorage.setItem(`sanatan-image-${selectedProject.id}-${key}`, imageUrl); } catch { /* large images may exceed browser storage; keep current session preview */ }
+      try { await saveSceneImage(selectedProject.id, key, imageUrl); } catch { setImageError("Image generated, but browser storage is full. Download this image to keep a copy."); }
       return true;
     } catch (error) {
       setImageError(error.message || "Could not generate this scene image.");
@@ -109,6 +140,64 @@ function App() {
     link.href = imageUrl;
     link.download = `sanatan-scene-${scene.scene_number}.png`;
     document.body.appendChild(link); link.click(); link.remove();
+  }
+
+  async function renderCinematicDraft() {
+    const scenes = (selectedPlan?.scenes || []).filter(scene => sceneImages[String(scene.scene_number)]);
+    if (!scenes.length) { setRenderError("Generate at least one scene image before rendering."); return; }
+    if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { setRenderError("This browser does not support video export. Try the latest Chrome on desktop."); return; }
+    setRenderBusy(true); setRenderProgress(0); setRenderError("");
+    let stream;
+    try {
+      const width = selectedProject.format === "reel" ? 720 : 1280;
+      const height = selectedProject.format === "reel" ? 1280 : 720;
+      const canvas = document.createElement("canvas");
+      canvas.width = width; canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      const loaded = await Promise.all(scenes.map(scene => {
+        return new Promise((resolve, reject) => {
+          const img = new window.Image();
+          img.onload = () => resolve({ scene, img });
+          img.onerror = () => reject(new Error("A scene image could not be loaded."));
+          img.src = sceneImages[String(scene.scene_number)];
+        });
+      }));
+      const mimeType = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(type => MediaRecorder.isTypeSupported(type));
+      if (!mimeType) throw new Error("This browser has no supported WebM video encoder.");
+      stream = canvas.captureStream(24);
+      const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4000000 });
+      const chunks = [];
+      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+      const stopped = new Promise((resolve, reject) => {
+        recorder.onstop = resolve;
+        recorder.onerror = () => reject(new Error("Browser video recording failed."));
+      });
+      recorder.start(250);
+      const sceneMs = 2400;
+      for (let index = 0; index < loaded.length; index++) {
+        const img = loaded[index].img;
+        const start = performance.now();
+        while (performance.now() - start < sceneMs) {
+          const t = Math.min(1, (performance.now() - start) / sceneMs);
+          const scale = Math.max(width / img.width, height / img.height) * (1.02 + 0.08 * t);
+          const dw = img.width * scale, dh = img.height * scale;
+          ctx.fillStyle = "#080707"; ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, (width - dw) / 2 - (t - 0.5) * 24, (height - dh) / 2, dw, dh);
+          setRenderProgress(Math.round(((index + t) / loaded.length) * 100));
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+      }
+      recorder.stop(); await stopped;
+      const blob = new Blob(chunks, { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = (selectedProject.title || "sanatan-video").replace(/[^a-z0-9-]/gi, "-").toLowerCase() + "-cinematic-draft.webm";
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      setRenderProgress(100);
+    } catch (error) { setRenderError(error.message || "Could not render the video draft."); }
+    finally { if (stream) stream.getTracks().forEach(track => track.stop()); setRenderBusy(false); }
   }
 
   async function copyPrompt(text, label) {
@@ -280,13 +369,14 @@ function App() {
             <div className="plan-block"><label>FULL NARRATION</label><p className="narration-text">{selectedPlan.full_narration}</p></div>
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
             <div className="visual-tools">
-              <div><strong>Stage 2 · Scene visual preparation</strong><span>Copy individual prompts into your chosen image tool. No image credits or paid APIs are used by these controls.</span></div>
+              <div><strong>Stage 2 · Scene artwork & cinematic draft</strong><span>Assemble generated artwork into a silent WebM preview with gentle camera movement. This is not AI image-to-video and has no voiceover.</span></div>
+              <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || !Object.keys(sceneImages).length}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
               <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
               <button className="secondary-btn" type="button" onClick={() => copyPrompt((selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\\n${scene.visual_prompt || ""}`).join("\\n\\n"), "all")}>
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
               </button>
             </div>
-            {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}<div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p>{sceneImages[String(scene.scene_number)] && <><img className="scene-image-preview" src={sceneImages[String(scene.scene_number)]} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/><button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button></>}<button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>{imageBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>} {imageBusy === String(scene.scene_number) ? "Generating…" : sceneImages[String(scene.scene_number)] ? "Regenerate image" : "Generate scene image"}</button><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
+            {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}{renderError && <div className="notice"><AlertCircle size={16}/>{renderError}</div>}<div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p>{sceneImages[String(scene.scene_number)] && <><img className="scene-image-preview" src={sceneImages[String(scene.scene_number)]} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/><button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button></>}<button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>{imageBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>} {imageBusy === String(scene.scene_number) ? "Generating…" : sceneImages[String(scene.scene_number)] ? "Regenerate image" : "Generate scene image"}</button><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
             <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
             <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
             <div className="plan-block"><label>HASHTAGS</label><p>{(selectedPlan.hashtags || []).join(" ")}</p></div>
