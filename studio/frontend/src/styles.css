@@ -28,3 +28,5 @@
 .voiceover-player{display:block;width:100%;height:38px;margin-top:12px;filter:sepia(.18)}
 .voiceover-tools .secondary-btn{min-width:150px}
 @media(max-width:650px){.voiceover-tools .secondary-btn{width:100%}}
+
+.service-warning{flex:1 1 100%;font-size:9px;color:#d8a56b;line-height:1.5;padding:5px 2px}
