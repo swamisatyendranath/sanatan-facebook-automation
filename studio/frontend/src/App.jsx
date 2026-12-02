@@ -205,7 +205,8 @@ function App() {
         body: JSON.stringify({
           prompt: prompt.slice(0, 2048),
           aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9",
-          reference_images: referenceImages
+          reference_images: referenceImages,
+          reference_labels: referenceImageServiceConfigured ? characters.slice(0, 4).map(character => character.display_name) : []
         })
       });
       const data = await response.json();
