@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import base64
+import binascii
+import json
+import uuid
 import json
 import os
 from datetime import datetime, timezone
@@ -420,6 +423,168 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         "model": model,
         "reference_images_used": use_references,
     }
+
+
+class SceneAnimationRequest(BaseModel):
+    image_data: str = Field(min_length=1, max_length=12_000_000)
+    motion_prompt: str = Field(min_length=8, max_length=3000)
+    duration_seconds: float = Field(default=3.5, ge=0.5, le=5.0)
+    seed: int = Field(default=42, ge=0, le=2147483647)
+
+
+@app.post("/api/projects/{project_id}/scenes/{scene_number}/animate")
+async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimationRequest) -> dict:
+    """Run one short image-to-video job on the public Wan 2.2 Gradio Space."""
+    with engine.connect() as connection:
+        project_row = connection.execute(
+            text("SELECT id FROM projects WHERE id = :project_id"),
+            {"project_id": project_id},
+        ).mappings().first()
+    if not project_row:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not payload.image_data.startswith("data:image/") or ";base64," not in payload.image_data:
+        raise HTTPException(status_code=422, detail="Upload a valid scene image before animation.")
+    try:
+        header, encoded = payload.image_data.split(",", 1)
+        mime_type = header[5:].split(";", 1)[0]
+        image_bytes = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(status_code=422, detail="The scene image data is invalid.") from exc
+    if len(image_bytes) > 8_000_000:
+        raise HTTPException(status_code=413, detail="The scene image must be smaller than 8 MB.")
+
+    space_id = os.getenv("HF_VIDEO_SPACE", "zerogpu-aoti/wan2-2-fp8da-aoti-faster").strip()
+    host = space_id.replace("/", "-").replace("_", "-").replace(".", "-").lower()
+    base_url = f"https://{host}.hf.space"
+    headers = {}
+    hf_token = os.getenv("HF_TOKEN", "").strip()
+    if hf_token:
+        headers["Authorization"] = f"Bearer {hf_token}"
+    session_hash = "sanatan" + uuid.uuid4().hex[:20]
+
+    try:
+        async with httpx.AsyncClient(
+            http2=True, timeout=httpx.Timeout(900.0, connect=45.0), follow_redirects=True
+        ) as client:
+            config_response = await client.get(base_url + "/config", headers=headers)
+            config_response.raise_for_status()
+            config = config_response.json()
+            api_prefix = config.get("api_prefix", "/gradio_api")
+            dependency = next(
+                (item for item in config.get("dependencies", []) if item.get("api_name") == "/generate_video"),
+                None,
+            )
+            if dependency is None or dependency.get("id") is None:
+                raise ValueError("The selected Wan Space no longer exposes /generate_video.")
+            upload_response = await client.post(
+                base_url + api_prefix + "/upload",
+                headers=headers,
+                files={"files": (f"scene-{scene_number}.jpg", image_bytes, mime_type)},
+            )
+            upload_response.raise_for_status()
+            uploaded_paths = upload_response.json()
+            if not uploaded_paths:
+                raise ValueError("The Wan Space did not accept the scene image.")
+            image_file = {"path": uploaded_paths[0], "meta": {"_type": "gradio.FileData"}}
+            negative_prompt = (
+                "static image, frozen subject, flicker, jitter, morphing face, changing identity, "
+                "extra limbs, deformed hands, duplicated objects, text, subtitles, watermark, "
+                "sudden scene cut, camera shake"
+            )
+            queue_payload = {
+                "data": [
+                    image_file, payload.motion_prompt, 4, negative_prompt,
+                    payload.duration_seconds, 1, 1, payload.seed, False,
+                ],
+                "fn_index": dependency["id"],
+                "event_data": None,
+                "trigger_id": None,
+                "session_hash": session_hash,
+            }
+            joined = await client.post(
+                base_url + api_prefix + "/queue/join", headers=headers, json=queue_payload
+            )
+            joined.raise_for_status()
+            completed = None
+            async with client.stream(
+                "GET", base_url + api_prefix + "/queue/data",
+                headers=headers, params={"session_hash": session_hash},
+            ) as stream:
+                stream.raise_for_status()
+                async for line in stream.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw:
+                        continue
+                    event = json.loads(raw)
+                    if event.get("msg") == "unexpected_error":
+                        raise RuntimeError(event.get("message", "Wan GPU queue failed."))
+                    if event.get("msg") == "process_completed":
+                        if not event.get("success"):
+                            raise RuntimeError(str(event.get("output", "Wan generation failed."))[:500])
+                        completed = event.get("output", {}).get("data", [])
+                        break
+            if not completed:
+                raise TimeoutError("The Wan queue ended without returning a video.")
+
+            def find_file(value):
+                if isinstance(value, dict):
+                    if value.get("url"):
+                        return value
+                    for nested in value.values():
+                        found = find_file(nested)
+                        if found:
+                            return found
+                elif isinstance(value, list):
+                    for nested in value:
+                        found = find_file(nested)
+                        if found:
+                            return found
+                return None
+
+            video_file = find_file(completed)
+            if not video_file:
+                raise ValueError("Wan completed but did not return an MP4 file.")
+            video_url = video_file["url"]
+            if video_url.startswith("/"):
+                video_url = base_url + video_url
+            elif not video_url.startswith("http"):
+                video_url = base_url + api_prefix + "/file=" + video_url
+            video_response = await client.get(video_url, headers=headers)
+            video_response.raise_for_status()
+            video_bytes = video_response.content
+            if not video_bytes or video_bytes[4:8] != b"ftyp":
+                raise ValueError("Wan returned a file that does not look like a valid MP4.")
+
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (401, 403):
+            detail = "Hugging Face rejected the public Space request. It may require login or its queue may be unavailable."
+        elif status == 429:
+            detail = "Hugging Face free GPU quota or run limit reached. Wait for the quota reset; no paid fallback was used."
+        else:
+            detail = f"Hugging Face Wan Space returned HTTP {status}."
+        raise HTTPException(status_code=503, detail=detail) from exc
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, RuntimeError, TimeoutError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Free AI animation is temporarily unavailable: {str(exc)[:400]}",
+        ) from exc
+
+    return {
+        "project_id": project_id,
+        "scene_number": scene_number,
+        "mime_type": "video/mp4",
+        "video_data": base64.b64encode(video_bytes).decode("ascii"),
+        "provider": "Hugging Face public ZeroGPU",
+        "model": "Wan 2.2 I2V 14B",
+        "duration_seconds": payload.duration_seconds,
+        "fps": 16,
+        "resolution_note": "The public Space resizes the long edge to at most 832 pixels.",
+        "free_queue": True,
+    }
+
 
 class VoiceoverRequest(BaseModel):
     text: str = Field(min_length=1, max_length=24000)
