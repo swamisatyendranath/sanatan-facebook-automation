@@ -105,3 +105,22 @@ class ProductionContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_scene_animation_request_accepts_short_free_clip(self):
+        from app.main import SceneAnimationRequest
+        request = SceneAnimationRequest(
+            image_data="data:image/jpeg;base64,ZmFrZQ==",
+            motion_prompt="The lamp flame flickers and smoke curls upward.",
+            duration_seconds=3.5,
+        )
+        self.assertEqual(request.duration_seconds, 3.5)
+
+    def test_scene_animation_request_rejects_longer_than_public_space_limit(self):
+        from app.main import SceneAnimationRequest
+        with self.assertRaises(ValidationError):
+            SceneAnimationRequest(
+                image_data="data:image/jpeg;base64,ZmFrZQ==",
+                motion_prompt="The lamp flame flickers and smoke curls upward.",
+                duration_seconds=8,
+            )
