@@ -107,3 +107,12 @@ Keep `CLOUDFLARE_IMAGE_MODEL` as `@cf/black-forest-labs/flux-1-schnell` for ordi
 The character sheet is a visual guide, not a guarantee of identical faces. Provider conditioning improves continuity but can still vary between generations. Keep the approved reference image and review each scene.
 
 Official model documentation: https://developers.cloudflare.com/workers-ai/models/flux-2-klein-4b/ and https://developers.cloudflare.com/changelog/post/2026-01-15-flux-2-klein-4b-workers-ai/.
+
+
+## Free AI image-to-video prototype (Wan 2.2)
+
+The Studio now has an optional per-scene **Animate image with AI** action. It submits the selected still image and the scene's motion prompt to the public Hugging Face Space `zerogpu-aoti/wan2-2-fp8da-aoti-faster`, which runs Wan 2.2 I2V 14B. The initial proof-of-concept is limited to a 3.5-second clip (the provider supports up to about 5 seconds in this Space), 16 fps, with the provider resizing the long edge to at most 832 pixels. The returned MP4 is stored in this browser's IndexedDB and can be downloaded from the scene card.
+
+This is a best-effort public free queue, not guaranteed infrastructure. It can be busy, quota-limited, temporarily unavailable, or changed by the Space owner. The backend keeps each Gradio upload/queue/result/download sequence on one HTTP/2 client connection to reduce cross-replica session failures. A failed AI video request does not delete the source still image and does not fall back to paid services. Optional `HF_TOKEN` can be configured privately in Render to use the user's own Hugging Face quota; it is not required for public access and must never be placed in frontend code.
+
+The first test should be one scene, not a whole film. A successful result is genuine generated motion, not the browser pan/zoom draft. The public Space currently outputs around 832px maximum long edge at 16 fps, so this is a motion proof, not a 1080p/4K master. Sources: [Hugging Face Space API documentation](https://huggingface.co/docs/hub/spaces-api-endpoints), [Wan 2.2 Space source](https://huggingface.co/spaces/zerogpu-aoti/wan2-2-fp8da-aoti-faster/raw/main/app.py), and [community measurement of public Wan queues](https://huggingface.co/blog/Jacob123222/image-to-video-huggingface).
