@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 from datetime import datetime, timezone
@@ -264,3 +265,88 @@ async def generate_project_plan(project_id: str) -> dict:
             {"project_id": project_id},
         )
     return {"plan": plan, "created_at": created_at}
+
+
+class SceneImageRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2048)
+    aspect_ratio: Literal["9:16", "16:9"] = "9:16"
+
+
+@app.get("/api/media/status")
+def media_status() -> dict:
+    return {
+        "image_generation_configured": bool(
+            os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN")
+        ),
+        "provider": "Cloudflare Workers AI",
+        "model": os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"),
+        "video_rendering": "not_configured",
+    }
+
+
+@app.post("/api/projects/{project_id}/scenes/{scene_number}/image")
+async def generate_scene_image(project_id: str, scene_number: int, payload: SceneImageRequest) -> dict:
+    account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    if not account_id or not api_token:
+        raise HTTPException(
+            status_code=503,
+            detail="Free image generation is not connected yet. Add CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN to the Render environment.",
+        )
+    with engine.connect() as connection:
+        project_row = connection.execute(
+            text("SELECT id, format FROM projects WHERE id = :project_id"),
+            {"project_id": project_id},
+        ).mappings().first()
+    if not project_row:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell").strip()
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+    prompt = payload.prompt.strip()
+    ratio_instruction = "Compose for a vertical 9:16 frame." if payload.aspect_ratio == "9:16" else "Compose for a horizontal 16:9 frame."
+    request_body = {"prompt": f"{prompt}\n\n{ratio_instruction} Premium cinematic devotional documentary artwork, intricate details, realistic lighting, no text, no watermark.", "steps": 4}
+    try:
+        async with httpx.AsyncClient(timeout=180) as client:
+            response = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {api_token}", "Content-Type": "application/json"},
+                json=request_body,
+            )
+            response.raise_for_status()
+        content_type = response.headers.get("content-type", "image/jpeg")
+        if "application/json" in content_type:
+            data = response.json()
+            encoded = data.get("result", {}).get("image") or data.get("image")
+            if not encoded:
+                raise ValueError("Cloudflare returned no image data.")
+            image_b64 = encoded
+            content_type = "image/jpeg"
+        else:
+            image_b64 = base64.b64encode(response.content).decode("ascii")
+        if not image_b64:
+            raise ValueError("Cloudflare returned an empty image.")
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        try:
+            details = exc.response.text[:400]
+        except Exception:
+            details = ""
+        if status == 429:
+            detail = "Cloudflare free daily image quota or rate limit reached. Try again after the quota resets."
+        elif status in (401, 403):
+            detail = f"Cloudflare token permission error ({status}). Check that the token has Workers AI Read permission. {details}".strip()
+        else:
+            detail = f"Cloudflare image generation failed (HTTP {status}). {details}".strip()
+        raise HTTPException(status_code=502, detail=detail[:700]) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"Image response could not be processed: {type(exc).__name__}.") from exc
+
+    return {
+        "project_id": project_id,
+        "scene_number": scene_number,
+        "mime_type": content_type,
+        "image_data": image_b64,
+        "provider": "Cloudflare Workers AI",
+        "model": model,
+    }
