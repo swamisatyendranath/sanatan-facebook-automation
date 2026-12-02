@@ -10,7 +10,9 @@ A free-first, installable web app for planning devotional videos and managing pr
 - Project brief saving plus optional Gemini script/storyboard generation (requires a user-supplied Render secret)
 - Cloudflare Workers AI scene-image generation endpoint (requires user-created free-tier account/token)
 - Generated scene images are returned to the browser session; persistent media storage and MP4 rendering are still pending
-- True AI image-to-video animation and automatic voiceover are not connected yet
+- Gemini TTS voiceover generation for Hindi, English and Hinglish (uses the existing Gemini API key; free-tier quota applies)
+- Browser-side cinematic WebM assembly with optional narration audio track; this is image animation/editing, not generative AI image-to-video
+- True AI image-to-video animation and MP4 export are not connected yet
 - No automatic Facebook/YouTube publishing
 
 ## Deploy the backend (free-first test setup)
@@ -74,3 +76,11 @@ Open the Vite URL shown in the terminal. The frontend expects the API at `http:/
 Cloudflare Workers AI currently documents a free allocation of 10,000 Neurons per day; actual image count depends on model usage and the free allocation can be exhausted. Requests then fail until the daily reset. No paid upgrade is required for the free allocation. See https://developers.cloudflare.com/workers-ai/platform/pricing/ and https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/.
 
 Generated images are currently held in browser memory only. Reloading or closing the project can clear them. This stage does not yet create an MP4, synthesize narration, or perform true AI image-to-video animation. Do not describe the output as a finished video until those stages are implemented.
+
+## Voiceover and cinematic draft export
+
+The project workspace can generate a WAV narration using the Gemini 3.8 Flash-Lite TTS model and the existing backend-only `GEMINI_API_KEY`. Hindi, English and Hinglish narration are supported by the model. The default voice is Gacrux, with a warm, mature documentary-narrator direction. The generated WAV is stored in the browser's IndexedDB for that project and can be downloaded separately.
+
+The pricing page currently lists free-tier input and audio output for Gemini 3.8 Flash-Lite TTS. Free-tier availability, rate limits and model access are controlled by Google and may change; requests stop with a quota error rather than silently switching to a paid provider. Google notes that free-tier content may be used to improve its products. Do not submit confidential narration. Check the live [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing) before use.
+
+The **Render cinematic draft** control assembles available scene stills into a 720p vertical or 1280x720 landscape WebM using browser Canvas/MediaRecorder, with gentle pan/zoom. If a voiceover has been generated, the browser attempts to include it as an audio track. This is not true AI image-to-video. MP4 export, soundtrack library/mixing and guaranteed Android-browser compatibility are still pending. Download the WAV and WebM drafts before clearing browser data.
