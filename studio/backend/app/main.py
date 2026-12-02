@@ -353,8 +353,12 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
     try:
         async with httpx.AsyncClient(timeout=180) as client:
             if use_references:
+                reference_instructions = " ".join(
+                    f"Image {index} is the canonical character reference for {label}."
+                    for index, label in enumerate(payload.reference_labels[:len(payload.reference_images)])
+                )
                 form_data = {
-                    "prompt": full_prompt + "\nPreserve the identity of the supplied character reference image(s). Do not redesign face, costume, crown or ornaments.",
+                    "prompt": full_prompt + "\nUse the supplied reference images as identity anchors. " + reference_instructions + " Preserve each character's own face, costume, crown and ornaments; do not merge identities.",
                     "width": "1024" if payload.aspect_ratio == "16:9" else "768",
                     "height": "768" if payload.aspect_ratio == "16:9" else "1024",
                 }
