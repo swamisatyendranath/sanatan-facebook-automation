@@ -50,7 +50,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip().rstrip("/") for origin in allowed_origins if origin.strip()],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type"],
 )
 
@@ -111,6 +111,16 @@ def list_projects() -> dict:
             text("SELECT * FROM projects ORDER BY created_at DESC LIMIT 100")
         ).mappings().all()
     return {"projects": [dict(row) for row in rows]}
+
+
+@app.delete("/api/projects")
+def delete_all_projects() -> dict:
+    """Permanently remove every saved Studio project and its script plan."""
+    with engine.begin() as connection:
+        project_count = connection.execute(text("SELECT COUNT(*) FROM projects")).scalar_one()
+        connection.execute(text("DELETE FROM project_plans"))
+        connection.execute(text("DELETE FROM projects"))
+    return {"deleted": int(project_count), "message": "All Studio projects and plans were deleted."}
 
 
 @app.post("/api/projects", status_code=201)
