@@ -240,7 +240,29 @@ function App() {
           const dw = img.width * scale, dh = img.height * scale;
           ctx.fillStyle = "#080707"; ctx.fillRect(0, 0, width, height);
           ctx.drawImage(img, (width - dw) / 2 - (t - 0.5) * 24, (height - dh) / 2, dw, dh);
-          setRenderProgress(Math.round(((index + t) / loaded.length) * 100));
+          const sceneText = String(loaded[index].scene.on_screen_text || "").trim();
+          const shade = ctx.createLinearGradient(0, height - 300, 0, height);
+          shade.addColorStop(0, "rgba(0,0,0,0)");
+          shade.addColorStop(0.35, "rgba(0,0,0,0.62)");
+          shade.addColorStop(1, "rgba(0,0,0,0.88)");
+          ctx.fillStyle = shade; ctx.fillRect(0, height - 300, width, 300);
+          ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.font = "600 18px sans-serif"; ctx.fillStyle = "#d8b66f";
+          ctx.fillText("SANATAN KA RAHASYA", width / 2, 54);
+          if (sceneText) {
+            ctx.font = "600 30px 'Noto Sans Devanagari', sans-serif";
+            ctx.fillStyle = "#fff4df";
+            const words = sceneText.split(/\\s+/);
+            const lines = []; let line = "";
+            for (const word of words) {
+              const candidate = line ? line + " " + word : word;
+              if (candidate.length > 27 && line) { lines.push(line); line = word; }
+              else line = candidate;
+            }
+            if (line) lines.push(line);
+            lines.slice(0, 3).forEach((caption, lineIndex) => ctx.fillText(caption, width / 2, height - 145 + lineIndex * 42, width - 70));
+          }
+          if (Math.round(t * 100) % 10 === 0) setRenderProgress(Math.round(((index + t) / loaded.length) * 100));
           await new Promise(resolve => requestAnimationFrame(resolve));
         }
       }
