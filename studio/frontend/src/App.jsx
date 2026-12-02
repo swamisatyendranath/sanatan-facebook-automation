@@ -1,0 +1,195 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
+  LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone,
+  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X
+} from "lucide-react";
+
+const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+
+const initialForm = {
+  title: "",
+  topic: "",
+  format: "reel",
+  language: "Hindi",
+  style: "Cinematic devotional documentary",
+  duration: "60"
+};
+
+function App() {
+  const [form, setForm] = useState(initialForm);
+  const [projects, setProjects] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [apiState, setApiState] = useState("checking");
+  const [mobileNav, setMobileNav] = useState(false);
+  const [active, setActive] = useState("create");
+
+  const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
+
+  async function loadProjects() {
+    try {
+      const response = await fetch(`${API}/api/projects`);
+      if (!response.ok) throw new Error("API unavailable");
+      const data = await response.json();
+      setProjects(data.projects || []);
+      setApiState("online");
+    } catch {
+      setApiState("offline");
+    }
+  }
+
+  useEffect(() => { loadProjects(); }, []);
+
+  async function createProject(event) {
+    event.preventDefault();
+    if (!form.topic.trim()) {
+      setNotice("Please enter a video topic first.");
+      return;
+    }
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch(`${API}/api/projects`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: form.title.trim() || form.topic.trim(),
+          topic: form.topic.trim(),
+          format: form.format,
+          language: form.language,
+          style: form.style,
+          duration_seconds: Number(form.duration)
+        })
+      });
+      if (!response.ok) throw new Error("Could not save the project. Check that the backend is running.");
+      const data = await response.json();
+      setProjects(current => [data.project, ...current]);
+      setNotice("Project brief saved. AI generation will be connected in the next build stage.");
+      setForm(initialForm);
+      setActive("projects");
+    } catch (error) {
+      setNotice(error.message || "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const nav = [
+    { id: "create", label: "Create video", icon: WandSparkles },
+    { id: "projects", label: "My projects", icon: FolderOpen },
+    { id: "pipeline", label: "Production pipeline", icon: Layers3 }
+  ];
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
+        <div className="brand">
+          <div className="brand-mark">ॐ</div>
+          <div><strong>SANATAN AI</strong><span>VIDEO STUDIO</span></div>
+          <button className="icon-btn close-nav" onClick={() => setMobileNav(false)} aria-label="Close menu"><X size={18}/></button>
+        </div>
+        <div className="workspace-label">WORKSPACE</div>
+        <nav>
+          {nav.map(item => {
+            const Icon = item.icon;
+            return <button key={item.id} className={`nav-item ${active === item.id ? "active" : ""}`} onClick={() => {setActive(item.id);setMobileNav(false);}}>
+              <Icon size={18}/><span>{item.label}</span>
+            </button>;
+          })}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="plan-card">
+            <div className="plan-icon"><Sparkles size={17}/></div>
+            <strong>Free-first studio</strong>
+            <p>Paid generation stays off until you approve it.</p>
+          </div>
+          <div className="connection"><span className={`status-dot ${apiState}`}></span><span>{apiState === "online" ? "Studio engine connected" : apiState === "checking" ? "Connecting…" : "Backend not connected"}</span></div>
+        </div>
+      </aside>
+
+      {mobileNav && <button className="scrim" onClick={() => setMobileNav(false)} aria-label="Close navigation"/>}
+
+      <main className="main">
+        <header className="topbar">
+          <button className="icon-btn menu-btn" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20}/></button>
+          <div className="breadcrumb">Workspace <span>/</span> <b>{nav.find(n => n.id === active)?.label}</b></div>
+          <div className="topbar-right"><span className="private-pill"><span/> PRIVATE WORKSPACE</span><div className="avatar">S</div></div>
+        </header>
+
+        {active === "create" && <section className="content">
+          <div className="hero-row">
+            <div><div className="eyebrow"><span/> YOUR DEVOTIONAL PRODUCTION DESK</div><h1>Bring your stories<br/><em>to life.</em></h1><p className="hero-copy">Create cinematic Sanatan content with one organised production workflow.</p></div>
+            <div className="hero-art"><div className="orbit orbit-one"></div><div className="orbit orbit-two"></div><div className="hero-symbol">ॐ</div><div className="hero-glow"></div></div>
+          </div>
+
+          <div className="section-heading"><div><h2>Start a new production</h2><p>Set your creative direction. You can refine every scene later.</p></div><span className="step-tag">01 <i/> PROJECT BRIEF</span></div>
+
+          <form className="create-grid" onSubmit={createProject}>
+            <div className="form-panel">
+              <label className="field-label">VIDEO TOPIC</label>
+              <input className="text-input topic-input" value={form.topic} onChange={e => setForm({...form, topic:e.target.value})} placeholder="e.g. The divine childhood of Lord Ganesha" />
+              <label className="field-label">PROJECT NAME <span>OPTIONAL</span></label>
+              <input className="text-input" value={form.title} onChange={e => setForm({...form, title:e.target.value})} placeholder="Give your production a name" />
+
+              <div className="field-label format-label">OUTPUT FORMAT</div>
+              <div className="format-options">
+                <button type="button" className={`format-card ${form.format === "reel" ? "selected" : ""}`} onClick={() => setForm({...form,format:"reel"})}>
+                  <div className="format-icon"><Smartphone size={19}/></div><div><strong>Reels & Shorts</strong><small>9:16 · Vertical</small></div><span className="radio-dot"></span>
+                </button>
+                <button type="button" className={`format-card ${form.format === "youtube" ? "selected" : ""}`} onClick={() => setForm({...form,format:"youtube"})}>
+                  <div className="format-icon"><Youtube size={19}/></div><div><strong>YouTube video</strong><small>16:9 · Landscape</small></div><span className="radio-dot"></span>
+                </button>
+              </div>
+
+              <div className="two-fields">
+                <div><label className="field-label">LANGUAGE</label><select className="text-input" value={form.language} onChange={e => setForm({...form,language:e.target.value})}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
+                <div><label className="field-label">DURATION</label><select className="text-input" value={form.duration} onChange={e => setForm({...form,duration:e.target.value})}><option value="30">30 seconds</option><option value="60">60 seconds</option><option value="180">3 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="900">15 minutes</option></select></div>
+              </div>
+              <label className="field-label">VISUAL DIRECTION</label>
+              <select className="text-input" value={form.style} onChange={e => setForm({...form,style:e.target.value})}>
+                <option>Cinematic devotional documentary</option><option>Mythological TV series style</option><option>Photorealistic divine imagery</option><option>Traditional Indian miniature art</option><option>Spiritual educational explainer</option>
+              </select>
+              <div className="form-footer"><span><CheckCircle2 size={15}/> No paid generation is triggered</span><button className="primary-btn" type="submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={17}/> : <Plus size={17}/>} Create project</button></div>
+              {notice && <div className="notice"><AlertCircle size={16}/>{notice}</div>}
+            </div>
+
+            <div className="side-panel">
+              <div className="preview-label">YOUR PRODUCTION SETTINGS</div>
+              <div className="preview-card">
+                <div className="preview-art"><div className="preview-mandala">✺</div><div className="preview-center">ॐ</div><div className="preview-caption">SANATAN STORIES</div></div>
+                <div className="preview-meta"><span>OUTPUT PRESET</span><strong>{formatLabel}</strong></div>
+                <div className="preview-meta"><span>LANGUAGE</span><strong>{form.language}</strong></div>
+                <div className="preview-meta"><span>VISUAL STYLE</span><strong>{form.style}</strong></div>
+              </div>
+              <div className="note-card"><Sparkles size={17}/><div><strong>Automatic, with your approval</strong><p>The studio will prepare scripts, scenes, visuals, voice and editing jobs. You stay in control of final exports.</p></div></div>
+            </div>
+          </form>
+        </section>}
+
+        {active === "projects" && <section className="content">
+          <div className="page-heading"><div className="eyebrow"><span/> YOUR WORKSPACE</div><h1>My <em>projects.</em></h1><p>Every production brief, in one place.</p></div>
+          {projects.length === 0 ? <div className="empty-state"><Film size={34}/><h3>No projects yet</h3><p>Your saved video projects will appear here.</p><button className="primary-btn" onClick={() => setActive("create")}><Plus size={16}/> Create your first project</button></div> :
+            <div className="project-list">{projects.map(project => <article className="project-row" key={project.id}><div className="project-thumb"><Clapperboard size={22}/></div><div className="project-info"><strong>{project.title}</strong><span>{project.topic}</span><small>{project.language} · {project.format === "reel" ? "9:16 Reel" : "16:9 YouTube"} · {project.duration_seconds}s</small></div><span className="draft-status"><Clock3 size={13}/> Brief saved</span></article>)}</div>}
+        </section>}
+
+        {active === "pipeline" && <section className="content">
+          <div className="page-heading"><div className="eyebrow"><span/> PRODUCTION ENGINE</div><h1>The creative <em>pipeline.</em></h1><p>Each stage will become an independently testable module.</p></div>
+          <div className="pipeline-list">
+            {[
+              [WandSparkles,"01","Script & storyboard","Gemini prompt planning · not connected yet"],
+              [Image,"02","Scene artwork","Image provider adapter · awaiting selection"],
+              [Film,"03","Video animation","Flow-assisted/manual handoff first"],
+              [AudioLines,"04","Voice & sound","TTS provider adapter · awaiting selection"],
+              [Clapperboard,"05","Assembly & export","FFmpeg render worker · next milestone"]
+            ].map(([Icon,num,title,desc]) => <div className="pipeline-row" key={num}><div className="pipeline-number">{num}</div><div className="pipeline-icon"><Icon size={19}/></div><div className="pipeline-text"><strong>{title}</strong><span>{desc}</span></div><span className="planned">PLANNED</span></div>)}
+          </div>
+        </section>}
+
+        <footer className="footer"><span>© SANATAN AI VIDEO STUDIO</span><span>BUILT FOR DEVOTIONAL STORYTELLING</span></footer>
+      </main>
+    </div>
+  );
+}
+
+export default App;
