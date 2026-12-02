@@ -8,7 +8,9 @@ A free-first, installable web app for planning devotional videos and managing pr
 - PostgreSQL support for a Neon database; SQLite remains available for local development
 - Reels (9:16) and YouTube (16:9) project presets
 - Project brief saving plus optional Gemini script/storyboard generation (requires a user-supplied Render secret)
-- Image/video generation providers and FFmpeg worker are not connected yet
+- Cloudflare Workers AI scene-image generation endpoint (requires user-created free-tier account/token)
+- Generated scene images are returned to the browser session; persistent media storage and MP4 rendering are still pending
+- True AI image-to-video animation and automatic voiceover are not connected yet
 - No automatic Facebook/YouTube publishing
 
 ## Deploy the backend (free-first test setup)
@@ -56,3 +58,19 @@ Open the Vite URL shown in the terminal. The frontend expects the API at `http:/
 - Never put API keys or database connection strings in frontend code or committed files.
 - Keep paid generation providers disabled until explicitly approved.
 - Script/storyboard generation is an explicit button action and uses the Gemini API key stored on the backend. It does not generate images/videos or publish content. Image/video providers and paid media generation remain disabled.
+
+
+## Enable free-tier scene image generation
+
+1. Create or sign in to a Cloudflare account: https://dash.cloudflare.com/
+2. Open **Workers & Pages → AI → Workers AI** and use the **Use REST API / Create API Token** flow.
+3. Copy the Account ID and create a token with **Workers AI Read** permission only.
+4. In Render → your Sanatan Video Studio API service → Environment, add:
+   - `CLOUDFLARE_ACCOUNT_ID`
+   - `CLOUDFLARE_API_TOKEN`
+   - optionally `CLOUDFLARE_IMAGE_MODEL` = `@cf/black-forest-labs/flux-1-schnell`
+5. Save changes and wait for Render to redeploy. Never paste the token into GitHub or this chat.
+
+Cloudflare Workers AI currently documents a free allocation of 10,000 Neurons per day; actual image count depends on model usage and the free allocation can be exhausted. Requests then fail until the daily reset. No paid upgrade is required for the free allocation. See https://developers.cloudflare.com/workers-ai/platform/pricing/ and https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/.
+
+Generated images are currently held in browser memory only. Reloading or closing the project can clear them. This stage does not yet create an MP4, synthesize narration, or perform true AI image-to-video animation. Do not describe the output as a finished video until those stages are implemented.
