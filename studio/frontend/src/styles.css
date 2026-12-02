@@ -37,3 +37,8 @@
 .mp4-progress-copy strong{color:var(--gold);font-variant-numeric:tabular-nums}
 .mp4-progress-track{height:7px;border-radius:99px;background:#29272a;overflow:hidden}
 .mp4-progress-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#9d783d,#e0c17b);transition:width .25s ease}
+
+
+.scene-ai-video { margin-top: 14px; padding: 10px; border: 1px solid rgba(202,165,105,.28); border-radius: 12px; background: rgba(15,18,24,.7); }
+.scene-ai-video video { display: block; width: 100%; max-height: 520px; object-fit: contain; border-radius: 8px; background: #050505; }
+.scene-ai-video small { display: block; margin-top: 6px; color: #a9a4a0; font-size: 11px; line-height: 1.4; }
