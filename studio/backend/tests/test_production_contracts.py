@@ -103,10 +103,6 @@ class ProductionContractTests(unittest.TestCase):
             SceneImageRequest(prompt="test", reference_images=["https://example.com/image.jpg"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_scene_animation_request_accepts_short_free_clip(self):
         from app.main import SceneAnimationRequest
         request = SceneAnimationRequest(
@@ -124,3 +120,7 @@ if __name__ == "__main__":
                 motion_prompt="The lamp flame flickers and smoke curls upward.",
                 duration_seconds=8,
             )
+
+
+if __name__ == "__main__":
+    unittest.main()
