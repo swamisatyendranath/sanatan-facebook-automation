@@ -1,0 +1,66 @@
+name: Build Sanatan AI Studio Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - premium-upgrade
+    paths:
+      - "studio/frontend/**"
+      - ".github/workflows/studio-android.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout premium-upgrade
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: studio/frontend/package-lock.json
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install dependencies
+        working-directory: studio/frontend
+        run: npm install
+
+      - name: Build app web assets
+        working-directory: studio/frontend
+        env:
+          CAPACITOR_BUILD: "true"
+          VITE_API_BASE_URL: https://sanatan-facebook-automation.onrender.com
+        run: npm run build
+
+      - name: Generate Android project
+        working-directory: studio/frontend
+        run: npx cap add android
+
+      - name: Sync Android project
+        working-directory: studio/frontend
+        run: npx cap sync android
+
+      - name: Build debug APK
+        working-directory: studio/frontend/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sanatan-AI-Studio-Android-APK
+          path: studio/frontend/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
