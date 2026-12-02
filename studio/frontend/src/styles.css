@@ -19,3 +19,7 @@
 .prompt-label-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .prompt-label-row label{margin:5px 0!important}
 @media(max-width:650px){.visual-tools{align-items:stretch}.visual-tools .secondary-btn{width:100%}}
+
+.scene-image-preview{display:block;width:100%;aspect-ratio:9/16;max-height:420px;object-fit:cover;border:1px solid #5a482c;border-radius:9px;background:#0b0b0d}
+.scene-generate-btn{width:100%;margin:2px 0 8px;min-height:36px}
+.scene-card .scene-generate-btn:disabled{opacity:.65;cursor:wait}
