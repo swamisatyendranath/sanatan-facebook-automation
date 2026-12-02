@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "Sanatan AI Video Studio",
+  "short_name": "Sanatan Studio",
+  "description": "Create and manage devotional video projects.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0b0d",
+  "theme_color": "#0b0b0d",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
