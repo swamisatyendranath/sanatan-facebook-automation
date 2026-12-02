@@ -7,7 +7,8 @@ A free-first, installable web app for planning devotional videos and managing pr
 - FastAPI backend, deployable to Render
 - PostgreSQL support for a Neon database; SQLite remains available for local development
 - Reels (9:16) and YouTube (16:9) project presets
-- Project brief saving only; AI generation providers and FFmpeg worker are not connected yet
+- Project brief saving plus optional Gemini script/storyboard generation (requires a user-supplied Render secret)
+- Image/video generation providers and FFmpeg worker are not connected yet
 - No automatic Facebook/YouTube publishing
 
 ## Deploy the backend (free-first test setup)
@@ -25,10 +26,11 @@ The Render free web service sleeps after 15 minutes without traffic and can take
 ## Connect the frontend
 
 After the backend is live:
-1. In GitHub, open repository **Settings → Secrets and variables → Actions → Variables**.
-2. Add a repository variable named `STUDIO_API_URL` with the backend base URL, e.g. `https://your-service.onrender.com` (no trailing slash).
-3. Open Actions → **Deploy Sanatan Video Studio** → **Run workflow** on `premium-upgrade`.
-4. Once the deployment succeeds, reload the GitHub Pages app. The status should change to **Studio engine connected**.
+1. In Render Dashboard, open the backend service → Environment. Add `GEMINI_API_KEY` with your Google AI Studio API key. Optionally add `GEMINI_MODEL` with `gemini-2.5-flash`. Never paste the key into GitHub or the browser app. Check Google AI Studio pricing/quota before using the key; generation may be subject to account limits or charges.
+2. In GitHub, open repository **Settings → Secrets and variables → Actions → Variables**.
+3. Add a repository variable named `STUDIO_API_URL` with the backend base URL, e.g. `https://your-service.onrender.com` (no trailing slash).
+4. Open Actions → **Deploy Sanatan Video Studio** → **Run workflow** on `premium-upgrade`.
+5. Once the deployment succeeds, reload the GitHub Pages app. The status should change to **Studio engine connected**.
 
 ## Local development
 
@@ -53,4 +55,4 @@ Open the Vite URL shown in the terminal. The frontend expects the API at `http:/
 ## Safety and cost controls
 - Never put API keys or database connection strings in frontend code or committed files.
 - Keep paid generation providers disabled until explicitly approved.
-- The first milestone only saves project briefs; it does not generate or publish content.
+- Script/storyboard generation is an explicit button action and uses the Gemini API key stored on the backend. It does not generate images/videos or publish content. Image/video providers and paid media generation remain disabled.
