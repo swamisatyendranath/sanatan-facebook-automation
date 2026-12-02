@@ -1,5 +1,5 @@
 from pydantic import ValidationError
-import pytest
+import unittest
 
 from app.production_contracts import (
     CharacterBible, ProductionDirectorPlan, SceneManifest, VoiceSegment
@@ -28,7 +28,8 @@ def scene(number=1, character_ids=None):
     )
 
 
-def test_plan_accepts_character_and_unique_scenes():
+class ProductionContractTests(unittest.TestCase):
+    def test_plan_accepts_character_and_unique_scenes(self):
     plan = ProductionDirectorPlan(
         title="Kaal Bhairav",
         target_duration_seconds=30,
@@ -39,11 +40,11 @@ def test_plan_accepts_character_and_unique_scenes():
         character_bibles=[character()],
         scenes=[scene(1), scene(2)],
     )
-    assert len(plan.scenes) == 2
+        self.assertEqual(len(plan.scenes), 2)
 
 
-def test_plan_rejects_duplicate_scene_numbers():
-    with pytest.raises(ValidationError):
+    def test_plan_rejects_duplicate_scene_numbers(self):
+    with self.assertRaises(ValidationError):
         ProductionDirectorPlan(
             title="Kaal Bhairav",
             target_duration_seconds=30,
@@ -56,7 +57,7 @@ def test_plan_rejects_duplicate_scene_numbers():
         )
 
 
-def test_plan_rejects_unknown_character_id():
+    def test_plan_rejects_unknown_character_id(self):
     with pytest.raises(ValidationError):
         ProductionDirectorPlan(
             title="Kaal Bhairav",
@@ -70,7 +71,7 @@ def test_plan_rejects_unknown_character_id():
         )
 
 
-def test_user_voice_requires_consent():
+    def test_user_voice_requires_consent(self):
     with pytest.raises(ValidationError):
         VoiceSegment(
             segment_id="v1",
@@ -81,7 +82,7 @@ def test_user_voice_requires_consent():
         )
 
 
-def test_offscreen_narration_cannot_request_lip_sync():
+    def test_offscreen_narration_cannot_request_lip_sync(self):
     with pytest.raises(ValidationError):
         VoiceSegment(
             segment_id="v1",
@@ -90,3 +91,7 @@ def test_offscreen_narration_cannot_request_lip_sync():
             role="narration",
             requires_lip_sync=True,
         )
+
+
+if __name__ == "__main__":
+    unittest.main()
