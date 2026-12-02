@@ -76,6 +76,9 @@ function App() {
   const [renderBusy, setRenderBusy] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
   const [renderError, setRenderError] = useState("");
+  const [webmBlob, setWebmBlob] = useState(null);
+  const [mp4Busy, setMp4Busy] = useState(false);
+  const [mp4Progress, setMp4Progress] = useState(0);
   const [voiceoverUrl, setVoiceoverUrl] = useState("");
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceError, setVoiceError] = useState("");
@@ -243,6 +246,7 @@ function App() {
       recorder.stop(); await stopped;
       if (audioContext) await audioContext.close();
       const blob = new Blob(chunks, { type: mimeType });
+      setWebmBlob(blob);
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -252,6 +256,38 @@ function App() {
       setRenderProgress(100);
     } catch (error) { setRenderError(error.message || "Could not render the video draft."); }
     finally { if (stream) stream.getTracks().forEach(track => track.stop()); setRenderBusy(false); }
+  }
+
+  async function convertDraftToMp4() {
+    if (!webmBlob) { setRenderError("Render a cinematic WebM draft first."); return; }
+    setMp4Busy(true); setMp4Progress(0); setRenderError("");
+    let ffmpeg;
+    try {
+      const [{ FFmpeg }, { fetchFile, toBlobURL }] = await Promise.all([import("@ffmpeg/ffmpeg"), import("@ffmpeg/util")]);
+      ffmpeg = new FFmpeg();
+      ffmpeg.on("progress", ({ progress }) => setMp4Progress(Math.max(0, Math.min(100, Math.round(progress * 100)))));
+      const baseURL = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+      await ffmpeg.load({
+        coreURL: await toBlobURL(baseURL + "/ffmpeg-core.js", "text/javascript"),
+        wasmURL: await toBlobURL(baseURL + "/ffmpeg-core.wasm", "application/wasm")
+      });
+      await ffmpeg.writeFile("sanatan-input.webm", await fetchFile(webmBlob));
+      await ffmpeg.exec(["-i", "sanatan-input.webm", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "sanatan-output.mp4"]);
+      const output = await ffmpeg.readFile("sanatan-output.mp4");
+      const mp4 = new Blob([output.buffer], { type: "video/mp4" });
+      const url = URL.createObjectURL(mp4);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = (selectedProject.title || "sanatan-video").replace(/[^a-z0-9-]/gi, "-").toLowerCase() + ".mp4";
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      setMp4Progress(100);
+    } catch (error) {
+      setRenderError("MP4 conversion failed: " + (error.message || "browser memory or codec limitation") + ". Try a shorter draft on desktop Chrome.");
+    } finally {
+      if (ffmpeg) ffmpeg.terminate();
+      setMp4Busy(false);
+    }
   }
 
   async function copyPrompt(text, label) {
@@ -430,8 +466,9 @@ function App() {
             </div>
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
             <div className="visual-tools">
-              <div><strong>Stage 2 · Scene artwork & cinematic draft</strong><span>Assemble generated artwork into a silent WebM preview with gentle camera movement. This is not AI image-to-video and has no voiceover.</span></div>
+              <div><strong>Stage 2 · Scene artwork & cinematic draft</strong><span>Assemble generated artwork into a cinematic WebM draft with gentle camera movement and optional narration. MP4 conversion runs locally in your browser.</span></div>
               <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || !Object.keys(sceneImages).length}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
+              <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
               <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
               <button className="secondary-btn" type="button" onClick={() => copyPrompt((selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\\n${scene.visual_prompt || ""}`).join("\\n\\n"), "all")}>
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
