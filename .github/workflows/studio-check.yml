@@ -38,4 +38,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - run: pip install -r studio/backend/requirements.txt
       - run: python -m compileall -q studio/backend/app
+      - run: python -c "from studio.backend.app.main import app; print(app.title)"
