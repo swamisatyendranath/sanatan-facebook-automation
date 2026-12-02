@@ -72,6 +72,8 @@ function App() {
   const [copiedPrompt, setCopiedPrompt] = useState("");
   const [sceneImages, setSceneImages] = useState({});
   const [imageBusy, setImageBusy] = useState("");
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [imageServiceConfigured, setImageServiceConfigured] = useState(null);
   const [imageError, setImageError] = useState("");
   const [renderBusy, setRenderBusy] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
@@ -92,6 +94,7 @@ function App() {
       const data = await response.json();
       setProjects(data.projects || []);
       setApiState("online");
+      try { const statusResponse = await fetch(API + "/api/media/status"); if (statusResponse.ok) setImageServiceConfigured((await statusResponse.json()).image_generation_configured === true); } catch { setImageServiceConfigured(false); }
     } catch {
       setApiState("offline");
     }
@@ -145,12 +148,10 @@ function App() {
   }
 
   async function generateAllSceneImages() {
-    if (!selectedPlan?.scenes?.length) return;
-    setImageError("");
-    for (const scene of selectedPlan.scenes) {
-      const ok = await generateSceneImage(scene);
-      if (!ok) break;
-    }
+    if (!selectedPlan?.scenes?.length || batchBusy) return;
+    setBatchBusy(true); setImageError("");
+    try { for (const scene of selectedPlan.scenes) { const ok = await generateSceneImage(scene); if (!ok) break; } }
+    finally { setBatchBusy(false); }
   }
 
   function downloadSceneImage(scene) {
@@ -210,6 +211,7 @@ function App() {
           audioElement.load();
         });
         const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) throw new Error("This browser cannot combine narration audio. Use a recent Chrome browser.");
         if (AudioContextClass) {
           audioContext = new AudioContextClass();
           await audioContext.resume();
@@ -467,6 +469,8 @@ function App() {
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
             <div className="visual-tools">
               <div><strong>Stage 2 · Scene artwork & cinematic draft</strong><span>Assemble generated artwork into a cinematic WebM draft with gentle camera movement and optional narration. MP4 conversion runs locally in your browser.</span></div>
+              <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || !!imageBusy || imageServiceConfigured === false}>{batchBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy ? "Generating scene images…" : "Generate all scene images"}</button>
+              {imageServiceConfigured === false && <span className="service-warning">Image generation needs Cloudflare account credentials in Render.</span>}
               <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || !Object.keys(sceneImages).length}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
               <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
               <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
