@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
+  ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone,
   CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X
 } from "lucide-react";
@@ -24,6 +24,7 @@ function App() {
   const [apiState, setApiState] = useState("checking");
   const [mobileNav, setMobileNav] = useState(false);
   const [active, setActive] = useState("create");
+  const [selectedProject, setSelectedProject] = useState(null);
 
   const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
 
@@ -67,6 +68,7 @@ function App() {
       setProjects(current => [data.project, ...current]);
       setNotice("Project brief saved. AI generation will be connected in the next build stage.");
       setForm(initialForm);
+      setSelectedProject(null);
       setActive("projects");
     } catch (error) {
       setNotice(error.message || "Something went wrong.");
@@ -93,7 +95,7 @@ function App() {
         <nav>
           {nav.map(item => {
             const Icon = item.icon;
-            return <button key={item.id} className={`nav-item ${active === item.id ? "active" : ""}`} onClick={() => {setActive(item.id);setMobileNav(false);}}>
+            return <button key={item.id} className={`nav-item ${active === item.id ? "active" : ""}`} onClick={() => {setActive(item.id);setSelectedProject(null);setMobileNav(false);}}>
               <Icon size={18}/><span>{item.label}</span>
             </button>;
           })}
@@ -167,10 +169,21 @@ function App() {
           </form>
         </section>}
 
-        {active === "projects" && <section className="content">
+        {active === "projects" && selectedProject && <section className="content">
+          <button className="icon-btn" onClick={() => setSelectedProject(null)} aria-label="Back to projects"><ArrowLeft size={18}/> Back to projects</button>
+          <div className="page-heading"><div className="eyebrow"><span/> PROJECT WORKSPACE</div><h1>{selectedProject.title}</h1><p>Your saved production brief and its next steps.</p></div>
+          <div className="pipeline-list">
+            <div className="pipeline-row"><div className="pipeline-number">✓</div><div className="pipeline-icon"><Clapperboard size={19}/></div><div className="pipeline-text"><strong>Project brief saved</strong><span>{selectedProject.topic}</span></div><span className="draft-status">SAVED</span></div>
+            <div className="pipeline-row"><div className="pipeline-number">02</div><div className="pipeline-icon"><WandSparkles size={19}/></div><div className="pipeline-text"><strong>Script & storyboard</strong><span>AI planning is not connected yet. This is the next build stage.</span></div><span className="planned">PLANNED</span></div>
+            <div className="pipeline-row"><div className="pipeline-number">03</div><div className="pipeline-icon"><Image size={19}/></div><div className="pipeline-text"><strong>Scene visuals and animation</strong><span>Not started. No paid generation has been triggered.</span></div><span className="planned">PLANNED</span></div>
+          </div>
+          <div className="note-card"><Sparkles size={17}/><div><strong>Production settings</strong><p>{selectedProject.language} · {selectedProject.format === "reel" ? "9:16 vertical Reel" : "16:9 YouTube"} · {selectedProject.duration_seconds} seconds · {selectedProject.style}</p></div></div>
+        </section>}
+
+        {active === "projects" && !selectedProject && <section className="content">
           <div className="page-heading"><div className="eyebrow"><span/> YOUR WORKSPACE</div><h1>My <em>projects.</em></h1><p>Every production brief, in one place.</p></div>
           {projects.length === 0 ? <div className="empty-state"><Film size={34}/><h3>No projects yet</h3><p>Your saved video projects will appear here.</p><button className="primary-btn" onClick={() => setActive("create")}><Plus size={16}/> Create your first project</button></div> :
-            <div className="project-list">{projects.map(project => <article className="project-row" key={project.id}><div className="project-thumb"><Clapperboard size={22}/></div><div className="project-info"><strong>{project.title}</strong><span>{project.topic}</span><small>{project.language} · {project.format === "reel" ? "9:16 Reel" : "16:9 YouTube"} · {project.duration_seconds}s</small></div><span className="draft-status"><Clock3 size={13}/> Brief saved</span></article>)}</div>}
+            <div className="project-list">{projects.map(project => <article className="project-row" key={project.id} role="button" tabIndex={0} onClick={() => setSelectedProject(project)} onKeyDown={event => {if(event.key === "Enter" || event.key === " ") {event.preventDefault();setSelectedProject(project);}}} aria-label={`Open project ${project.title}`}><div className="project-thumb"><Clapperboard size={22}/></div><div className="project-info"><strong>{project.title}</strong><span>{project.topic}</span><small>{project.language} · {project.format === "reel" ? "9:16 Reel" : "16:9 YouTube"} · {project.duration_seconds}s</small></div><span className="draft-status"><Clock3 size={13}/> Brief saved</span></article>)}</div>}
         </section>}
 
         {active === "pipeline" && <section className="content">
