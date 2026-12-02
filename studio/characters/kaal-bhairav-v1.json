@@ -1,0 +1,45 @@
+{
+  "character_id": "kaal-bhairav-v1",
+  "version": 1,
+  "display_name": "श्री काल भैरव",
+  "tradition_note": "A devotional visual starting point inspired by commonly seen Kalabhairava iconography. Depictions differ across regions, temples and traditions; this draft must be reviewed before it is treated as the channel's canonical form.",
+  "visual_identity": {
+    "overall_presence": "majestic, fierce, protective and spiritually composed; never horror, gore or a villain",
+    "face": "distinctive divine face with calm, intense eyes and a dignified expression; consistent facial geometry in every shot",
+    "complexion": "deep midnight-blue to charcoal complexion, consistent across scenes",
+    "hair": "dark matted locks, controlled silhouette",
+    "crown": "ornate traditional gold crown with a stable silhouette and central detail",
+    "costume": "traditional dark-toned devotional attire with restrained antique-gold borders",
+    "jewellery": "consistent antique-gold ornaments and rudraksha details; do not randomly add or remove pieces",
+    "aura": "subtle deep indigo and warm amber divine radiance, cinematic not neon",
+    "weapons_and_symbols": "trident and damaru as recurring attributes; keep their shape and hand placement coherent",
+    "vahana": "black dog may appear as a sacred companion when the scene calls for it; maintain a consistent realistic dog"
+  },
+  "fixed_attributes": [
+    "same face shape and eye spacing in every scene",
+    "same midnight-blue to charcoal complexion",
+    "same crown design and silhouette",
+    "same dark devotional costume and antique-gold trim",
+    "same jewellery arrangement",
+    "trident and damaru retain consistent design",
+    "majestic protective devotional expression"
+  ],
+  "continuity_rules": [
+    "Attach the approved master reference image to every image or video generation request when supported.",
+    "Do not change face, complexion, crown, costume, jewellery, body proportions or age between shots.",
+    "Track which hand holds each attribute and preserve screen direction across connected shots.",
+    "Keep the black dog visually consistent when it recurs.",
+    "Use prompt text as reinforcement only; reference-image conditioning is preferred where available.",
+    "If a provider cannot accept reference images, mark the scene as continuity-risk rather than promising a character lock."
+  ],
+  "negative_constraints": [
+    "no horror-movie monster styling, gore, blood or demonic villain framing",
+    "no random crown, costume, jewellery or weapon redesign",
+    "no extra arms or malformed hands",
+    "no changing face or skin tone between shots",
+    "no cartoon, toy-like, childish or low-detail appearance",
+    "no text, watermark, logo or subtitles baked into generated artwork"
+  ],
+  "reference_assets": [],
+  "approval_status": "draft"
+}
