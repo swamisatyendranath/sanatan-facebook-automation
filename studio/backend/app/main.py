@@ -157,7 +157,7 @@ LANGUAGE: {language}
 TARGET DURATION: {duration} seconds
 FORMAT: {aspect}
 VISUAL STYLE: {project['style']}
-VISUAL REALISM REQUIREMENT: Generate live-action photorealistic Indian mythological feature-film frames, like a high-budget epic movie photographed with real actors and practical sets. Natural facial anatomy, lifelike skin texture, realistic eyes, physically based metal and fabric, cinematic lens depth, volumetric light, atmospheric haze and film-grade color. Avoid cartoon, anime, illustration, painting, comic-book art, plastic skin and toy-like 3D rendering. Respect traditional divine iconography while keeping the image convincingly photographic.
+VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Every generated scene must look like a frame captured on a real cinema camera during a big-budget live-action Indian mythological epic. Depict the deity as a physically believable, dignified live-action performer/realistic divine figure with natural human facial anatomy, detailed lifelike skin pores, realistic eyes, individual hair strands, real woven fabric, aged metal jewellery and physically grounded props. Use practical monumental sets or believable real locations, atmospheric smoke, motivated firelight/moonlight, volumetric shafts, anamorphic lens character, shallow depth of field and restrained cinematic color grading. Compose as a single coherent film still, not concept art or a character poster. STRICTLY AVOID cartoon, animation, anime, illustration, painting, graphic novel, game art, glossy plastic skin, toy-like CGI, chibi proportions, exaggerated muscles, vector art, collage, split panels, text and watermarks. Keep sacred iconography respectful and accurate.
 Create approximately {scene_count} scenes whose durations add up to about {duration} seconds.
 Write all spoken narration and on-screen text in {language}. Keep narration natural, pronounceable,
 and suitable for a warm, dignified Indian male narrator. Begin with a strong hook in the first
@@ -357,11 +357,15 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
     ratio_instruction = "Vertical 9:16 cinematic composition." if payload.aspect_ratio == "9:16" else "Horizontal 16:9 cinematic composition."
     style_instruction = (
-        "Photorealistic live-action Indian mythological feature-film frame; natural human-like facial anatomy "
-        "and lifelike skin texture, realistic eyes, physically based materials, intricate real metal and fabric, "
-        "dramatic anamorphic cinematography, motivated volumetric lighting, atmospheric depth, subtle film grain, "
-        "rich but natural color grade. NOT cartoon, NOT anime, NOT illustration, NOT painting, NOT 3D render, "
-        "no toy-like surfaces, no text, no lettering, no watermark."
+        "HIGHEST PRIORITY: a single frame from a big-budget live-action Indian mythological feature film, "
+        "photographed on a cinema camera with a physically believable realistic divine figure/performer, "
+        "natural facial anatomy, visible lifelike skin pores, realistic eyes, individual hair strands, real "
+        "woven cloth, aged metal ornaments, practical props and believable monumental physical sets. "
+        "Cinematic anamorphic lens, motivated firelight or moonlight, volumetric atmosphere, deep shadows, "
+        "natural film-grade color and subtle film grain. It must read as a real photographed film still, "
+        "not concept art. STRICT NEGATIVE STYLE: cartoon, anime, illustration, painting, comic art, game art, "
+        "vector, chibi, toy, plastic skin, glossy 3D render, exaggerated anatomy, collage, split panels, "
+        "text, lettering, watermark."
     )
     reference_instructions = ""
     if use_references:
