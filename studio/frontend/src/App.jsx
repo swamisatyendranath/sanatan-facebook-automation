@@ -196,9 +196,23 @@ function App() {
           <div className="page-heading"><div className="eyebrow"><span/> PROJECT WORKSPACE</div><h1>{selectedProject.title}</h1><p>Your saved production brief and its next steps.</p></div>
           <div className="pipeline-list">
             <div className="pipeline-row"><div className="pipeline-number">✓</div><div className="pipeline-icon"><Clapperboard size={19}/></div><div className="pipeline-text"><strong>Project brief saved</strong><span>{selectedProject.topic}</span></div><span className="draft-status">SAVED</span></div>
-            <div className="pipeline-row"><div className="pipeline-number">02</div><div className="pipeline-icon"><WandSparkles size={19}/></div><div className="pipeline-text"><strong>Script & storyboard</strong><span>AI planning is not connected yet. This is the next build stage.</span></div><span className="planned">PLANNED</span></div>
-            <div className="pipeline-row"><div className="pipeline-number">03</div><div className="pipeline-icon"><Image size={19}/></div><div className="pipeline-text"><strong>Scene visuals and animation</strong><span>Not started. No paid generation has been triggered.</span></div><span className="planned">PLANNED</span></div>
+            <div className="pipeline-row"><div className="pipeline-number">02</div><div className="pipeline-icon"><WandSparkles size={19}/></div><div className="pipeline-text"><strong>Script & storyboard</strong><span>{selectedPlan ? "AI script and scene plan saved." : "Generate a script and scene-by-scene production plan."}</span></div><span className={selectedPlan ? "draft-status" : "planned"}>{selectedPlan ? "READY" : "NEXT"}</span></div>
+            <div className="pipeline-row"><div className="pipeline-number">03</div><div className="pipeline-icon"><Image size={19}/></div><div className="pipeline-text"><strong>Scene visuals and animation</strong><span>Prompt preparation comes next. No image or video credits are used here.</span></div><span className="planned">NEXT STAGE</span></div>
           </div>
+          <div className="plan-actions"><div><strong>Script & storyboard generator</strong><span>Uses your Gemini API key. This step does not generate images or videos.</span></div><button className="primary-btn" onClick={generatePlan} disabled={planBusy}>{planBusy ? <LoaderCircle className="spin" size={17}/> : <Sparkles size={17}/>} {planBusy ? "Writing your plan…" : selectedPlan ? "Regenerate script" : "Generate script & storyboard"}</button></div>
+          {planError && <div className="notice"><AlertCircle size={16}/>{planError}</div>}
+          {selectedPlan && <div className="generated-plan">
+            <div className="generated-heading"><div className="eyebrow"><span/> AI PRODUCTION PLAN</div><h2>{selectedPlan.title}</h2></div>
+            <div className="plan-block"><label>OPENING HOOK</label><p>{selectedPlan.hook}</p></div>
+            <div className="plan-block"><label>FULL NARRATION</label><p className="narration-text">{selectedPlan.full_narration}</p></div>
+            <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
+            <div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p><label>IMAGE PROMPT</label><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
+            <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
+            <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
+            <div className="plan-block"><label>HASHTAGS</label><p>{(selectedPlan.hashtags || []).join(" ")}</p></div>
+            <div className="plan-block"><label>YOUTUBE TAGS</label><p>{(selectedPlan.youtube_tags || []).join(", ")}</p></div>
+            <div className="plan-block"><label>EDITING NOTES</label><ul>{(selectedPlan.editing_notes || []).map((note,index) => <li key={index}>{note}</li>)}</ul></div>
+          </div>}
           <div className="note-card"><Sparkles size={17}/><div><strong>Production settings</strong><p>{selectedProject.language} · {selectedProject.format === "reel" ? "9:16 vertical Reel" : "16:9 YouTube"} · {selectedProject.duration_seconds} seconds · {selectedProject.style}</p></div></div>
         </section>}
 
