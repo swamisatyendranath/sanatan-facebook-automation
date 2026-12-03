@@ -110,3 +110,22 @@
 .sound-track-row>div{flex:1;min-width:0}
 .sound-track-row .icon-btn{color:#c9a45c}
 @media(max-width:650px){.sound-panel{padding:14px}.sound-controls,.sound-library-grid{grid-template-columns:1fr}.sound-item{grid-template-columns:32px minmax(0,1fr) auto}.sound-item-copy p{font-size:8px}}
+
+/* Divine Sanatan Studio visual identity */
+.divine-hero{position:relative;overflow:hidden;isolation:isolate;border-radius:22px;padding:34px 34px 38px;margin-top:8px;background:radial-gradient(ellipse at 78% 48%,#6b451d30 0,transparent 42%),linear-gradient(115deg,#17130f 0%,#0d0c0e 68%);border:1px solid #5a452b66;box-shadow:inset 0 1px #f4d99b12,0 18px 55px #0005}
+.divine-hero:before{content:"";position:absolute;inset:0;z-index:-1;opacity:.18;background-image:radial-gradient(#e8c477 1px,transparent 1px);background-size:34px 34px;mask-image:linear-gradient(90deg,transparent,#000)}
+.hero-copy-block{max-width:560px;position:relative;z-index:2}.hero-mantra{margin-top:22px;color:#d8b777;font-family:'Playfair Display',serif;font-size:13px;letter-spacing:3px;text-shadow:0 0 18px #d6a74c55}.divine-hero h1{font-size:clamp(40px,5vw,62px);margin-top:12px}.divine-hero .hero-copy{max-width:470px}.hero-sanctity{display:flex;align-items:center;gap:14px;margin-top:24px;color:#d9bd83;font-size:11px;letter-spacing:1px}.hero-sanctity i{width:3px;height:3px;border-radius:50%;background:#a9874d;box-shadow:0 0 8px #d9bd83}
+.divine-art{width:270px;height:220px;flex:0 0 270px;margin-right:3%;border-radius:50%;background:radial-gradient(circle,#9b692b22 0%,#4c351b14 38%,transparent 68%)}
+.divine-art .hero-symbol{font-size:88px;color:#e2c17d;text-shadow:0 0 12px #e6c27a88,0 0 42px #bd8d3c77;animation:om-breathe 4.5s ease-in-out infinite}
+.mandala-ring{position:absolute;width:205px;height:205px;border:1px solid #c39a584d;border-radius:50%;background:repeating-conic-gradient(from 0deg,#d3ad6424 0deg 1deg,transparent 1deg 12deg);mask:radial-gradient(circle,transparent 48%,#000 49%,#000 50%,transparent 51%);animation:mandala-turn 65s linear infinite}
+.divine-art .orbit-one{width:245px;height:130px;border-color:#c9a45c66;animation:orbit-drift 16s ease-in-out infinite}
+.divine-art .orbit-two{width:175px;height:235px;border-color:#c9a45c55;animation:orbit-drift 20s ease-in-out infinite reverse}
+.divine-art .hero-glow{width:145px;height:145px;background:#d69d3b25;filter:blur(38px);animation:glow-pulse 5s ease-in-out infinite}
+.hero-deity-label{position:absolute;bottom:-4px;color:#a88a5b;font-size:7px;letter-spacing:2.3px;white-space:nowrap}
+.divine-particle{position:absolute;width:5px;height:5px;border-radius:50%;background:#f0d18a;box-shadow:0 0 12px 3px #d6a64c66;animation:particle-float 7s ease-in-out infinite}
+.particle-one{top:18%;left:23%}.particle-two{right:17%;top:35%;animation-delay:-2s}.particle-three{bottom:18%;left:30%;animation-delay:-4s}
+@keyframes mandala-turn{to{transform:rotate(360deg)}}@keyframes om-breathe{0%,100%{transform:scale(1);opacity:.88}50%{transform:scale(1.08);opacity:1}}@keyframes orbit-drift{0%,100%{transform:rotate(-25deg) scale(1)}50%{transform:rotate(-12deg) scale(1.04)}}@keyframes glow-pulse{0%,100%{opacity:.55;transform:scale(.9)}50%{opacity:1;transform:scale(1.12)}}@keyframes particle-float{0%,100%{transform:translate3d(0,0,0);opacity:.35}50%{transform:translate3d(9px,-15px,0);opacity:1}}
+.nav-item{transition:background .25s ease,color .25s ease,transform .25s ease,border-color .25s ease}.nav-item:hover{transform:translateX(3px);background:#292116;color:#e8c77f}
+.primary-btn,.secondary-btn,.sound-item{transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease}.primary-btn:hover,.secondary-btn:hover{transform:translateY(-2px);box-shadow:0 8px 24px #c9a45c1c}
+@media(max-width:760px){.divine-hero{padding:26px 20px 30px;min-height:280px}.divine-art{position:absolute;right:-76px;top:15px;width:210px;height:210px;opacity:.58;transform:scale(.9)}.divine-art .hero-symbol{font-size:70px}.hero-copy-block{max-width:78%}.divine-hero h1{font-size:clamp(34px,9vw,48px)}.divine-hero .hero-copy{font-size:11px}.hero-sanctity{gap:9px;font-size:9px}}
+@media(prefers-reduced-motion:reduce){.divine-art *, .divine-particle,.nav-item,.primary-btn,.secondary-btn{animation:none!important;transition:none!important}}
