@@ -754,6 +754,24 @@ def get_saved_voice_profiles(_: None = Depends(require_voiceclone_access)) -> di
     }
 
 
+@app.delete("/api/voiceclone/profiles/{voice_id}")
+def delete_saved_voice_profile(voice_id: str, _: None = Depends(require_voiceclone_access)) -> dict:
+    """Remove a saved voice from this Studio account's profile list."""
+    require_persistent_voice_storage()
+    with engine.begin() as connection:
+        result = connection.execute(
+            text("DELETE FROM voice_profiles WHERE voice_id = :voice_id"),
+            {"voice_id": voice_id},
+        )
+    if result.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Saved voice profile was not found.")
+    return {
+        "deleted": True,
+        "voice_id": voice_id,
+        "message": "Voice removed from the Studio saved list. The provider-side clone may still exist in Sonex.",
+    }
+
+
 @app.get("/api/voiceclone/profile")
 def get_saved_voice_profile(_: None = Depends(require_voiceclone_access)) -> dict:
     """Backward-compatible single-profile response for older Studio clients."""
