@@ -26,7 +26,33 @@ export default function VoiceoverStudio() {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [message,setMessage]=useState("");
+  const [cloneFile,setCloneFile]=useState(null);
+  const [cloneTranscript,setCloneTranscript]=useState("");
+  const [cloneText,setCloneText]=useState("");
+  const [cloneConsent,setCloneConsent]=useState(false);
+  const [cloneBusy,setCloneBusy]=useState(false);
+  const [cloneError,setCloneError]=useState("");
+  const [cloneMessage,setCloneMessage]=useState("");
+  const [cloneAudioUrl,setCloneAudioUrl]=useState("");
 
+  async function generateClone(){
+    if(!cloneFile||!cloneTranscript.trim()||!cloneText.trim()||!cloneConsent)return;
+    setCloneBusy(true);setCloneError("");setCloneMessage("");setCloneAudioUrl("");
+    try{
+      const body=new FormData();
+      body.append("reference_audio",cloneFile);
+      body.append("reference_text",cloneTranscript.trim());
+      body.append("text",cloneText.trim());
+      body.append("language",language);
+      body.append("consent","true");
+      const response=await fetch(API+"/api/voiceclone/generate",{method:"POST",body});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.detail||"Voice cloning failed.");
+      setCloneAudioUrl("data:"+(data.mime_type||"audio/wav")+";base64,"+data.audio_data);
+      setCloneMessage("Your voice clone is ready. Provider: "+(data.provider||"connected open-source engine")+".");
+    }catch(e){setCloneError(e.message||"Could not generate cloned voice.");}
+    finally{setCloneBusy(false);}
+  }
   async function generate(){
     if(!textValue.trim()) return;
     setBusy(true);setError("");setMessage("");setAudioUrl("");
@@ -85,7 +111,22 @@ export default function VoiceoverStudio() {
         <p>Adam and Marcus are ElevenLabs voice names, not Gemini voices. Exact matching requires those specific voice models. This Studio offers different Gemini voice characters and richer performance direction; it does not clone or impersonate those voices.</p>
         <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Adam / Marcus-style direction</strong><span>The new controls guide emotion, pacing, accent and narration style. They improve direction, but Gemini may still sound synthetic in some passages.</span></div></div>
       </div>
-      <div className="note-card"><ShieldCheck size={17}/><div><strong>Free-first setup</strong><p>No ElevenLabs API key, subscription, or voice-cloning charge. Gemini usage is still subject to the quota and terms of your Google AI account.</p></div></div>
+      <div className="clone-setup">
+        <div className="voice-section-title"><Mic2 size={17}/><strong>03 · My Voice Clone</strong></div>
+        <p className="clone-intro">Create a voice profile from your own recording. Your sample is sent only when you press Generate; this Studio does not save it in the project database.</p>
+        <label className="field-label">YOUR VOICE SAMPLE (WAV / MP3 / M4A · MAX 15 MB)</label>
+        <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/*" onChange={e=>{setCloneFile(e.target.files?.[0]||null);setCloneError("");}}/>
+        <label className="field-label">EXACT WORDS SPOKEN IN THE SAMPLE</label>
+        <textarea className="text-input" rows="3" value={cloneTranscript} onChange={e=>setCloneTranscript(e.target.value)} placeholder="Recording mein jo exact Hindi/English words bole hain, yahan likhein…"/>
+        <label className="field-label">NARRATION TO SPEAK IN YOUR VOICE</label>
+        <textarea className="text-input" rows="4" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना narration यहाँ लिखें…"/>
+        <label className="clone-consent"><input type="checkbox" checked={cloneConsent} onChange={e=>setCloneConsent(e.target.checked)}/> I confirm this is my own voice recording and I authorize its use to generate speech in my voice.</label>
+        <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={cloneBusy||!cloneFile||!cloneTranscript.trim()||!cloneText.trim()||!cloneConsent}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating your voice…":"Generate in my cloned voice"}</button>
+        {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><a className="secondary-btn" href={cloneAudioUrl} download="my-voice-clone.wav"><Download size={15}/> Download WAV</a></div>}
+        {cloneMessage&&<div className="notice">{cloneMessage}</div>}{cloneError&&<div className="notice">{cloneError}</div>}
+        <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Free engine connection</strong><span>Hindi cloning uses an open-source IndicF5/F5-TTS engine. The Studio bridge is ready, but a compatible free/local inference server must be connected before generation works. Render's current CPU backend is not suitable for running this large model itself.</span></div></div>
+      </div>
+      <div className="note-card"><ShieldCheck size={17}/><div><strong>Privacy & consent</strong><p>Only use your own voice or a voice you have explicit permission to clone. Samples are processed in memory by this API bridge and are not written to the Studio database.</p></div></div>
     </div></div>
   </section>;
 }
