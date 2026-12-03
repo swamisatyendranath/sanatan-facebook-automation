@@ -160,3 +160,44 @@
 .sound-item{background:#121114;border-color:#51432e}
 .sound-item:hover{border-color:#c6a15d;box-shadow:0 8px 28px #0006}
 @media(max-width:650px){.sound-item{grid-template-columns:32px minmax(0,1fr) auto}.sound-item-copy a{font-size:9px}}
+
+
+/* Voice Studio — premium dark-gold production console */
+.voice-studio{max-width:1440px;margin:0 auto;padding-bottom:56px}
+.voice-studio .page-heading{position:relative;padding:30px 34px 28px;margin-bottom:22px;border:1px solid #735a35;border-radius:22px;background:radial-gradient(ellipse at 88% 8%,#8f6b3028,transparent 38%),linear-gradient(135deg,#201b14 0%,#111114 55%,#19150f 100%);box-shadow:0 22px 60px #0005;overflow:hidden}
+.voice-studio .page-heading:after{content:"ॐ";position:absolute;right:34px;top:6px;font-family:serif;font-size:112px;color:#d5b36f0c;pointer-events:none}
+.voice-studio .page-heading h1{font-size:clamp(36px,5vw,58px);letter-spacing:-1.8px;line-height:1.04}
+.voice-studio .page-heading h1 em{color:#e2c27c;font-style:normal}
+.voice-status-row{border:1px solid #66502f!important;border-radius:16px!important;background:linear-gradient(110deg,#201b14,#151416)!important;padding:16px 20px!important;box-shadow:0 12px 34px #0004}
+.voice-status-row>div{display:flex;align-items:center;gap:13px}
+.voice-status-row>div>svg{color:#dfbd76}
+.voice-status-row strong{display:block;color:#f0dfbd;font-size:13px;letter-spacing:.3px}
+.voice-status-row span{display:block;color:#a69a86;font-size:11px;line-height:1.5}
+.voice-status-row .voice-free-label{color:#d8b76f;border:1px solid #8d713d;border-radius:30px;padding:6px 10px;white-space:nowrap;font-size:9px;letter-spacing:1px}
+.voice-layout{align-items:start;gap:22px}
+.voice-layout .form-panel,.voice-layout .clone-setup,.voice-layout .note-card{border:1px solid #57462d;background:linear-gradient(145deg,#1d1a16,#121216);border-radius:18px;box-shadow:0 16px 42px #0004}
+.voice-layout .form-panel{padding:24px}
+.voice-section-title{display:flex;align-items:center;gap:10px;color:#e8cf98;padding-bottom:15px;border-bottom:1px solid #ffffff12;margin-bottom:20px}
+.voice-section-title svg{color:#d5b36f}
+.voice-section-title strong{font-size:14px;letter-spacing:.35px}
+.voice-studio .field-label{color:#b8a98e;letter-spacing:1.05px;font-size:9px}
+.voice-studio .text-input{border:1px solid #51432f;background:#111114;color:#f2eadc;border-radius:11px;transition:border-color .2s,box-shadow .2s}
+.voice-studio .text-input:focus{border-color:#c7a25d;box-shadow:0 0 0 3px #c7a25d1c;outline:none}
+.voice-studio .voice-textarea{min-height:190px;line-height:1.75}
+.voice-gender-buttons{gap:10px}
+.voice-gender-buttons .gender-choice{border:1px solid #51432f;background:#151416;color:#b8aa91;border-radius:11px;padding:13px}
+.voice-gender-buttons .gender-choice.active{border-color:#c8a45f;background:linear-gradient(120deg,#5a4524,#282016);color:#ffe6ae;box-shadow:inset 0 0 0 1px #d7b56a33}
+.voice-studio .primary-btn{border:1px solid #e0c27d;background:linear-gradient(110deg,#c19a50,#e0c47e 55%,#a77d38);color:#1a140b;border-radius:12px;font-weight:800;box-shadow:0 8px 24px #c6a25b26}
+.voice-studio .secondary-btn{border:1px solid #705a36;background:#211c15;color:#e4c989;border-radius:11px}
+.voice-studio .clone-setup{padding:22px}
+.voice-studio .clone-disabled{border:1px solid #66502f;background:#211c15;border-radius:12px}
+.voice-studio .clone-intro{color:#a89d8b;line-height:1.65}
+.pronunciation-preview-btn{margin-top:12px}
+.pronunciation-preview-result{margin-top:12px;padding:15px;border:1px solid #756039;border-radius:12px;background:linear-gradient(135deg,#292115,#171619)}
+.preview-result-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#ecd49e;font-size:12px}
+.preview-result-heading span{font-size:10px;color:#c9ad72}
+.pronunciation-preview-result p{white-space:pre-wrap;color:#f0e7d7;font-size:13px;line-height:1.8;margin:12px 0}
+.pronunciation-preview-result small{display:block;color:#a99b81;font-size:10px;line-height:1.6;margin-top:5px}
+.voice-studio .audio-result{border:1px solid #695331;border-radius:14px;background:#171510;padding:16px}
+.voice-studio audio{width:100%;margin:12px 0}
+@media(max-width:760px){.voice-studio .page-heading{padding:24px 20px;border-radius:17px}.voice-studio .page-heading:after{right:12px;font-size:78px}.voice-layout{gap:14px}.voice-layout .form-panel,.voice-layout .clone-setup{padding:17px}.voice-status-row{align-items:flex-start;gap:12px}.voice-status-row .voice-free-label{font-size:8px}}
