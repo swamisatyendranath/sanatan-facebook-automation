@@ -33,6 +33,7 @@ export default function VoiceoverStudio() {
   const [cloneFile,setCloneFile]=useState(null);
   const [cloneTranscript,setCloneTranscript]=useState("");
   const [cloneText,setCloneText]=useState("");
+  const [cloneSpeed,setCloneSpeed]=useState("0.95");
   const [cloneConsent,setCloneConsent]=useState(false);
   const [cloneBusy,setCloneBusy]=useState(false);
   const [cloneError,setCloneError]=useState("");
@@ -120,6 +121,7 @@ export default function VoiceoverStudio() {
       const speechBody=new FormData();
       speechBody.append("voice_id",voiceId);
       speechBody.append("text",cloneText.trim());
+      speechBody.append("speed",cloneSpeed);
       const speechResponse=await fetch(API+"/api/voiceclone/speech",{method:"POST",headers:{"X-Studio-Access-Token":accessToken},body:speechBody});
       const speechData=await speechResponse.json();
       if(!speechResponse.ok)throw new Error(speechData.detail||"Cloned voice narration failed.");
@@ -217,7 +219,7 @@ export default function VoiceoverStudio() {
         <input className="text-input" type="password" autoComplete="current-password" value={accessInput} onChange={e=>setAccessInput(e.target.value)} placeholder="Paste the key you set in Render"/>
         <button className="secondary-btn" type="button" onClick={unlockVoiceStudio} disabled={!accessInput.trim()||cloneProfileLoading}>Unlock voice cloning</button>
         {accessUnlocked&&<div className="notice">Voice cloning access verified for this session.</div>}
-        <p className="clone-intro">Create your own voice profile inside this Studio. Your recording is sent to Sonex only when you press the generate button; the Studio does not save the uploaded sample in its project database.</p>
+        <p className="clone-intro">For the closest voice match, use a clean 20–30 second recording: one speaker, quiet room, no music or echo, phone held steadily about a hand-width away. Speak naturally in the same tone you want in your narration. Your sample is sent to Sonex when you create the clone; the Studio does not store the raw recording in its project database.</p>
         <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Sonex Labs · Pāṇini voice engine</strong><span>Hindi, Hinglish and other supported languages. Your API key stays on the secure backend and is never exposed in this app.</span></div></div>
         {!cloneVoiceId&&<>
           <label className="field-label">YOUR VOICE SAMPLE (WAV / MP3 / M4A / OGG · MAX 20 MB)</label>
