@@ -16,7 +16,8 @@
     "@ffmpeg/ffmpeg": "^0.12.10",
     "@ffmpeg/util": "^0.12.1",
     "@capacitor/core": "^7.4.3",
-    "@capacitor/android": "^7.4.3"
+    "@capacitor/android": "^7.4.3",
+    "@aparajita/capacitor-secure-storage": "^7.1.6"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
