@@ -740,22 +740,27 @@ def _sonex_headers() -> dict:
     return {"Authorization": f"Bearer {api_key}"}
 
 
+@app.get("/api/voiceclone/profiles")
+def get_saved_voice_profiles(_: None = Depends(require_voiceclone_access)) -> dict:
+    if not DATABASE_URL:
+        return {"voices": [], "storage_ready": False}
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT voice_id, voice_name, created_at FROM voice_profiles ORDER BY created_at ASC")
+        ).mappings().all()
+    return {
+        "voices": [{"id": row["voice_id"], "name": row["voice_name"], "created_at": row["created_at"]} for row in rows],
+        "storage_ready": True,
+    }
+
+
 @app.get("/api/voiceclone/profile")
 def get_saved_voice_profile(_: None = Depends(require_voiceclone_access)) -> dict:
-    if not DATABASE_URL:
-        return {"available": False, "voice": None, "storage_ready": False}
-    with engine.connect() as connection:
-        row = connection.execute(
-            text("SELECT voice_id, voice_name, created_at FROM voice_profiles WHERE profile_key = 'primary'")
-        ).mappings().first()
-    if not row:
-        return {"available": False, "voice": None, "storage_ready": True}
-    return {
-        "available": True,
-        "storage_ready": True,
-        "voice": {"id": row["voice_id"], "name": row["voice_name"]},
-        "created_at": row["created_at"],
-    }
+    """Backward-compatible single-profile response for older Studio clients."""
+    data = get_saved_voice_profiles()
+    voice = data["voices"][0] if data["voices"] else None
+    return {"available": bool(voice), "storage_ready": data["storage_ready"],
+            "voice": ({"id": voice["id"], "name": voice["name"]} if voice else None)}
 
 
 @app.get("/api/voiceclone/voices")
@@ -808,12 +813,9 @@ async def sonex_clone_voice(
         with engine.begin() as connection:
             connection.execute(
                 text("""INSERT INTO voice_profiles (profile_key, voice_id, voice_name, created_at)
-                        VALUES ('primary', :voice_id, :voice_name, :created_at)
-                        ON CONFLICT (profile_key) DO UPDATE SET
-                        voice_id = excluded.voice_id,
-                        voice_name = excluded.voice_name,
-                        created_at = excluded.created_at"""),
-                {"voice_id": voice_id, "voice_name": name.strip(), "created_at": created_at},
+                        VALUES (:profile_key, :voice_id, :voice_name, :created_at)
+                        ON CONFLICT (profile_key) DO NOTHING"""),
+                {"profile_key": str(uuid4()), "voice_id": voice_id, "voice_name": name.strip(), "created_at": created_at},
             )
         return {"voice": voice, "provider": "Sonex Labs Pāṇini", "saved": True}
     except HTTPException:
