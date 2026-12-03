@@ -684,6 +684,12 @@ async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimat
     }
 
 
+class VoiceoverRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=24000)
+    language: Literal["Hindi", "English", "Hinglish"] = "Hindi"
+    voice: str = Field(default="Gacrux", max_length=40)
+
+
 @app.post("/api/voiceover/gemini")
 async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dict:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -737,12 +743,6 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         raise HTTPException(status_code=502, detail=f"Gemini TTS returned HTTP {status}: {detail_text}") from exc
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=502, detail=f"Gemini TTS response could not be processed: {type(exc).__name__}.") from exc
-
-
-class VoiceoverRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=24000)
-    language: Literal["Hindi", "English", "Hinglish"] = "Hindi"
-    voice: str = Field(default="Gacrux", max_length=40)
 
 
 @app.post("/api/projects/{project_id}/voiceover")
