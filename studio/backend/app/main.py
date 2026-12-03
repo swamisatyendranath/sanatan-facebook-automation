@@ -952,7 +952,8 @@ def preview_voice_pronunciation(
         seen_written.add(written)
         accepted_rules.append({"written": written, "spoken": spoken, "matched": written in source_text})
 
-    preview_text, applied_count = apply_pronunciation_rules(source_text, payload.pronunciation_rules)
+    normalized_rules = "\n".join(f"{item['written']} => {item['spoken']}" for item in accepted_rules)
+    preview_text, applied_count = apply_pronunciation_rules(source_text, normalized_rules)
     return {
         "preview_text": preview_text,
         "rules_applied": applied_count,
