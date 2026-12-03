@@ -688,6 +688,7 @@ class VoiceoverRequest(BaseModel):
     text: str = Field(min_length=1, max_length=24000)
     language: Literal["Hindi", "English", "Hinglish"] = "Hindi"
     voice: str = Field(default="Gacrux", max_length=40)
+    delivery_style: Literal["normal", "calm", "energetic"] = "normal"
 
 
 @app.post("/api/voiceover/gemini")
@@ -697,11 +698,11 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         raise HTTPException(status_code=503, detail="Gemini API key is not configured on the Studio backend.")
     model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
     voice = payload.voice.strip()
+    delivery = {"normal": "natural and balanced", "calm": "calm, gentle, and measured", "energetic": "energetic, lively, and expressive"}[payload.delivery_style]
     style = (
-        "Speak in natural Hindi with clear pronunciation, expressive but controlled delivery, "
-        "natural pauses, and a warm Indian narrator style. Do not sing."
+        f"Speak in natural Hindi with clear pronunciation, {delivery} delivery, natural pauses, and a warm Indian narrator style. Do not sing."
         if payload.language in ("Hindi", "Hinglish")
-        else "Speak clearly and naturally with expressive narration, measured pace, and natural pauses. Do not sing."
+        else f"Speak clearly and naturally with {delivery} narration and natural pauses. Do not sing."
     )
     request_body = {
         "model": model,
