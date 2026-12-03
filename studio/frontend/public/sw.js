@@ -1,4 +1,4 @@
-const CACHE_NAME = "sanatan-studio-shell-v1";
+const CACHE_NAME = "sanatan-studio-shell-v2";
 const APP_BASE = new URL("./", self.location.href);
 const APP_SHELL = [
   APP_BASE.href,
@@ -25,6 +25,8 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET" || new URL(request.url).origin !== self.location.origin) return;
+  // Always ask the live site for the latest app shell and hashed JS/CSS first.
+  // Use the cache only when the device is offline.
   event.respondWith(
     fetch(request).then((response) => {
       if (response.ok && request.destination !== "document") {
