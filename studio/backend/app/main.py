@@ -5,6 +5,7 @@ import binascii
 import json
 import uuid
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -690,10 +691,12 @@ class VoiceCloneRequestError(Exception):
 
 @app.get("/api/voiceclone/status")
 def voiceclone_status() -> dict:
+    space_id = os.getenv("VOICE_CLONE_SPACE_ID", "").strip()
     return {
-        "configured": bool(os.getenv("VOICE_CLONE_API_URL", "").strip()),
-        "provider": "Connected open-source voice cloning service" if os.getenv("VOICE_CLONE_API_URL", "").strip() else "Not connected",
-        "privacy": "Reference audio is forwarded for inference only and is not stored by this Studio API."
+        "configured": bool(space_id),
+        "provider": "AI4Bharat IndicF5 on Hugging Face ZeroGPU" if space_id else "Hugging Face Space not connected",
+        "language_support": ["Hindi", "Hinglish"],
+        "privacy": "Uploaded reference audio is sent to the configured Hugging Face Space for inference; it is not saved in this Studio database."
     }
 
 
@@ -707,38 +710,51 @@ async def generate_voice_clone(
 ) -> dict:
     if consent.lower() != "true":
         raise HTTPException(status_code=400, detail="Please confirm that this is your own voice or that you have explicit permission.")
-    engine_url = os.getenv("VOICE_CLONE_API_URL", "").strip()
-    if not engine_url:
-        raise HTTPException(
-            status_code=503,
-            detail="My Voice Clone is added, but its free inference engine is not connected yet. A compatible IndicF5/F5-TTS service must be started on a GPU computer or free GPU host; this Render CPU backend cannot run the model itself."
-        )
+    if language == "English":
+        raise HTTPException(status_code=400, detail="The first release supports Hindi and Hinglish. English cloning will be added with a separate F5-TTS engine.")
+    space_id = os.getenv("VOICE_CLONE_SPACE_ID", "").strip()
+    if not space_id:
+        raise HTTPException(status_code=503, detail="The Hugging Face Voice Clone Space is not connected yet. Complete the one-time Space setup shown in the app instructions.")
     filename = (reference_audio.filename or "voice-sample.wav").lower()
     if not filename.endswith((".wav", ".mp3", ".m4a", ".mp4", ".mpeg")):
         raise HTTPException(status_code=400, detail="Upload a WAV, MP3 or M4A voice sample.")
     audio_bytes = await reference_audio.read()
     if not audio_bytes or len(audio_bytes) > 15 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Voice sample must be between 1 byte and 15 MB.")
-    content_type = reference_audio.content_type or "application/octet-stream"
+    token = os.getenv("HF_TOKEN", "").strip() or None
+    temp_path = None
     try:
-        async with httpx.AsyncClient(timeout=300) as client:
-            response = await client.post(
-                engine_url,
-                files={"reference_audio": (reference_audio.filename or "voice-sample.wav", audio_bytes, content_type)},
-                data={"reference_text": reference_text.strip(), "text": text.strip(), "language": language},
-                headers={"Authorization": f"Bearer {os.getenv('VOICE_CLONE_API_TOKEN', '').strip()}"} if os.getenv("VOICE_CLONE_API_TOKEN", "").strip() else None,
-            )
-            response.raise_for_status()
-        result = response.json()
-        audio_data = result.get("audio_data")
-        if not audio_data:
-            raise ValueError("Voice engine did not return audio_data.")
-        return {"audio_data": audio_data, "mime_type": result.get("mime_type", "audio/wav"),
-                "provider": result.get("provider", "Open-source IndicF5/F5-TTS")}
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(status_code=502, detail=f"Voice-cloning engine returned HTTP {exc.response.status_code}.") from exc
-    except (httpx.HTTPError, ValueError, TypeError) as exc:
-        raise HTTPException(status_code=503, detail=f"Voice-cloning engine is unavailable: {type(exc).__name__}.") from exc
+        from gradio_client import Client, handle_file
+        suffix = Path(filename).suffix or ".wav"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
+            temp_file.write(audio_bytes)
+            temp_path = temp_file.name
+        client = Client(space_id, hf_token=token, verbose=False)
+        result = client.predict(
+            text.strip(),
+            handle_file(temp_path),
+            reference_text.strip(),
+            api_name="/generate",
+        )
+        result_path = result.get("path") if isinstance(result, dict) else result
+        if isinstance(result, (list, tuple)) and result:
+            result_path = result[0]
+        if isinstance(result_path, dict):
+            result_path = result_path.get("path")
+        if not result_path or not Path(str(result_path)).is_file():
+            raise ValueError("The Hugging Face Space did not return an audio file.")
+        audio_data = base64.b64encode(Path(str(result_path)).read_bytes()).decode("ascii")
+        return {"audio_data": audio_data, "mime_type": "audio/wav", "provider": "AI4Bharat IndicF5 · Hugging Face ZeroGPU"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Voice-cloning service is unavailable: {type(exc).__name__}. Check that the Space is awake and its model access is accepted.") from exc
+    finally:
+        if temp_path:
+            try:
+                Path(temp_path).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 class VoiceoverRequest(BaseModel):
