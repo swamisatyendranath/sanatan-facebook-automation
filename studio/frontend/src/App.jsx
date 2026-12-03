@@ -148,6 +148,13 @@ function App() {
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const [soundEffects, setSoundEffects] = useState([]);
+  const [librarySoundEffects, setLibrarySoundEffects] = useState(() => { try { return JSON.parse(localStorage.getItem("sanatan-studio-sound-library") || "[]"); } catch { return []; } });
+
+  function updateLibrarySoundEffects(nextEffects) {
+    setLibrarySoundEffects(nextEffects);
+    try { localStorage.setItem("sanatan-studio-sound-library", JSON.stringify(nextEffects)); }
+    catch { setNotice("Browser storage is full. Remove older sound effects or use a project sound track."); }
+  }
 
   const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
 
@@ -652,7 +659,8 @@ function App() {
     { id: "create", label: "Create video", icon: WandSparkles },
     { id: "projects", label: "My projects", icon: FolderOpen },
     { id: "pipeline", label: "Production pipeline", icon: Layers3 },
-    { id: "voiceover", label: "Voice-over Studio", icon: Mic2 }
+    { id: "voiceover", label: "Voice-over Studio", icon: Mic2 },
+    { id: "sounds", label: "Sound Effects", icon: AudioLines }
   ];
 
   return (
@@ -794,6 +802,11 @@ function App() {
         </section>}
 
         {active === "voiceover" && <VoiceoverStudio />}
+
+        {active === "sounds" && <section className="content">
+          <div className="page-heading"><div className="eyebrow"><span/> AUDIO PRODUCTION</div><h1>Sound <em>effects.</em></h1><p>Create, preview and keep reusable sound effects here. Add them to a project later from its storyboard.</p></div>
+          <SoundEffectsPanel effects={librarySoundEffects} onChange={updateLibrarySoundEffects}/>
+        </section>}
 
         {active === "pipeline" && <section className="content">
           <div className="page-heading"><div className="eyebrow"><span/> PRODUCTION ENGINE</div><h1>The creative <em>pipeline.</em></h1><p>Each stage will become an independently testable module.</p></div>
