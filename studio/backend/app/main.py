@@ -6,6 +6,7 @@ import binascii
 import json
 import uuid
 import os
+import sys
 import re
 import io
 import wave
@@ -912,6 +913,62 @@ def split_speech_for_language_detection(source_text: str) -> list[str]:
     return [part.strip() for part in parts if part.strip()]
 
 
+def repair_repeating_digital_artifacts(frames: bytes, sample_width: int, channels: int) -> bytes:
+    """Remove long, exactly repeating two-sample digital bursts sometimes returned by TTS."""
+    if sample_width != 2:
+        return frames
+    import array
+    samples = array.array("h")
+    samples.frombytes(frames)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if channels == 2:
+        mono = [int((samples[i] + samples[i + 1]) / 2) for i in range(0, len(samples), 2)]
+    else:
+        mono = samples
+
+    # Flag only pathological runs: the same two PCM values repeating exactly,
+    # with a near-full-scale jump, for at least 32 consecutive cycles.
+    spans = []
+    i = 0
+    while i + 65 < len(mono):
+        a, b = mono[i], mono[i + 1]
+        if abs(a - b) < 12000:
+            i += 1
+            continue
+        j = i + 2
+        while j + 1 < len(mono) and mono[j] == a and mono[j + 1] == b:
+            j += 2
+        if j - i >= 64:
+            spans.append((i, min(j, len(mono))))
+            i = j
+        else:
+            i += 1
+
+    if not spans:
+        return frames
+
+    for start, end in spans:
+        # Interpolate over the corrupted interval using the intact samples on
+        # either side; a short interval is preferable to preserving a loud beep.
+        left = mono[start - 1] if start > 0 else 0
+        right = mono[end] if end < len(mono) else 0
+        count = end - start
+        for k in range(count):
+            mono[start + k] = int(left + (right - left) * ((k + 1) / (count + 1)))
+
+    if channels == 2:
+        for i, value in enumerate(mono):
+            samples[2 * i] = value
+            samples[2 * i + 1] = value
+        result = samples
+    else:
+        result = mono
+    if sys.byteorder != "little":
+        result.byteswap()
+    return result.tobytes()
+
+
 def join_wav_segments(audio_segments: list[bytes]) -> bytes:
     """Normalize Sonex WAV chunks to one PCM format before joining them."""
     if not audio_segments:
@@ -946,6 +1003,7 @@ def join_wav_segments(audio_segments: list[bytes]) -> bytes:
         if rate != target_rate:
             frames, _ = audioop.ratecv(frames, target_width, target_channels, rate, target_rate, None)
 
+        frames = repair_repeating_digital_artifacts(frames, target_width, target_channels)
         normalized_frames.append(frames)
 
     silence = b"\\x00" * int(target_rate * 0.18) * target_width * target_channels
