@@ -62,11 +62,11 @@ jobs:
                   continue
               text = path.read_text()
               if "mavenCentral()" in text:
-                  text = text.replace("mavenCentral()", mirror_groovy + "\\n            mavenCentral()")
+                  text = text.replace("mavenCentral()", mirror_groovy + chr(10) + "            mavenCentral()")
               if "mavenCentral()" not in text and "mavenCentral" in text and "maven {" not in text:
-                  text = text.replace("mavenCentral", mirror_groovy + "\\n            mavenCentral")
+                  text = text.replace("mavenCentral", mirror_groovy + chr(10) + "            mavenCentral")
               if "mavenCentral()" not in text and "mavenCentral" not in text and "repositories {" in text and path.suffix == ".kts":
-                  text = text.replace("repositories {", "repositories {\\n            " + mirror_kotlin, 1)
+                  text = text.replace("repositories {", "repositories {" + chr(10) + "            " + mirror_kotlin, 1)
               path.write_text(text)
           PY
 
