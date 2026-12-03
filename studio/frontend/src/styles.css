@@ -129,3 +129,23 @@
 .primary-btn,.secondary-btn,.sound-item{transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease}.primary-btn:hover,.secondary-btn:hover{transform:translateY(-2px);box-shadow:0 8px 24px #c9a45c1c}
 @media(max-width:760px){.divine-hero{padding:26px 20px 30px;min-height:280px}.divine-art{position:absolute;right:-76px;top:15px;width:210px;height:210px;opacity:.58;transform:scale(.9)}.divine-art .hero-symbol{font-size:70px}.hero-copy-block{max-width:78%}.divine-hero h1{font-size:clamp(34px,9vw,48px)}.divine-hero .hero-copy{font-size:11px}.hero-sanctity{gap:9px;font-size:9px}}
 @media(prefers-reduced-motion:reduce){.divine-art *, .divine-particle,.nav-item,.primary-btn,.secondary-btn{animation:none!important;transition:none!important}}
+
+
+/* Real devotional artwork and sacred motion */
+.divine-art{width:min(42%,390px);height:300px;flex:0 0 min(42%,390px);position:relative;margin-right:0;display:grid;place-items:center}
+.deity-portraits{position:absolute;inset:8px 0 18px;display:grid;grid-template-columns:1fr 1fr;gap:10px;z-index:1;overflow:hidden;border-radius:18px;mask-image:linear-gradient(90deg,transparent 0%,#000 12%,#000 88%,transparent 100%)}
+.deity-portrait{position:relative;background-size:cover;background-position:center;border:1px solid #d6b56b66;border-radius:14px;box-shadow:0 10px 35px #0009;overflow:hidden;animation:portrait-float 8s ease-in-out infinite}
+.mahadev-portrait{background-image:linear-gradient(0deg,#090807e8 0%,transparent 48%),url("https://commons.wikimedia.org/wiki/Special:FilePath/Shiva_PARVATI.jpg?width=800");background-position:center 24%}
+.durga-portrait{background-image:linear-gradient(0deg,#090807e8 0%,transparent 48%),url("https://commons.wikimedia.org/wiki/Special:FilePath/Goddess_Durga-_Early_1900_print_Durga_is_depicted_in_the_Hindu_pantheon_as_a_Goddess_riding_a_lion_and_with_many_arms%2C_each_carrying_a_weapon_to_defeat_Mahishasura_or_the_buffalo_demon.jpg?width=800");background-position:center 20%;animation-delay:-3s}
+.deity-portrait:after{content:"";position:absolute;inset:0;background:linear-gradient(135deg,#f2cf7a18,transparent 44%,#0005);pointer-events:none}
+.deity-portrait span{position:absolute;z-index:2;bottom:10px;left:0;right:0;text-align:center;color:#f2d99f;font-family:serif;font-size:13px;letter-spacing:2px;text-shadow:0 2px 8px #000}
+.divine-art .hero-symbol{position:absolute;z-index:3;right:8px;top:0;font-size:38px;animation:om-breathe 4s ease-in-out infinite}
+.divine-art .mandala-ring{z-index:2;width:240px;height:240px;pointer-events:none}
+.divine-art .orbit-one,.divine-art .orbit-two{z-index:2;pointer-events:none}
+.divine-art .hero-glow{z-index:0}
+@keyframes portrait-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
+.hero-sanctity span:first-child{animation:sacred-glow 3s ease-in-out infinite}
+.hero-sanctity span:nth-of-type(2){animation:om-breathe 4s ease-in-out infinite}
+@keyframes sacred-glow{0%,100%{text-shadow:0 0 4px #e5c47755;opacity:.8}50%{text-shadow:0 0 16px #e5c477;opacity:1}}
+@media(max-width:760px){.divine-art{right:-52px;top:20px;width:220px;height:245px;flex-basis:220px;opacity:.92}.deity-portraits{inset:15px 0 22px;gap:6px}.deity-portrait span{font-size:10px;letter-spacing:1px}.divine-art .hero-symbol{right:5px;top:0;font-size:28px}.divine-art .mandala-ring{width:180px;height:180px}}
+@media(prefers-reduced-motion:reduce){.deity-portrait{animation:none!important}}
