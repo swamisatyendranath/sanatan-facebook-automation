@@ -259,7 +259,15 @@ function App() {
         (scene.character_ids || []).includes(character.character_id)
       );
       const continuity = characters.map(characterIdentityText).join("\\n");
-      const prompt = [scene.visual_prompt, continuity ? `CHARACTER CONTINUITY — preserve these exact identity details: ${continuity}` : ""].filter(Boolean).join("\\n\\n");
+      // Keep both the scene's specific visual direction and the character bible inside the
+      // provider's prompt limit; do not let a long scene description silently delete identity traits.
+      const sceneDirection = String(scene.visual_prompt).trim().slice(0, 900);
+      const identityDirection = continuity
+        ? `CANONICAL CHARACTER IDENTITY — keep face, complexion, hair, costume, jewellery and sacred attributes unchanged: ${continuity.slice(0, 520)}`
+        : "";
+      const prompt = [sceneDirection, identityDirection,
+        "Photorealistic live-action Indian mythological feature-film still; one clear cinematic frame, physically real costume and set, accurate traditional iconography, no illustration or cartoon, no text."
+      ].filter(Boolean).join("\\n\\n").slice(0, 1500);
       const referenceImages = referenceImageServiceConfigured
         ? characters.map(character => availableImages[`character-reference:${character.character_id}`]).filter(Boolean).slice(0, 4)
         : [];
@@ -267,7 +275,7 @@ function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          prompt: prompt.slice(0, 2048),
+          prompt,
           aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9",
           reference_images: referenceImages,
           reference_labels: referenceImageServiceConfigured ? characters.slice(0, 4).map(character => character.display_name) : []
