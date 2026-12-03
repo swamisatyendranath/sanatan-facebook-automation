@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import audioop
 import binascii
 import json
 import uuid
@@ -912,30 +913,51 @@ def split_speech_for_language_detection(source_text: str) -> list[str]:
 
 
 def join_wav_segments(audio_segments: list[bytes]) -> bytes:
-    """Join same-format WAV segments and add a short natural pause between them."""
-    if len(audio_segments) == 1:
-        return audio_segments[0]
-    output = io.BytesIO()
-    params = None
-    frames = []
-    for audio in audio_segments:
-        with wave.open(io.BytesIO(audio), "rb") as wav:
-            current = wav.getparams()
-            if params is None:
-                params = current
-            elif current[:4] != params[:4]:
-                raise ValueError("Sonex returned incompatible audio formats for narration segments.")
-            frames.append(wav.readframes(wav.getnframes()))
-    if params is None:
+    """Normalize Sonex WAV chunks to one PCM format before joining them."""
+    if not audio_segments:
         raise ValueError("No audio segments were returned.")
-    silence_frames = int(params.framerate * 0.18)
-    silence = b"\x00" * silence_frames * params.nchannels * params.sampwidth
+
+    target_rate = 24000
+    target_width = 2
+    target_channels = 1
+    normalized_frames: list[bytes] = []
+
+    for audio in audio_segments:
+        try:
+            with wave.open(io.BytesIO(audio), "rb") as wav:
+                if wav.getcomptype() != "NONE":
+                    raise ValueError("Sonex returned compressed WAV audio; uncompressed PCM is required.")
+                channels = wav.getnchannels()
+                width = wav.getsampwidth()
+                rate = wav.getframerate()
+                frames = wav.readframes(wav.getnframes())
+        except (wave.Error, EOFError) as exc:
+            raise ValueError("Sonex returned audio that is not a valid WAV file.") from exc
+
+        if channels not in (1, 2) or width not in (1, 2, 3, 4) or rate <= 0:
+            raise ValueError("Sonex returned an unsupported WAV channel, sample-width, or rate format.")
+
+        if width == 1:
+            frames = audioop.bias(frames, 1, -128)
+        if channels == 2:
+            frames = audioop.tomono(frames, width, 0.5, 0.5)
+        if width != target_width:
+            frames = audioop.lin2lin(frames, width, target_width)
+        if rate != target_rate:
+            frames, _ = audioop.ratecv(frames, target_width, target_channels, rate, target_rate, None)
+
+        normalized_frames.append(frames)
+
+    silence = b"\\x00" * int(target_rate * 0.18) * target_width * target_channels
+    output = io.BytesIO()
     with wave.open(output, "wb") as joined:
-        joined.setparams(params)
-        for index, segment in enumerate(frames):
+        joined.setnchannels(target_channels)
+        joined.setsampwidth(target_width)
+        joined.setframerate(target_rate)
+        for index, frames in enumerate(normalized_frames):
             if index:
                 joined.writeframesraw(silence)
-            joined.writeframesraw(segment)
+            joined.writeframesraw(frames)
     return output.getvalue()
 
 
