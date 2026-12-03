@@ -45,9 +45,12 @@ export default function VoiceoverStudio() {
     let active=true;
     if(!accessToken){setCloneProfileLoading(false);setAccessUnlocked(false);return ()=>{active=false;};}
     setCloneProfileLoading(true);
-    fetch(API+"/api/voiceclone/profile",{headers:{"X-Studio-Access-Token":accessToken}})
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),20000);
+    fetch(API+"/api/voiceclone/profile",{headers:{"X-Studio-Access-Token":accessToken},signal:controller.signal})
       .then(async response=>{
-        const data=await response.json();
+        let data={};
+        try{data=await response.json();}catch{throw new Error("Studio server returned an unreadable response. Please retry.");}
         if(!response.ok)throw new Error(data.detail||"Could not load saved voice profile.");
         if(active)setAccessUnlocked(true);
         if(active&&data.storage_ready===false)setCloneError("Persistent database is not connected in Render yet. Connect PostgreSQL before creating or saving your voice clone.");
@@ -56,9 +59,10 @@ export default function VoiceoverStudio() {
           setCloneVoiceName(data.voice.name||"My Sanatan Voice");
           setCloneMessage("Your saved voice profile is ready. You can use it again without creating another clone.");
         }
+        if(active&&data.available===false&&data.storage_ready===true)setCloneMessage("No saved voice profile yet. Upload your voice sample to create one.");
       })
-      .catch(error=>{if(active){setAccessUnlocked(false);setCloneError(error.message||"Could not load saved voice profile.");}})
-      .finally(()=>{if(active)setCloneProfileLoading(false);});
+      .catch(error=>{if(active){setAccessUnlocked(false);setCloneError(error.name==="AbortError"?"Studio server did not respond within 20 seconds. Check Render service status and try again.":(error.message||"Could not load saved voice profile."));}})
+      .finally(()=>{clearTimeout(timeout);if(active)setCloneProfileLoading(false);});
     return ()=>{active=false;};
   },[accessToken]);
 
