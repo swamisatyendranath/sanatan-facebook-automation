@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import VoiceoverStudio from "./VoiceoverStudio.jsx";
+import SoundEffectsPanel from "./SoundEffectsPanel.jsx";
 import {
   ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
@@ -21,12 +22,14 @@ const IMAGE_DB = "sanatan-studio-media";
 const IMAGE_STORE = "scene-images";
 const AUDIO_STORE = "voiceovers";
 const VIDEO_STORE = "scene-videos";
+const SOUND_STORE = "sound-effects";
 function openMediaDB() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(IMAGE_DB, 3);
+    const request = indexedDB.open(IMAGE_DB, 4);
     request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(IMAGE_STORE)) request.result.createObjectStore(IMAGE_STORE, { keyPath: "key" });
       if (!request.result.objectStoreNames.contains(AUDIO_STORE)) request.result.createObjectStore(AUDIO_STORE, { keyPath: "projectId" });
-      if (!request.result.objectStoreNames.contains(VIDEO_STORE)) request.result.createObjectStore(VIDEO_STORE, { keyPath: "key" }); };
+      if (!request.result.objectStoreNames.contains(VIDEO_STORE)) request.result.createObjectStore(VIDEO_STORE, { keyPath: "key" });
+      if (!request.result.objectStoreNames.contains(SOUND_STORE)) request.result.createObjectStore(SOUND_STORE, { keyPath: "projectId" }); };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
@@ -79,10 +82,29 @@ async function loadVoiceover(projectId) {
   const row = await new Promise((resolve, reject) => { const req = db.transaction(AUDIO_STORE, "readonly").objectStore(AUDIO_STORE).get(projectId); req.onsuccess = () => resolve(req.result || null); req.onerror = () => reject(req.error); });
   db.close(); return row?.dataUrl || "";
 }
+async function saveProjectSounds(projectId, effects) {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(SOUND_STORE, "readwrite");
+    tx.objectStore(SOUND_STORE).put({ projectId, effects });
+    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+async function loadProjectSounds(projectId) {
+  const db = await openMediaDB();
+  const row = await new Promise((resolve, reject) => {
+    const req = db.transaction(SOUND_STORE, "readonly").objectStore(SOUND_STORE).get(projectId);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return row?.effects || [];
+}
 async function clearAllStudioMedia() {
   const db = await openMediaDB();
   await new Promise((resolve, reject) => {
-    const stores = [IMAGE_STORE, AUDIO_STORE, VIDEO_STORE].filter(name => db.objectStoreNames.contains(name));
+    const stores = [IMAGE_STORE, AUDIO_STORE, VIDEO_STORE, SOUND_STORE].filter(name => db.objectStoreNames.contains(name));
     const tx = db.transaction(stores, "readwrite");
     stores.forEach(name => tx.objectStore(name).clear());
     tx.oncomplete = resolve;
@@ -125,6 +147,7 @@ function App() {
   const [voiceoverUrl, setVoiceoverUrl] = useState("");
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceError, setVoiceError] = useState("");
+  const [soundEffects, setSoundEffects] = useState([]);
 
   const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
 
@@ -145,6 +168,7 @@ function App() {
       setSceneImages({});
       setAnimatedClips({});
       setVoiceoverUrl("");
+      setSoundEffects([]);
       setWebmBlob(null);
       setNotice(`Clean workspace ready. ${data.deleted || 0} old project(s) deleted.`);
     } catch (error) {
@@ -175,11 +199,20 @@ function App() {
       setSceneImages(await loadProjectImages(project.id));
       setAnimatedClips(await loadProjectVideos(project.id));
       setVoiceoverUrl(await loadVoiceover(project.id));
+      setSoundEffects(await loadProjectSounds(project.id));
     } catch { setImageError("Saved project media could not be read from this browser. Downloaded copies remain safe."); }
     try { const response = await fetch(`${API}/api/projects/${project.id}/plan`);
       if (!response.ok) throw new Error("Could not load this project plan.");
       const data = await response.json(); setSelectedPlan(data.plan || null);
     } catch (error) { setPlanError(error.message || "Could not load the saved plan."); }
+  }
+
+  async function updateSoundEffects(nextEffects) {
+    setSoundEffects(nextEffects);
+    if (selectedProject) {
+      try { await saveProjectSounds(selectedProject.id, nextEffects); }
+      catch { setRenderError("Sound effects could not be saved in this browser. Keep a copy of the exported video."); }
+    }
   }
 
   async function generatePlan() {
@@ -394,6 +427,15 @@ function App() {
       stream = canvas.captureStream(24);
       let audioElement = null;
       let audioContext = null;
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if ((voiceoverUrl || soundEffects.length) && !AudioContextClass) throw new Error("This browser cannot mix narration and sound effects. Use a recent Chrome browser.");
+      let audioDestination = null;
+      if (voiceoverUrl || soundEffects.length) {
+        audioContext = new AudioContextClass();
+        await audioContext.resume();
+        audioDestination = audioContext.createMediaStreamDestination();
+        audioDestination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
+      }
       if (voiceoverUrl) {
         audioElement = new Audio(voiceoverUrl);
         audioElement.preload = "auto";
@@ -402,16 +444,8 @@ function App() {
           audioElement.onerror = () => reject(new Error("The saved voiceover could not be loaded for video assembly."));
           audioElement.load();
         });
-        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContextClass) throw new Error("This browser cannot combine narration audio. Use a recent Chrome browser.");
-        if (AudioContextClass) {
-          audioContext = new AudioContextClass();
-          await audioContext.resume();
-          const source = audioContext.createMediaElementSource(audioElement);
-          const destination = audioContext.createMediaStreamDestination();
-          source.connect(destination);
-          destination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
-        }
+        const source = audioContext.createMediaElementSource(audioElement);
+        source.connect(audioDestination);
       }
       const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4000000 });
       const chunks = [];
@@ -421,6 +455,22 @@ function App() {
         recorder.onerror = () => reject(new Error("Browser video recording failed."));
       });
       recorder.start(250);
+      const effectSources = [];
+      for (const effect of soundEffects) {
+        try {
+          const bytes = await (await fetch(effect.dataUrl)).arrayBuffer();
+          const decoded = await audioContext.decodeAudioData(bytes);
+          const source = audioContext.createBufferSource();
+          const gain = audioContext.createGain();
+          source.buffer = decoded;
+          gain.gain.value = Math.max(0, Math.min(1, Number(effect.volume) || 0));
+          source.connect(gain); gain.connect(audioDestination);
+          source.start(audioContext.currentTime + Math.max(0, Number(effect.startSeconds) || 0));
+          effectSources.push(source);
+        } catch (error) {
+          throw new Error("Could not load the sound effect “" + effect.name + "”. Remove it or add it again before rendering.");
+        }
+      }
       if (audioElement && audioContext) await audioElement.play();
       const sceneMs = Math.max(2400, ((audioElement?.duration || 0) * 1000) / loaded.length);
       for (let index = 0; index < loaded.length; index++) {
@@ -712,6 +762,7 @@ function App() {
               {voiceoverUrl && <audio className="voiceover-player" controls preload="metadata" src={voiceoverUrl}/>}
               {voiceError && <div className="notice"><AlertCircle size={16}/>{voiceError}</div>}
             </div>
+            <SoundEffectsPanel effects={soundEffects} onChange={updateSoundEffects}/>
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
             <div className="visual-tools">
               <div><strong>Stage 2 · Automatic character sheets & scene artwork</strong><span>The Director identifies recurring characters. The Studio creates a multi-view character reference sheet first, then carries the character bible into every linked scene prompt. {referenceImageServiceConfigured ? "Reference-image conditioning is enabled for scene generation." : "Reference-image conditioning is available as an opt-in provider setting; the current default remains text-only to avoid unexpected paid usage."}</span></div>
