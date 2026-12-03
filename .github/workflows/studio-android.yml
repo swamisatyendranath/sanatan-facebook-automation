@@ -111,7 +111,7 @@ jobs:
                       signingConfig signingConfigs.release
                       minifyEnabled false
                   }""", 1)
-          s, count = re.subn(r"versionCode\\s+\\d+", "versionCode " + os.environ["APP_VERSION_CODE"], s, count=1)
+          s, count = re.subn(r"versionCode\s+\d+", "versionCode " + os.environ["APP_VERSION_CODE"], s, count=1)
           if count != 1:
               raise SystemExit("Could not update Android versionCode")
           p.write_text(s)
