@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
+import VoiceoverStudio from "./VoiceoverStudio.jsx";
 import {
   ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
-  LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone,
+  LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
   CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2
 } from "lucide-react";
 
@@ -600,7 +601,8 @@ function App() {
   const nav = [
     { id: "create", label: "Create video", icon: WandSparkles },
     { id: "projects", label: "My projects", icon: FolderOpen },
-    { id: "pipeline", label: "Production pipeline", icon: Layers3 }
+    { id: "pipeline", label: "Production pipeline", icon: Layers3 },
+    { id: "voiceover", label: "Voice-over Studio", icon: Mic2 }
   ];
 
   return (
@@ -739,6 +741,8 @@ function App() {
           {projects.length === 0 ? <div className="empty-state"><Film size={34}/><h3>No projects yet</h3><p>Your saved video projects will appear here.</p><button className="primary-btn" onClick={() => setActive("create")}><Plus size={16}/> Create your first project</button></div> :
             <div className="project-list">{projects.map(project => <article className="project-row" key={project.id} role="button" tabIndex={0} onClick={() => openProject(project)} onKeyDown={event => {if(event.key === "Enter" || event.key === " ") {event.preventDefault();openProject(project);}}} aria-label={`Open project ${project.title}`}><div className="project-thumb"><Clapperboard size={22}/></div><div className="project-info"><strong>{project.title}</strong><span>{project.topic}</span><small>{project.language} · {project.format === "reel" ? "9:16 Reel" : "16:9 YouTube"} · {project.duration_seconds}s</small></div><span className="draft-status"><Clock3 size={13}/> Brief saved</span></article>)}</div>}
         </section>}
+
+        {active === "voiceover" && <VoiceoverStudio />}
 
         {active === "pipeline" && <section className="content">
           <div className="page-heading"><div className="eyebrow"><span/> PRODUCTION ENGINE</div><h1>The creative <em>pipeline.</em></h1><p>Each stage will become an independently testable module.</p></div>
