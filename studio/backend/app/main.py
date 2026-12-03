@@ -101,6 +101,14 @@ def init_db() -> None:
                 created_at VARCHAR(40) NOT NULL
             )
         """))
+        connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS voice_profiles (
+                profile_key VARCHAR(40) PRIMARY KEY,
+                voice_id VARCHAR(120) NOT NULL,
+                voice_name VARCHAR(80) NOT NULL,
+                created_at VARCHAR(40) NOT NULL
+            )
+        """))
 
 
 @app.on_event("startup")
@@ -707,6 +715,21 @@ def _sonex_headers() -> dict:
     return {"Authorization": f"Bearer {api_key}"}
 
 
+@app.get("/api/voiceclone/profile")
+def get_saved_voice_profile() -> dict:
+    with engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT voice_id, voice_name, created_at FROM voice_profiles WHERE profile_key = 'primary'")
+        ).mappings().first()
+    if not row:
+        return {"available": False, "voice": None}
+    return {
+        "available": True,
+        "voice": {"id": row["voice_id"], "name": row["voice_name"]},
+        "created_at": row["created_at"],
+    }
+
+
 @app.get("/api/voiceclone/voices")
 async def sonex_list_voices() -> dict:
     try:
@@ -748,7 +771,21 @@ async def sonex_clone_voice(
                 pass
             raise HTTPException(status_code=502, detail=f"Sonex clone failed ({response.status_code}): {str(detail)[:240]}")
         voice = response.json()
-        return {"voice": voice, "provider": "Sonex Labs Pāṇini"}
+        voice_id = str(voice.get("id", "")).strip()
+        if not voice_id:
+            raise HTTPException(status_code=502, detail="Sonex returned a clone response without a voice ID.")
+        created_at = datetime.now(timezone.utc).isoformat()
+        with engine.begin() as connection:
+            connection.execute(
+                text("""INSERT INTO voice_profiles (profile_key, voice_id, voice_name, created_at)
+                        VALUES ('primary', :voice_id, :voice_name, :created_at)
+                        ON CONFLICT (profile_key) DO UPDATE SET
+                        voice_id = excluded.voice_id,
+                        voice_name = excluded.voice_name,
+                        created_at = excluded.created_at"""),
+                {"voice_id": voice_id, "voice_name": name.strip(), "created_at": created_at},
+            )
+        return {"voice": voice, "provider": "Sonex Labs Pāṇini", "saved": True}
     except HTTPException:
         raise
     except Exception as exc:
@@ -772,7 +809,9 @@ async def sonex_clone_speech(
             except Exception:
                 pass
             raise HTTPException(status_code=502, detail=f"Sonex speech failed ({response.status_code}): {str(detail)[:240]}")
-        return {"audio_data": base64.b64encode(response.content).decode("ascii"), "mime_type": response.headers.get("content-type", "audio/wav"), "provider": "Sonex Labs Pāṇini", "voice_id": voice_id.strip(), "characters_billed": response.headers.get("X-Chars-Billed")}
+        if response.headers.get("X-Voice-Fallback", "").lower() == "true":
+            raise HTTPException(status_code=502, detail="Sonex did not recognize the saved voice ID and used its default voice. Your clone was not used; please check the saved voice profile.")
+        return {"audio_data": base64.b64encode(response.content).decode("ascii"), "mime_type": response.headers.get("content-type", "audio/wav"), "provider": "Sonex Labs Pāṇini", "voice_id": voice_id.strip(), "characters_billed": response.headers.get("X-Chars-Billed"), "voice_fallback": False}
     except HTTPException:
         raise
     except Exception as exc:
