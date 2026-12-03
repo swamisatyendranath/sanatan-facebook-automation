@@ -1,0 +1,6 @@
+gradio
+spaces
+transformers
+accelerate
+librosa
+soundfile
