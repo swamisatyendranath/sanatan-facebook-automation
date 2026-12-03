@@ -17,12 +17,21 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ env.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ env.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ env.ANDROID_KEY_PASSWORD }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
     steps:
       - name: Checkout premium-upgrade
         uses: actions/checkout@v4
+
+      - name: Verify signing secrets
+        shell: bash
+        run: |
+          test -n "$ANDROID_KEYSTORE_BASE64" || (echo "Missing ANDROID_KEYSTORE_BASE64" && exit 1)
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || (echo "Missing ANDROID_KEYSTORE_PASSWORD" && exit 1)
+          test -n "$ANDROID_KEY_ALIAS" || (echo "Missing ANDROID_KEY_ALIAS" && exit 1)
+          test -n "$ANDROID_KEY_PASSWORD" || (echo "Missing ANDROID_KEY_PASSWORD" && exit 1)
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -60,33 +69,27 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           files = [Path("settings.gradle"), Path("settings.gradle.kts"), Path("build.gradle"), Path("build.gradle.kts"), Path("app/build.gradle"), Path("app/build.gradle.kts")]
-          mirror_groovy = "maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }"
-          mirror_kotlin = 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }'
+          mirror = "maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }"
           for path in files:
               if not path.exists():
                   continue
-              text = path.read_text()
-              if "mavenCentral()" in text:
-                  text = text.replace("mavenCentral()", mirror_groovy + chr(10) + "            mavenCentral()")
-              if "mavenCentral()" not in text and "mavenCentral" in text and "maven {" not in text:
-                  text = text.replace("mavenCentral", mirror_groovy + chr(10) + "            mavenCentral")
-              if "mavenCentral()" not in text and "mavenCentral" not in text and "repositories {" in text and path.suffix == ".kts":
-                  text = text.replace("repositories {", "repositories {" + chr(10) + "            " + mirror_kotlin, 1)
-              path.write_text(text)
+              source = path.read_text()
+              if "mavenCentral()" in source and "maven-central.storage-download.googleapis.com" not in source:
+                  source = source.replace("mavenCentral()", mirror + chr(10) + "            mavenCentral()")
+                  path.write_text(source)
           PY
 
       - name: Configure stable Android signing and version
-                working-directory: studio/frontend/android
+        working-directory: studio/frontend/android
         env:
-          KEYSTORE_B64: ${{ env.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           APP_VERSION_CODE: ${{ github.run_number }}
         run: |
-          echo "$KEYSTORE_B64" | base64 --decode > app/release-key.jks
+          set -euo pipefail
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release-key.jks
+          keytool -list -keystore app/release-key.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
           python - <<'PY'
           from pathlib import Path
+          import os, re
           p = Path("app/build.gradle")
           s = p.read_text()
           if "signingConfigs {" not in s:
@@ -94,44 +97,47 @@ jobs:
               signingConfigs {
                   release {
                       storeFile file("release-key.jks")
-                      storePassword System.getenv("KEYSTORE_PASSWORD")
-                      keyAlias System.getenv("KEY_ALIAS")
-                      keyPassword System.getenv("KEY_PASSWORD")
+                      storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                      keyPassword System.getenv("ANDROID_KEY_PASSWORD")
                   }
               }""", 1)
-          if "signingConfig signingConfigs.release" not in s:
-              s = s.replace("buildTypes {", """buildTypes {
+          else:
+              raise SystemExit("Unexpected existing signingConfigs block; refusing to overwrite it")
+          if "buildTypes {" not in s:
+              raise SystemExit("Could not find buildTypes block in app/build.gradle")
+          s = s.replace("buildTypes {", """buildTypes {
                   release {
                       signingConfig signingConfigs.release
                       minifyEnabled false
                   }""", 1)
-          import re
-          s = re.sub(r"versionCode\\s+\\d+", "versionCode " + __import__("os").environ["APP_VERSION_CODE"], s, count=1)
+          s, count = re.subn(r"versionCode\\s+\\d+", "versionCode " + os.environ["APP_VERSION_CODE"], s, count=1)
+          if count != 1:
+              raise SystemExit("Could not update Android versionCode")
           p.write_text(s)
           PY
 
       - name: Build signed update APK
-                working-directory: studio/frontend/android
+        working-directory: studio/frontend/android
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --refresh-dependencies
 
-      - name: Build debug APK (temporary setup mode)
-                working-directory: studio/frontend/android
+      - name: Verify APK signature
+        working-directory: studio/frontend/android
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --refresh-dependencies
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          jarsigner -verify -verbose -certs "$APK" >/dev/null
 
       - name: Remove signing key from workspace
         if: always()
         run: rm -f studio/frontend/android/app/release-key.jks
 
-      - name: Upload installable APK
+      - name: Upload signed update APK
         uses: actions/upload-artifact@v4
         with:
-          name: Sanatan-AI-Studio-Android-APK
-          path: |
-            studio/frontend/android/app/build/outputs/apk/release/app-release.apk
-            studio/frontend/android/app/build/outputs/apk/debug/app-debug.apk
+          name: Sanatan-AI-Studio-Update-APK
+          path: studio/frontend/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
