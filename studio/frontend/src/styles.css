@@ -149,3 +149,14 @@
 @keyframes sacred-glow{0%,100%{text-shadow:0 0 4px #e5c47755;opacity:.8}50%{text-shadow:0 0 16px #e5c477;opacity:1}}
 @media(max-width:760px){.divine-art{right:-52px;top:20px;width:220px;height:245px;flex-basis:220px;opacity:.92}.deity-portraits{inset:15px 0 22px;gap:6px}.deity-portrait span{font-size:10px;letter-spacing:1px}.divine-art .hero-symbol{right:5px;top:0;font-size:28px}.divine-art .mandala-ring{width:180px;height:180px}}
 @media(prefers-reduced-motion:reduce){.deity-portrait{animation:none!important}}
+
+.sound-item-copy a{display:inline-block;margin-top:6px;color:#d5b36f;font-size:9px;text-decoration:underline;text-underline-offset:3px}
+.sound-item-copy a:hover{color:#ffe2a2}
+.sound-item{grid-template-columns:34px minmax(0,1fr) auto}
+.sound-item-copy{min-width:0}
+.sound-track-row small{display:block;color:#847d73;font-size:8px;margin-top:4px;line-height:1.4}
+.sound-controls input[type=range]{accent-color:#d5b36f}
+.sound-panel{background:linear-gradient(145deg,#1c1914,#101013);border-color:#68502d}
+.sound-item{background:#121114;border-color:#51432e}
+.sound-item:hover{border-color:#c6a15d;box-shadow:0 8px 28px #0006}
+@media(max-width:650px){.sound-item{grid-template-columns:32px minmax(0,1fr) auto}.sound-item-copy a{font-size:9px}}
