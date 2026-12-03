@@ -684,122 +684,59 @@ async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimat
     }
 
 
-class ElevenLabsSpeechRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=10000)
-    voice_id: str = Field(min_length=3, max_length=100)
-    model_id: str = Field(default="eleven_multilingual_v2", max_length=80)
-    stability: float = Field(default=0.5, ge=0, le=1)
-    similarity_boost: float = Field(default=0.75, ge=0, le=1)
-    style: float = Field(default=0.0, ge=0, le=1)
-    speed: float = Field(default=1.0, ge=0.7, le=1.2)
-
-
-@app.get("/api/voiceover/status")
-def voiceover_status() -> dict:
-    return {
-        "elevenlabs_configured": bool(os.getenv("ELEVENLABS_API_KEY", "").strip()),
-        "provider": "ElevenLabs",
-        "features": ["voice_library", "text_to_speech", "instant_voice_cloning"],
-        "note": "Voice availability and usage limits depend on your ElevenLabs plan."
-    }
-
-
-@app.get("/api/voiceover/voices")
-async def list_elevenlabs_voices() -> dict:
-    api_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
+@app.post("/api/voiceover/gemini")
+async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dict:
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
-        raise HTTPException(status_code=503, detail="ElevenLabs is not connected. Add ELEVENLABS_API_KEY to Render environment variables.")
+        raise HTTPException(status_code=503, detail="Gemini API key is not configured on the Studio backend.")
+    model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
+    voice = payload.voice.strip()
+    style = (
+        "Speak in natural Hindi with clear pronunciation, expressive but controlled delivery, "
+        "natural pauses, and a warm Indian narrator style. Do not sing."
+        if payload.language in ("Hindi", "Hinglish")
+        else "Speak clearly and naturally with expressive narration, measured pace, and natural pauses. Do not sing."
+    )
+    request_body = {
+        "model": model,
+        "input": [{"type": "user_input", "content": [{
+            "type": "text", "text": payload.text.strip(),
+            "annotations": [{"type": "speech_metadata", "style": style}]
+        }]}],
+        "response_format": {"type": "audio"},
+        "generation_config": {"speech_config": [{"voice": voice}]}
+    }
     try:
-        async with httpx.AsyncClient(timeout=45) as client:
-            response = await client.get(
-                "https://api.elevenlabs.io/v2/voices",
-                headers={"xi-api-key": api_key},
-                params={"page_size": 100}
+        async with httpx.AsyncClient(timeout=240) as client:
+            response = await client.post(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=request_body
             )
             response.raise_for_status()
         data = response.json()
-        voices = data.get("voices", [])
-        return {"voices": [
-            {"voice_id": v.get("voice_id"), "name": v.get("name"),
-             "category": v.get("category"), "labels": v.get("labels", {}),
-             "preview_url": v.get("preview_url"), "description": v.get("description")}
-            for v in voices if v.get("voice_id")
-        ]}
+        audio_b64 = None
+        for step in data.get("steps", []):
+            if step.get("type") == "model_output":
+                for item in step.get("content", []):
+                    if item.get("type") == "audio" and item.get("data"):
+                        audio_b64 = item["data"]
+        if not audio_b64 and isinstance(data.get("output_audio"), dict):
+            audio_b64 = data["output_audio"].get("data")
+        if not audio_b64:
+            raise ValueError("Gemini returned no audio data.")
+        return {"mime_type": "audio/wav", "audio_data": audio_b64,
+                "provider": "Gemini TTS", "model": model, "voice": voice}
     except httpx.HTTPStatusError as exc:
-        detail = exc.response.text[:400]
-        raise HTTPException(status_code=502, detail=f"ElevenLabs voice library returned HTTP {exc.response.status_code}: {detail}") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="Could not reach ElevenLabs voice library.") from exc
-
-
-@app.post("/api/voiceover/generate")
-async def generate_elevenlabs_speech(payload: ElevenLabsSpeechRequest) -> dict:
-    api_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
-    if not api_key:
-        raise HTTPException(status_code=503, detail="ElevenLabs is not connected. Add ELEVENLABS_API_KEY to Render environment variables.")
-    try:
-        async with httpx.AsyncClient(timeout=180) as client:
-            response = await client.post(
-                f"https://api.elevenlabs.io/v1/text-to-speech/{payload.voice_id}",
-                headers={"xi-api-key": api_key, "Content-Type": "application/json"},
-                params={"output_format": "mp3_44100_128"},
-                json={
-                    "text": payload.text,
-                    "model_id": payload.model_id,
-                    "voice_settings": {
-                        "stability": payload.stability,
-                        "similarity_boost": payload.similarity_boost,
-                        "style": payload.style,
-                        "speed": payload.speed,
-                        "use_speaker_boost": True
-                    }
-                }
-            )
-            response.raise_for_status()
-        return {"mime_type": "audio/mpeg", "audio_data": base64.b64encode(response.content).decode("ascii"),
-                "provider": "ElevenLabs", "voice_id": payload.voice_id, "model": payload.model_id}
-    except httpx.HTTPStatusError as exc:
-        detail = exc.response.text[:500]
-        if exc.response.status_code == 401:
-            detail = "ElevenLabs API key is invalid or lacks permission. " + detail
-        elif exc.response.status_code == 429:
-            detail = "ElevenLabs rate limit or plan quota reached. Check your account usage. " + detail
-        raise HTTPException(status_code=502, detail=f"ElevenLabs speech generation failed ({exc.response.status_code}): {detail}") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="Could not connect to ElevenLabs speech generation.") from exc
-
-
-@app.post("/api/voiceover/clone")
-async def clone_elevenlabs_voice(
-    name: str = Form(..., min_length=2, max_length=80),
-    consent: bool = Form(...),
-    sample: UploadFile = File(...)
-) -> dict:
-    if not consent:
-        raise HTTPException(status_code=400, detail="Confirm that this is your own voice or that you have explicit permission to clone it.")
-    api_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
-    if not api_key:
-        raise HTTPException(status_code=503, detail="ElevenLabs is not connected. Add ELEVENLABS_API_KEY to Render environment variables.")
-    if not (sample.content_type or "").startswith("audio/"):
-        raise HTTPException(status_code=400, detail="Please upload an audio recording.")
-    audio = await sample.read()
-    if not audio or len(audio) > 25 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Audio sample must be non-empty and smaller than 25 MB.")
-    try:
-        async with httpx.AsyncClient(timeout=180) as client:
-            response = await client.post(
-                "https://api.elevenlabs.io/v1/voices/add",
-                headers={"xi-api-key": api_key},
-                data={"name": name, "description": "User-authorized voice clone created in Sanatan AI Voice-over Studio."},
-                files={"files": (sample.filename or "voice-sample.wav", audio, sample.content_type)}
-            )
-            response.raise_for_status()
-        return response.json()
-    except httpx.HTTPStatusError as exc:
-        detail = exc.response.text[:500]
-        raise HTTPException(status_code=502, detail=f"ElevenLabs voice cloning failed ({exc.response.status_code}): {detail}") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="Could not connect to ElevenLabs voice cloning.") from exc
+        status = exc.response.status_code
+        detail_text = exc.response.text[:500]
+        if status == 429:
+            detail_text = "Gemini free-tier quota or rate limit reached. Try after quota reset. " + detail_text
+        elif status in (401, 403):
+            detail_text = "Gemini API permission error. Check the configured API key and model access. " + detail_text
+        raise HTTPException(status_code=502, detail=f"Gemini TTS returned HTTP {status}: {detail_text}") from exc
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=502, detail=f"Gemini TTS response could not be processed: {type(exc).__name__}.") from exc
 
 
 class VoiceoverRequest(BaseModel):
