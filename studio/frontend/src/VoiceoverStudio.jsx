@@ -167,7 +167,7 @@ export default function VoiceoverStudio() {
         <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Sonex Labs · Pāṇini voice engine</strong><span>Hindi, Hinglish and other supported languages. Your API key stays on the secure backend and is never exposed in this app.</span></div></div>
         {!cloneVoiceId&&<>
           <label className="field-label">YOUR VOICE SAMPLE (WAV / MP3 / M4A / OGG · MAX 20 MB)</label>
-          <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/*" onChange={e=>{setCloneFile(e.target.files?.[0]||null);setCloneError("");}}/>
+          <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/*" onChange={e=>{const file=e.target.files?.[0]||null;if(file&&file.size>20*1024*1024){setCloneFile(null);setCloneError("Voice sample is larger than 20 MB. Please choose a smaller audio file.");e.target.value="";return;}setCloneFile(file);setCloneError("");}}/>
           <p className="clone-intro">Sonex requires at least 10 seconds of clear speech from one speaker. You can upload the recording here; you do not need to create the clone on the Sonex website.</p>
         </>}
         {cloneProfileLoading&&<div className="clone-disabled"><LoaderCircle className="spin" size={19}/><div><strong>Checking saved voice profile…</strong><span>Loading your existing clone from secure Studio storage.</span></div></div>}
