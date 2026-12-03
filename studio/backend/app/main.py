@@ -688,7 +688,10 @@ class VoiceoverRequest(BaseModel):
     text: str = Field(min_length=1, max_length=24000)
     language: Literal["Hindi", "English", "Hinglish"] = "Hindi"
     voice: str = Field(default="Gacrux", max_length=40)
-    delivery_style: Literal["normal", "calm", "energetic"] = "normal"
+    delivery_style: Literal["normal", "calm", "energetic", "documentary", "devotional", "storytelling", "cinematic", "conversational", "news", "explainer", "suspense", "soothing", "children", "trailer"] = "documentary"
+    pace: Literal["slow", "measured", "conversational", "brisk"] = "measured"
+    emotion: Literal["warm", "devotional", "serious", "joyful", "dramatic", "gentle", "neutral"] = "warm"
+    accent: Literal["Indian Hindi", "Neutral Hindi"] = "Indian Hindi"
 
 
 @app.post("/api/voiceover/gemini")
@@ -698,11 +701,30 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         raise HTTPException(status_code=503, detail="Gemini API key is not configured on the Studio backend.")
     model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
     voice = payload.voice.strip()
-    delivery = {"normal": "natural and balanced", "calm": "calm, gentle, and measured", "energetic": "energetic, lively, and expressive"}[payload.delivery_style]
-    style = (
-        f"Speak in natural Hindi with clear pronunciation, {delivery} delivery, natural pauses, and a warm Indian narrator style. Do not sing."
+    styles = {
+        "normal": "natural and balanced narration", "calm": "calm, gentle narration",
+        "energetic": "energetic and expressive narration", "documentary": "polished premium documentary narration with measured authority",
+        "devotional": "reverent devotional narration, humble and spiritually warm", "storytelling": "emotionally engaging human storytelling with expressive phrasing",
+        "cinematic": "deep cinematic narration with restrained gravitas", "conversational": "relaxed natural conversation, as if speaking to one person",
+        "news": "clear authoritative news presenter delivery", "explainer": "lively accessible explainer delivery",
+        "suspense": "controlled suspenseful mystery narration, building tension gradually", "soothing": "soft reassuring soothing narration",
+        "children": "friendly playful storytelling suitable for children", "trailer": "powerful dramatic trailer-style delivery"
+    }
+    paces = {"slow": "slow pace, crisp articulation", "measured": "measured pace with varied natural pauses",
+             "conversational": "natural conversational rhythm", "brisk": "brisk lively pace without rushing words"}
+    emotions = {"warm": "warm and approachable", "devotional": "reverent and heartfelt", "serious": "serious and authoritative",
+                "joyful": "joyful and uplifting", "dramatic": "dramatic and intense", "gentle": "gentle and soothing",
+                "neutral": "neutral and balanced"}
+    language_direction = (
+        f"Speak in fluent {payload.accent} with authentic Indian pronunciation, clear Devanagari diction, natural Hindi sentence melody, and correctly articulated matras and conjunct consonants."
         if payload.language in ("Hindi", "Hinglish")
-        else f"Speak clearly and naturally with {delivery} narration and natural pauses. Do not sing."
+        else "Speak in clear natural English with authentic pronunciation."
+    )
+    style = (
+        f"{language_direction} Use a human-sounding voice performance: {styles[payload.delivery_style]}, "
+        f"{paces[payload.pace]}, {emotions[payload.emotion]}. Vary intonation naturally across sentences; "
+        "use short thoughtful pauses at commas and longer pauses at full stops. Avoid a flat monotone, "
+        "robotic cadence, exaggerated theatricality, and rushed syllables. Do not sing."
     )
     request_body = {
         "model": model,
