@@ -70,27 +70,66 @@ jobs:
               path.write_text(text)
           PY
 
-      - name: Build debug APK
+      - name: Configure stable Android signing and version
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+        working-directory: studio/frontend/android
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APP_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 --decode > app/release-key.jks
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle")
+          s = p.read_text()
+          if "signingConfigs {" not in s:
+              s = s.replace("android {", """android {
+              signingConfigs {
+                  release {
+                      storeFile file("release-key.jks")
+                      storePassword System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("KEY_ALIAS")
+                      keyPassword System.getenv("KEY_PASSWORD")
+                  }
+              }""", 1)
+          if "signingConfig signingConfigs.release" not in s:
+              s = s.replace("buildTypes {", """buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }""", 1)
+          import re
+          s = re.sub(r"versionCode\\s+\\d+", "versionCode " + __import__("os").environ["APP_VERSION_CODE"], s, count=1)
+          p.write_text(s)
+          PY
+
+      - name: Build signed update APK
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
         working-directory: studio/frontend/android
         run: |
           chmod +x gradlew
-          for attempt in 1 2 3 4 5; do
-            echo "Android APK build attempt $attempt/5"
-            if ./gradlew assembleDebug --no-daemon --refresh-dependencies; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 5 ]; then
-              delay=$((attempt * 30))
-              echo "Dependency repository temporarily unavailable; retrying in $delay seconds."
-              sleep "$delay"
-            fi
-          done
-          exit 1
+          ./gradlew assembleRelease --no-daemon --refresh-dependencies
+
+      - name: Build debug APK (temporary setup mode)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' || secrets.ANDROID_KEYSTORE_PASSWORD == '' || secrets.ANDROID_KEY_ALIAS == '' || secrets.ANDROID_KEY_PASSWORD == '' }}
+        working-directory: studio/frontend/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --refresh-dependencies
+
+      - name: Remove signing key from workspace
+        if: always()
+        run: rm -f studio/frontend/android/app/release-key.jks
 
       - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
           name: Sanatan-AI-Studio-Android-APK
-          path: studio/frontend/android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            studio/frontend/android/app/build/outputs/apk/release/app-release.apk
+            studio/frontend/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
