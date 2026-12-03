@@ -691,70 +691,92 @@ class VoiceCloneRequestError(Exception):
 
 @app.get("/api/voiceclone/status")
 def voiceclone_status() -> dict:
-    space_id = os.getenv("VOICE_CLONE_SPACE_ID", "").strip()
+    configured = bool(os.getenv("SONEX_API_KEY", "").strip())
     return {
-        "configured": bool(space_id),
-        "provider": "AI4Bharat IndicF5 on Hugging Face ZeroGPU" if space_id else "Hugging Face Space not connected",
-        "language_support": ["Hindi", "Hinglish"],
-        "privacy": "Uploaded reference audio is sent to the configured Hugging Face Space for inference; it is not saved in this Studio database."
+        "configured": configured,
+        "provider": "Sonex Labs Pāṇini" if configured else "Sonex API key not configured",
+        "language_support": ["Hindi", "English", "Hinglish"],
+        "privacy": "Voice samples are sent to Sonex Labs only when you request cloning. The Studio does not save uploaded samples in its project database.",
     }
 
 
-@app.post("/api/voiceclone/generate")
-async def generate_voice_clone(
-    reference_audio: UploadFile = File(...),
-    reference_text: str = Form(..., min_length=2, max_length=3000),
-    text: str = Form(..., min_length=1, max_length=12000),
-    language: Literal["Hindi", "English", "Hinglish"] = Form("Hindi"),
-    consent: str = Form(...),
-) -> dict:
-    if consent.lower() != "true":
-        raise HTTPException(status_code=400, detail="Please confirm that this is your own voice or that you have explicit permission.")
-    if language == "English":
-        raise HTTPException(status_code=400, detail="The first release supports Hindi and Hinglish. English cloning will be added with a separate F5-TTS engine.")
-    space_id = os.getenv("VOICE_CLONE_SPACE_ID", "").strip()
-    if not space_id:
-        raise HTTPException(status_code=503, detail="The Hugging Face Voice Clone Space is not connected yet. Complete the one-time Space setup shown in the app instructions.")
-    filename = (reference_audio.filename or "voice-sample.wav").lower()
-    if not filename.endswith((".wav", ".mp3", ".m4a", ".mp4", ".mpeg")):
-        raise HTTPException(status_code=400, detail="Upload a WAV, MP3 or M4A voice sample.")
-    audio_bytes = await reference_audio.read()
-    if not audio_bytes or len(audio_bytes) > 15 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Voice sample must be between 1 byte and 15 MB.")
-    token = os.getenv("HF_TOKEN", "").strip() or None
-    temp_path = None
+def _sonex_headers() -> dict:
+    api_key = os.getenv("SONEX_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Sonex API key is not configured in the backend environment.")
+    return {"Authorization": f"Bearer {api_key}"}
+
+
+@app.get("/api/voiceclone/voices")
+async def sonex_list_voices() -> dict:
     try:
-        from gradio_client import Client, handle_file
-        suffix = Path(filename).suffix or ".wav"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-            temp_file.write(audio_bytes)
-            temp_path = temp_file.name
-        client = Client(space_id, hf_token=token, verbose=False)
-        result = client.predict(
-            text.strip(),
-            handle_file(temp_path),
-            reference_text.strip(),
-            api_name="/generate",
-        )
-        result_path = result.get("path") if isinstance(result, dict) else result
-        if isinstance(result, (list, tuple)) and result:
-            result_path = result[0]
-        if isinstance(result_path, dict):
-            result_path = result_path.get("path")
-        if not result_path or not Path(str(result_path)).is_file():
-            raise ValueError("The Hugging Face Space did not return an audio file.")
-        audio_data = base64.b64encode(Path(str(result_path)).read_bytes()).decode("ascii")
-        return {"audio_data": audio_data, "mime_type": "audio/wav", "provider": "AI4Bharat IndicF5 · Hugging Face ZeroGPU"}
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get("https://api.sonexlabs.com/v1/voices", headers=_sonex_headers())
+        if response.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"Sonex voice list failed ({response.status_code}).")
+        return {"voices": response.json(), "provider": "Sonex Labs"}
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Voice-cloning service is unavailable: {type(exc).__name__}. Check that the Space is awake and its model access is accepted.") from exc
-    finally:
-        if temp_path:
+        raise HTTPException(status_code=503, detail=f"Sonex is temporarily unavailable: {type(exc).__name__}.") from exc
+
+
+@app.post("/api/voiceclone/clone")
+async def sonex_clone_voice(
+    reference_audio: UploadFile = File(...),
+    name: str = Form("My Sanatan Voice", min_length=1, max_length=80),
+    consent: str = Form(...),
+) -> dict:
+    if consent.lower() != "true":
+        raise HTTPException(status_code=400, detail="Confirm that this is your own voice or that you have explicit permission.")
+    filename = (reference_audio.filename or "voice-sample.wav").lower()
+    if not filename.endswith((".wav", ".mp3", ".m4a", ".ogg", ".mpeg")):
+        raise HTTPException(status_code=400, detail="Upload a WAV, MP3, M4A or OGG voice sample.")
+    audio_bytes = await reference_audio.read()
+    if not audio_bytes or len(audio_bytes) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Voice sample must be between 1 byte and 20 MB.")
+    try:
+        files = {"file": (Path(filename).name, audio_bytes, reference_audio.content_type or "application/octet-stream")}
+        data = {"name": name.strip()}
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            response = await client.post("https://api.sonexlabs.com/v1/voices/clone", headers=_sonex_headers(), data=data, files=files)
+        if response.status_code >= 400:
+            detail = "Sonex could not create the voice clone."
             try:
-                Path(temp_path).unlink(missing_ok=True)
-            except OSError:
+                detail = response.json().get("detail") or response.json().get("message") or detail
+            except Exception:
                 pass
+            raise HTTPException(status_code=502, detail=f"Sonex clone failed ({response.status_code}): {str(detail)[:240]}")
+        voice = response.json()
+        return {"voice": voice, "provider": "Sonex Labs Pāṇini"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Sonex cloning service is unavailable: {type(exc).__name__}.") from exc
+
+
+@app.post("/api/voiceclone/speech")
+async def sonex_clone_speech(
+    text: str = Form(..., min_length=1, max_length=5000),
+    voice_id: str = Form(..., min_length=1, max_length=120),
+    speed: float = Form(1.0, ge=0.5, le=2.0),
+) -> dict:
+    payload = {"text": text.strip(), "voice_id": voice_id.strip(), "language": "auto", "speed": speed, "output_format": "wav", "sample_rate": 24000}
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            response = await client.post("https://api.sonexlabs.com/v1/speech", headers=_sonex_headers(), json=payload)
+        if response.status_code >= 400:
+            detail = "Sonex speech generation failed."
+            try:
+                detail = response.json().get("detail") or response.json().get("message") or detail
+            except Exception:
+                pass
+            raise HTTPException(status_code=502, detail=f"Sonex speech failed ({response.status_code}): {str(detail)[:240]}")
+        return {"audio_data": base64.b64encode(response.content).decode("ascii"), "mime_type": response.headers.get("content-type", "audio/wav"), "provider": "Sonex Labs Pāṇini", "voice_id": voice_id.strip(), "characters_billed": response.headers.get("X-Chars-Billed")}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Sonex speech service is unavailable: {type(exc).__name__}.") from exc
 
 
 class VoiceoverRequest(BaseModel):
