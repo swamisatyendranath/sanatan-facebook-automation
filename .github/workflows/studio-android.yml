@@ -76,8 +76,7 @@ jobs:
           PY
 
       - name: Configure stable Android signing and version
-        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
-        working-directory: studio/frontend/android
+                working-directory: studio/frontend/android
         env:
           KEYSTORE_B64: ${{ env.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -112,15 +111,13 @@ jobs:
           PY
 
       - name: Build signed update APK
-        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
-        working-directory: studio/frontend/android
+                working-directory: studio/frontend/android
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --refresh-dependencies
 
       - name: Build debug APK (temporary setup mode)
-        if: ${{ env.ANDROID_KEYSTORE_BASE64 == '' || env.ANDROID_KEYSTORE_PASSWORD == '' || env.ANDROID_KEY_ALIAS == '' || env.ANDROID_KEY_PASSWORD == '' }}
-        working-directory: studio/frontend/android
+                working-directory: studio/frontend/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --refresh-dependencies
