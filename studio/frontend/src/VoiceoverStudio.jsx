@@ -42,6 +42,7 @@ export default function VoiceoverStudio() {
   const [cloneAudioBase64,setCloneAudioBase64]=useState("");
   const [cloneAudioMime,setCloneAudioMime]=useState("audio/wav");
   const [cloneVoiceId,setCloneVoiceId]=useState("");
+  const [cloneVoices,setCloneVoices]=useState([]);
   const [cloneVoiceName,setCloneVoiceName]=useState("My Sanatan Voice");
   const [cloneProfileLoading,setCloneProfileLoading]=useState(false);
   const [accessToken,setAccessToken]=useState("");
@@ -69,19 +70,20 @@ export default function VoiceoverStudio() {
     setCloneProfileLoading(true);
     const controller=new AbortController();
     const timeout=setTimeout(()=>controller.abort(),20000);
-    fetch(API+"/api/voiceclone/profile",{headers:{"X-Studio-Access-Token":accessToken},signal:controller.signal})
+    fetch(API+"/api/voiceclone/profiles",{headers:{"X-Studio-Access-Token":accessToken},signal:controller.signal})
       .then(async response=>{
         let data={};
         try{data=await response.json();}catch{throw new Error("Studio server returned an unreadable response. Please retry.");}
         if(!response.ok)throw new Error(data.detail||"Could not load saved voice profile.");
         if(active)setAccessUnlocked(true);
         if(active&&data.storage_ready===false)setCloneError("Persistent database is not connected in Render yet. Connect PostgreSQL before creating or saving your voice clone.");
-        if(active&&data.available&&data.voice&&data.voice.id){
-          setCloneVoiceId(data.voice.id);
-          setCloneVoiceName(data.voice.name||"My Sanatan Voice");
-          setCloneMessage("Your saved voice profile is ready. You can use it again without creating another clone.");
+        if(active&&Array.isArray(data.voices)&&data.voices.length){
+          setCloneVoices(data.voices);
+          setCloneVoiceId(data.voices[0].id);
+          setCloneVoiceName(data.voices[0].name||"My Sanatan Voice");
+          setCloneMessage(data.voices.length+" saved voice profile(s) ready. Choose one or upload another voice to add it.");
         }
-        if(active&&data.available===false&&data.storage_ready===true)setCloneMessage("No saved voice profile yet. Upload your voice sample to create one.");
+        if(active&&(!Array.isArray(data.voices)||!data.voices.length)&&data.storage_ready===true)setCloneMessage("No saved voice profile yet. Upload a voice sample to create one.");
       })
       .catch(error=>{if(active){setAccessUnlocked(false);setCloneError(error.name==="AbortError"?"Studio server did not respond within 20 seconds. Check Render service status and try again.":(error.message||"Could not load saved voice profile."));}})
       .finally(()=>{clearTimeout(timeout);if(active)setCloneProfileLoading(false);});
@@ -104,19 +106,22 @@ export default function VoiceoverStudio() {
     setCloneBusy(true);setCloneError("");setCloneMessage("");setCloneAudioUrl("");setCloneAudioBase64("");
     try{
       let voiceId=cloneVoiceId;
-      if(!voiceId){
+      if(cloneFile){
         const cloneBody=new FormData();
         cloneBody.append("reference_audio",cloneFile);
-        cloneBody.append("name","Swami Satyendra Nath Ji");
+        cloneBody.append("name",cloneVoiceName.trim()||"My Sanatan Voice");
         cloneBody.append("consent","true");
         const cloneResponse=await fetch(API+"/api/voiceclone/clone",{method:"POST",headers:{"X-Studio-Access-Token":accessToken},body:cloneBody});
         const cloneData=await cloneResponse.json();
         if(!cloneResponse.ok)throw new Error(cloneData.detail||"Voice clone creation failed.");
         voiceId=cloneData.voice?.id;
         if(!voiceId)throw new Error("Sonex did not return a voice ID.");
+        const newVoice={id:voiceId,name:cloneData.voice.name||cloneVoiceName.trim()||"My Sanatan Voice"};
+        setCloneVoices(current=>[...current.filter(item=>item.id!==voiceId),newVoice]);
         setCloneVoiceId(voiceId);
-        setCloneVoiceName(cloneData.voice.name||"My Sanatan Voice");
-        setCloneMessage("Your voice profile has been saved securely. Generating narration…");
+        setCloneVoiceName(newVoice.name);
+        setCloneFile(null);
+        setCloneMessage("New voice saved separately. Your previous voice clones are محفوظ. Generating narration…");
       }
       const speechBody=new FormData();
       speechBody.append("voice_id",voiceId);
@@ -221,17 +226,20 @@ export default function VoiceoverStudio() {
         {accessUnlocked&&<div className="notice">Voice cloning access verified for this session.</div>}
         <p className="clone-intro">For the closest voice match, use a clean 20–30 second recording: one speaker, quiet room, no music or echo, phone held steadily about a hand-width away. Speak naturally in the same tone you want in your narration. Your sample is sent to Sonex when you create the clone; the Studio does not store the raw recording in its project database.</p>
         <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Sonex Labs · Pāṇini voice engine</strong><span>Hindi, Hinglish and other supported languages. Your API key stays on the secure backend and is never exposed in this app.</span></div></div>
-        {!cloneVoiceId&&<>
-          <label className="field-label">YOUR VOICE SAMPLE (WAV / MP3 / M4A / OGG · MAX 20 MB)</label>
-          <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/*" onChange={e=>{const file=e.target.files?.[0]||null;if(file&&file.size>20*1024*1024){setCloneFile(null);setCloneError("Voice sample is larger than 20 MB. Please choose a smaller audio file.");e.target.value="";return;}setCloneFile(file);setCloneError("");}}/>
-          <p className="clone-intro">Sonex requires at least 10 seconds of clear speech from one speaker. You can upload the recording here; you do not need to create the clone on the Sonex website.</p>
-        </>}
+        <label className="field-label">SAVED VOICE CLONES</label>
+        {cloneVoices.length>0?<select className="text-input" value={cloneVoiceId} onChange={e=>{const chosen=cloneVoices.find(item=>item.id===e.target.value);setCloneVoiceId(e.target.value);if(chosen)setCloneVoiceName(chosen.name);setCloneFile(null);}}>
+          {cloneVoices.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>:<p className="clone-intro">Abhi koi saved clone nahi hai. Pehli voice upload karke clone banayein.</p>}
+        <label className="field-label">ADD ANOTHER VOICE CLONE</label>
+        <input className="text-input" type="text" maxLength="80" value={cloneVoiceName} onChange={e=>setCloneVoiceName(e.target.value)} placeholder="Is voice ka naam, jaise Female Narrator"/>
+        <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/*" onChange={e=>{const file=e.target.files?.[0]||null;if(file&&file.size>20*1024*1024){setCloneFile(null);setCloneError("Voice sample is larger than 20 MB. Please choose a smaller audio file.");e.target.value="";return;}setCloneFile(file);setCloneError("");}}/>
+        <p className="clone-intro">WAV / MP3 / M4A / OGG · Max 20 MB. Sonex requires at least 10 seconds of clear speech. Uploading creates a separate saved clone; existing clones are not replaced.</p>
         {cloneProfileLoading&&<div className="clone-disabled"><LoaderCircle className="spin" size={19}/><div><strong>Checking saved voice profile…</strong><span>Loading your existing clone from secure Studio storage.</span></div></div>}
-        {cloneVoiceId&&!cloneProfileLoading&&<div className="clone-disabled"><ShieldCheck size={19}/><div><strong>{cloneVoiceName} · Saved voice profile</strong><span>Your clone is stored securely by the Studio backend and will remain available after closing or refreshing the app.</span></div></div>}
+        
         <label className="field-label">NARRATION TO SPEAK IN YOUR VOICE</label>
         <textarea className="text-input" rows="4" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना हिंदी narration यहाँ लिखें…"/>
         <label className="clone-consent"><input type="checkbox" checked={cloneConsent} onChange={e=>setCloneConsent(e.target.checked)}/> I confirm this is my own voice recording and I authorize its use to generate speech in my voice.</label>
-        <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={!accessUnlocked||cloneBusy||cloneProfileLoading||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneVoiceId?"Generate in my cloned voice":"Create my clone & generate narration"}</button>
+        <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={!accessUnlocked||cloneBusy||cloneProfileLoading||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneFile?"Add new clone & generate narration":"Generate in selected voice"}</button>
         {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadClone}><Download size={15}/> Save / Share narration</button></div>}
         {cloneMessage&&<div className="notice">{cloneMessage}</div>}{cloneError&&<div className="notice">{cloneError}</div>}
       </div>
