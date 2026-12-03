@@ -34,22 +34,34 @@ export default function VoiceoverStudio() {
   const [cloneError,setCloneError]=useState("");
   const [cloneMessage,setCloneMessage]=useState("");
   const [cloneAudioUrl,setCloneAudioUrl]=useState("");
+  const [cloneVoiceId,setCloneVoiceId]=useState("");
 
   async function generateClone(){
-    if(!cloneFile||!cloneTranscript.trim()||!cloneText.trim()||!cloneConsent)return;
+    if(!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile))return;
     setCloneBusy(true);setCloneError("");setCloneMessage("");setCloneAudioUrl("");
     try{
-      const body=new FormData();
-      body.append("reference_audio",cloneFile);
-      body.append("reference_text",cloneTranscript.trim());
-      body.append("text",cloneText.trim());
-      body.append("language",language);
-      body.append("consent","true");
-      const response=await fetch(API+"/api/voiceclone/generate",{method:"POST",body});
-      const data=await response.json();
-      if(!response.ok)throw new Error(data.detail||"Voice cloning failed.");
-      setCloneAudioUrl("data:"+(data.mime_type||"audio/wav")+";base64,"+data.audio_data);
-      setCloneMessage("Your cloned voice is ready. Provider: "+(data.provider||"AI4Bharat IndicF5"));
+      let voiceId=cloneVoiceId;
+      if(!voiceId){
+        const cloneBody=new FormData();
+        cloneBody.append("reference_audio",cloneFile);
+        cloneBody.append("name","Swami Satyendra Nath Ji");
+        cloneBody.append("consent","true");
+        const cloneResponse=await fetch(API+"/api/voiceclone/clone",{method:"POST",body:cloneBody});
+        const cloneData=await cloneResponse.json();
+        if(!cloneResponse.ok)throw new Error(cloneData.detail||"Voice clone creation failed.");
+        voiceId=cloneData.voice?.id;
+        if(!voiceId)throw new Error("Sonex did not return a voice ID.");
+        setCloneVoiceId(voiceId);
+        setCloneMessage("Your voice profile has been created. Generating narration…");
+      }
+      const speechBody=new FormData();
+      speechBody.append("voice_id",voiceId);
+      speechBody.append("text",cloneText.trim());
+      const speechResponse=await fetch(API+"/api/voiceclone/speech",{method:"POST",body:speechBody});
+      const speechData=await speechResponse.json();
+      if(!speechResponse.ok)throw new Error(speechData.detail||"Cloned voice narration failed.");
+      setCloneAudioUrl("data:"+(speechData.mime_type||"audio/wav")+";base64,"+speechData.audio_data);
+      setCloneMessage("Your cloned-voice narration is ready. Provider: Sonex Labs Pāṇini.");
     }catch(e){setCloneError(e.message||"Could not generate cloned voice.");}
     finally{setCloneBusy(false);}
   }
@@ -113,19 +125,20 @@ export default function VoiceoverStudio() {
       </div>
       <div className="clone-setup">
         <div className="voice-section-title"><Mic2 size={17}/><strong>03 · My Voice Clone</strong></div>
-        <p className="clone-intro">Create a voice profile from your own recording. Your sample is sent only when you press Generate; this Studio does not save it in the project database.</p>
-        <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Cloud engine · Hindi first</strong><span>Runs on Hugging Face ZeroGPU; no computer or local server required. Hindi and Hinglish are supported in this first release. English cloning will be added separately.</span></div></div>
-        <label className="field-label">YOUR VOICE SAMPLE (WAV / MP3 / M4A · MAX 15 MB)</label>
-        <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/*" onChange={e=>{setCloneFile(e.target.files?.[0]||null);setCloneError("");}}/>
-        <label className="field-label">EXACT WORDS SPOKEN IN THE SAMPLE</label>
-        <textarea className="text-input" rows="3" value={cloneTranscript} onChange={e=>setCloneTranscript(e.target.value)} placeholder="Recording mein jo exact Hindi/English words bole hain, yahan likhein…"/>
+        <p className="clone-intro">Create your own voice profile inside this Studio. Your recording is sent to Sonex only when you press the generate button; the Studio does not save the uploaded sample in its project database.</p>
+        <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Sonex Labs · Pāṇini voice engine</strong><span>Hindi, Hinglish and other supported languages. Your API key stays on the secure backend and is never exposed in this app.</span></div></div>
+        {!cloneVoiceId&&<>
+          <label className="field-label">YOUR VOICE SAMPLE (WAV / MP3 / M4A / OGG · MAX 20 MB)</label>
+          <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/*" onChange={e=>{setCloneFile(e.target.files?.[0]||null);setCloneError("");}}/>
+          <p className="clone-intro">Sonex requires at least 10 seconds of clear speech from one speaker. You can upload the recording here; you do not need to create the clone on the Sonex website.</p>
+        </>}
+        {cloneVoiceId&&<div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Your voice profile is ready</strong><span>Voice ID: {cloneVoiceId}. This session can reuse it for further narration.</span></div></div>}
         <label className="field-label">NARRATION TO SPEAK IN YOUR VOICE</label>
-        <textarea className="text-input" rows="4" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना narration यहाँ लिखें…"/>
+        <textarea className="text-input" rows="4" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना हिंदी narration यहाँ लिखें…"/>
         <label className="clone-consent"><input type="checkbox" checked={cloneConsent} onChange={e=>setCloneConsent(e.target.checked)}/> I confirm this is my own voice recording and I authorize its use to generate speech in my voice.</label>
-        <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={cloneBusy||!cloneFile||!cloneTranscript.trim()||!cloneText.trim()||!cloneConsent}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating your voice…":"Generate in my cloned voice"}</button>
+        <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={cloneBusy||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneVoiceId?"Generate in my cloned voice":"Create my clone & generate narration"}</button>
         {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><a className="secondary-btn" href={cloneAudioUrl} download="my-voice-clone.wav"><Download size={15}/> Download WAV</a></div>}
         {cloneMessage&&<div className="notice">{cloneMessage}</div>}{cloneError&&<div className="notice">{cloneError}</div>}
-        <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Free engine connection</strong><span>Hindi cloning uses an open-source IndicF5/F5-TTS engine. Your sample is sent to the configured Hugging Face Space only when you generate. Free ZeroGPU has a daily time limit and may queue requests.</span></div></div>
       </div>
       <div className="note-card"><ShieldCheck size={17}/><div><strong>Privacy & consent</strong><p>Only use your own voice or a voice you have explicit permission to clone. Samples are processed in memory by this API bridge and are not written to the Studio database.</p></div></div>
     </div></div>
