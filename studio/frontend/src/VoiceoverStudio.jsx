@@ -35,6 +35,25 @@ export default function VoiceoverStudio() {
   const [cloneMessage,setCloneMessage]=useState("");
   const [cloneAudioUrl,setCloneAudioUrl]=useState("");
   const [cloneVoiceId,setCloneVoiceId]=useState("");
+  const [cloneVoiceName,setCloneVoiceName]=useState("My Sanatan Voice");
+  const [cloneProfileLoading,setCloneProfileLoading]=useState(true);
+
+  useEffect(()=>{
+    let active=true;
+    fetch(API+"/api/voiceclone/profile")
+      .then(async response=>{
+        const data=await response.json();
+        if(!response.ok)throw new Error(data.detail||"Could not load saved voice profile.");
+        if(active&&data.available&&data.voice&&data.voice.id){
+          setCloneVoiceId(data.voice.id);
+          setCloneVoiceName(data.voice.name||"My Sanatan Voice");
+          setCloneMessage("Your saved voice profile is ready. You can use it again without creating another clone.");
+        }
+      })
+      .catch(error=>{if(active)setCloneError(error.message||"Could not load saved voice profile.");})
+      .finally(()=>{if(active)setCloneProfileLoading(false);});
+    return ()=>{active=false;};
+  },[]);
 
   async function generateClone(){
     if(!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile))return;
