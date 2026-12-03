@@ -161,7 +161,7 @@ export default function VoiceoverStudio() {
       setCloneAudioBase64(speechData.audio_data);
       setCloneAudioMime(mimeType);
       setCloneAudioUrl(URL.createObjectURL(audioBlob));
-      setCloneMessage("Your cloned-voice narration is ready. Provider: Sonex Labs Pāṇini. "+(speechData.pronunciation_rules_applied?`${speechData.pronunciation_rules_applied} pronunciation correction rule(s) applied.`:"No custom pronunciation rules were needed."));
+      setCloneMessage("Your cloned-voice narration is ready. Provider: Sonex Labs Pāṇini. "+(speechData.segments_processed>1?`${speechData.segments_processed} sentence/verse parts were processed separately for better language detection. `:"")+"Your selected cloned voice was kept throughout. "+(speechData.pronunciation_rules_applied?`${speechData.pronunciation_rules_applied} optional pronunciation rule(s) applied.`:"No manual pronunciation rules needed."));
     }catch(e){setCloneError(e.message||"Could not generate cloned voice.");}
     finally{setCloneBusy(false);}
   }
