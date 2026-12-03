@@ -342,18 +342,22 @@ class SceneImageRequest(BaseModel):
 
 @app.get("/api/media/status")
 def media_status() -> dict:
+    image_model = os.getenv(
+        "CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-9b"
+    ).strip()
     return {
         "image_generation_configured": bool(
             os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN")
         ),
         "reference_image_generation_configured": bool(
-            os.getenv("CLOUDFLARE_ACCOUNT_ID")
-            and os.getenv("CLOUDFLARE_API_TOKEN")
-            and os.getenv("CLOUDFLARE_REFERENCE_IMAGE_MODEL")
+            os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN")
         ),
-        "reference_image_model": os.getenv("CLOUDFLARE_REFERENCE_IMAGE_MODEL", ""),
+        "reference_image_model": image_model,
         "provider": "Cloudflare Workers AI",
-        "model": os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"),
+        "model": image_model,
+        "image_model_quality": "FLUX.2 Klein 9B — higher quality distilled model with multi-reference support",
+        "image_model_billing_note": "Uses Cloudflare Workers AI daily neuron allocation; account plan and remaining quota determine whether usage is free.",
+        "free_daily_neuron_allocation": 10000,
         "video_rendering": "browser_webm_draft",
         "ai_video_provider_integrated": True,
         "ai_video_queue_type": "shared_public_queue",
@@ -372,7 +376,7 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
     if not account_id or not api_token:
         raise HTTPException(
             status_code=503,
-            detail="Free image generation is not connected yet. Add CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN to the Render environment.",
+            detail="Image generation is not connected. Configure Cloudflare Workers AI credentials in Render.",
         )
     with engine.connect() as connection:
         project_row = connection.execute(
@@ -382,67 +386,77 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
     if not project_row:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    reference_model = os.getenv("CLOUDFLARE_REFERENCE_IMAGE_MODEL", "").strip()
-    use_references = bool(reference_model and payload.reference_images)
-    model = reference_model if use_references else os.getenv(
-        "CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"
+    # FLUX.2 Klein 9B is the quality-oriented, cost-efficient default.
+    # It accepts multipart form data even when no reference images are supplied.
+    model = os.getenv(
+        "CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-9b"
     ).strip()
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
-    ratio_instruction = "Vertical 9:16 portrait film frame." if payload.aspect_ratio == "9:16" else "Horizontal 16:9 widescreen film frame."
+    ratio_instruction = (
+        "Vertical 9:16 portrait film frame."
+        if payload.aspect_ratio == "9:16"
+        else "Horizontal 16:9 widescreen film frame."
+    )
     style_instruction = (
-        " PHOTOREALISTIC LIVE-ACTION CINEMA STILL, photographed on a real cinema camera, not digital concept art. "
-        "One believable human performer, natural facial anatomy and skin texture, realistic eyes and hands, "
-        "real woven costume, handcrafted aged metal ornaments, physically built location/set, motivated practical "
-        "light, natural atmospheric depth, realistic lens falloff, restrained theatrical film color. "
-        "One subject and one readable action; precise composition, no poster design, no collage, no extra limbs. "
-        "Respect the named deity's established traditional iconography; never invent, swap, duplicate or omit "
-        "the explicitly described sacred attributes. No text in image. "
-        "AVOID: cartoon, anime, illustration, painting, game art, toy, plastic skin, glossy CGI, fantasy concept art, "
-        "split panels, collage, lettering, watermark."
+        " PHOTOREALISTIC LIVE-ACTION INDIAN MYTHOLOGICAL FEATURE FILM FRAME, not an illustration or poster. "
+        "A believable real human performer with natural facial anatomy, lifelike skin texture, realistic eyes "
+        "and hands, individually detailed hair, authentic woven fabric, handcrafted aged metal ornaments, "
+        "physically built monumental set or real Himalayan location, motivated practical light, atmospheric "
+        "depth, realistic cinema-lens falloff, subtle film grain and restrained theatrical color grading. "
+        "Use a deliberate camera setup, clear foreground/midground/background, one readable action and "
+        "a coherent film composition. Follow established Hindu iconography accurately and reverently; do not "
+        "invent, swap, duplicate or omit the described sacred attributes. No text, logo or watermark. "
+        "AVOID cartoon, anime, painting, illustration, concept art, game art, toy-like CGI, plastic skin, "
+        "over-smoothed faces, exaggerated anatomy, extra limbs, collage and split panels."
     )
     reference_instructions = ""
-    if use_references:
+    if payload.reference_images:
         labels = " ".join(
-            f"Reference {index + 1} is the canonical identity reference for {label}."
+            f"Reference image {index + 1} is the canonical identity reference for {label}."
             for index, label in enumerate(payload.reference_labels[:len(payload.reference_images)])
         )
         reference_instructions = (
-            " Match the supplied identity references faithfully; preserve the same face, costume, crown "
-            "and ornaments. Do not merge identities. " + labels
+            " Use the supplied reference images to preserve the same character identity, face, complexion, "
+            "hair, costume, jewellery and sacred attributes. Do not blend identities. " + labels
         )
     suffix = f" {ratio_instruction} {style_instruction}{reference_instructions}"
-    # Preserve the user's scene subject and sacred attributes before appending a compact cinema-style suffix.
-    prompt_budget = max(1, 2048 - len(suffix))
+    prompt_budget = max(1, 3000 - len(suffix))
     scene_prompt = " ".join(payload.prompt.strip().split())
     full_prompt = scene_prompt[:prompt_budget].rstrip() + suffix
+
+    width, height = (768, 1365) if payload.aspect_ratio == "9:16" else (1365, 768)
+    form_data = {
+        "prompt": full_prompt,
+        "width": str(width),
+        "height": str(height),
+        "guidance": "4",
+    }
+    files = {}
     try:
-        async with httpx.AsyncClient(timeout=180) as client:
-            if use_references:
-                form_data = {
-                    "prompt": full_prompt,
-                    "width": "1024" if payload.aspect_ratio == "16:9" else "768",
-                    "height": "768" if payload.aspect_ratio == "16:9" else "1024",
-                }
-                files = {}
-                for index, data_url in enumerate(payload.reference_images[:4]):
-                    header, encoded = data_url.split(",", 1)
-                    mime_type = header[5:].split(";", 1)[0]
-                    image_bytes = base64.b64decode(encoded, validate=True)
-                    extension = "png" if mime_type == "image/png" else "jpg"
-                    files[f"input_image_{index}"] = (
-                        f"character-reference-{index}.{extension}", image_bytes, mime_type
-                    )
-                response = await client.post(
-                    url, headers={"Authorization": f"Bearer {api_token}"},
-                    data=form_data, files=files,
+        from io import BytesIO
+        from PIL import Image
+
+        for index, data_url in enumerate(payload.reference_images[:4]):
+            header, encoded = data_url.split(",", 1)
+            mime_type = header[5:].split(";", 1)[0]
+            image_bytes = base64.b64decode(encoded, validate=True)
+            # FLUX.2 reference inputs must be no larger than 512x512.
+            with Image.open(BytesIO(image_bytes)) as reference:
+                reference = reference.convert("RGB")
+                reference.thumbnail((512, 512), Image.Resampling.LANCZOS)
+                buffer = BytesIO()
+                reference.save(buffer, format="JPEG", quality=88, optimize=True)
+                files[f"input_image_{index}"] = (
+                    f"character-reference-{index}.jpg", buffer.getvalue(), "image/jpeg"
                 )
-            else:
-                request_body = {"prompt": full_prompt, "steps": 4}
-                response = await client.post(
-                    url,
-                    headers={"Authorization": f"Bearer {api_token}", "Content-Type": "application/json"},
-                    json=request_body,
-                )
+
+        async with httpx.AsyncClient(timeout=240) as client:
+            response = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {api_token}"},
+                data=form_data,
+                files=files if files else None,
+            )
             response.raise_for_status()
         content_type = response.headers.get("content-type", "image/jpeg")
         if "application/json" in content_type:
@@ -458,19 +472,21 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
             raise ValueError("Cloudflare returned an empty image.")
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
-        try:
-            details = exc.response.text[:400]
-        except Exception:
-            details = ""
+        details = exc.response.text[:500]
         if status == 429:
-            detail = "Cloudflare free daily image quota or rate limit reached. Try again after the quota resets."
+            detail = "Cloudflare daily AI quota or rate limit reached. No retry was made; check Workers AI usage and try after the daily reset."
         elif status in (401, 403):
-            detail = f"Cloudflare token permission error ({status}). Check that the token has Workers AI Read permission. {details}".strip()
+            detail = f"Cloudflare token permission error ({status}). Check Workers AI Read permission. {details}".strip()
+        elif status == 400:
+            detail = f"Cloudflare rejected the FLUX.2 image request. Check model availability and input format. {details}".strip()
         else:
-            detail = f"Cloudflare image generation failed (HTTP {status}). {details}".strip()
-        raise HTTPException(status_code=502, detail=detail[:700]) from exc
+            detail = f"Cloudflare FLUX.2 image generation failed (HTTP {status}). {details}".strip()
+        raise HTTPException(status_code=502, detail=detail[:800]) from exc
     except (httpx.HTTPError, ValueError, binascii.Error) as exc:
-        raise HTTPException(status_code=502, detail=f"Image response could not be processed: {type(exc).__name__}.") from exc
+        raise HTTPException(
+            status_code=502,
+            detail=f"FLUX.2 image response could not be processed: {type(exc).__name__}.",
+        ) from exc
 
     return {
         "project_id": project_id,
@@ -479,7 +495,8 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         "image_data": image_b64,
         "provider": "Cloudflare Workers AI",
         "model": model,
-        "reference_images_used": use_references,
+        "reference_images_used": bool(files),
+        "image_size": f"{width}x{height}",
     }
 
 
