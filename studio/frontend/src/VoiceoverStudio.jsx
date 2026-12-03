@@ -71,7 +71,8 @@ export default function VoiceoverStudio() {
         voiceId=cloneData.voice?.id;
         if(!voiceId)throw new Error("Sonex did not return a voice ID.");
         setCloneVoiceId(voiceId);
-        setCloneMessage("Your voice profile has been created. Generating narration…");
+        setCloneVoiceName(cloneData.voice.name||"My Sanatan Voice");
+        setCloneMessage("Your voice profile has been saved securely. Generating narration…");
       }
       const speechBody=new FormData();
       speechBody.append("voice_id",voiceId);
@@ -151,11 +152,12 @@ export default function VoiceoverStudio() {
           <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/*" onChange={e=>{setCloneFile(e.target.files?.[0]||null);setCloneError("");}}/>
           <p className="clone-intro">Sonex requires at least 10 seconds of clear speech from one speaker. You can upload the recording here; you do not need to create the clone on the Sonex website.</p>
         </>}
-        {cloneVoiceId&&<div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Your voice profile is ready</strong><span>Voice ID: {cloneVoiceId}. This session can reuse it for further narration.</span></div></div>}
+        {cloneProfileLoading&&<div className="clone-disabled"><LoaderCircle className="spin" size={19}/><div><strong>Checking saved voice profile…</strong><span>Loading your existing clone from secure Studio storage.</span></div></div>}
+        {cloneVoiceId&&!cloneProfileLoading&&<div className="clone-disabled"><ShieldCheck size={19}/><div><strong>{cloneVoiceName} · Saved voice profile</strong><span>Your clone is stored securely by the Studio backend and will remain available after closing or refreshing the app.</span></div></div>}
         <label className="field-label">NARRATION TO SPEAK IN YOUR VOICE</label>
         <textarea className="text-input" rows="4" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना हिंदी narration यहाँ लिखें…"/>
         <label className="clone-consent"><input type="checkbox" checked={cloneConsent} onChange={e=>setCloneConsent(e.target.checked)}/> I confirm this is my own voice recording and I authorize its use to generate speech in my voice.</label>
-        <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={cloneBusy||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneVoiceId?"Generate in my cloned voice":"Create my clone & generate narration"}</button>
+        <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={cloneBusy||cloneProfileLoading||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneVoiceId?"Generate in my cloned voice":"Create my clone & generate narration"}</button>
         {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><a className="secondary-btn" href={cloneAudioUrl} download="my-voice-clone.wav"><Download size={15}/> Download WAV</a></div>}
         {cloneMessage&&<div className="notice">{cloneMessage}</div>}{cloneError&&<div className="notice">{cloneError}</div>}
       </div>
