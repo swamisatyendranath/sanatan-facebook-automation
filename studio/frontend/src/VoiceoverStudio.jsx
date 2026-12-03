@@ -44,7 +44,7 @@ export default function VoiceoverStudio() {
     const a=document.createElement("a");a.href=audioUrl;a.download="voiceover.wav";document.body.appendChild(a);a.click();a.remove();
   }
   return <section className="content voice-studio">
-    <div className="page-heading"><div className="eyebrow"><span/> AUDIO PRODUCTION WORKSPACE</div><h1>Your words.<br/><em>Your voice-over.</em></h1><p>Choose a voice character, narration mood, pace and Hindi pronunciation. More expressive delivery presets are available.</p></div>
+    <div className="page-heading"><div className="eyebrow"><span/> AUDIO PRODUCTION WORKSPACE</div><h1>Your words.<br/><em>Your voice-over.</em></h1><p>Choose male-sounding or female-sounding voice characters, narration mood, pace and Hindi pronunciation. Voice gender labels are approximate voice impressions, not guaranteed speaker identity.</p></div>
     <div className="voice-status-row"><div><AudioLines size={20}/><div><strong>Gemini Text-to-Speech</strong><span>Uses your existing Gemini API configuration. Generation uses your Gemini quota.</span></div></div><span className="voice-free-label">EXISTING ENGINE</span></div>
     <div className="voice-layout"><div className="form-panel">
       <div className="voice-section-title"><Volume2 size={17}/><strong>01 · Create narration</strong></div>
@@ -55,9 +55,9 @@ export default function VoiceoverStudio() {
         <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>setLanguage(e.target.value)}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
         <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);setVoice(g==="Male"?"Charon":"Gacrux");}}><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
       </div>
-      <label className="field-label">VOICE CHARACTER</label>
+      <label className="field-label">VOICE CHARACTER ({gender.toUpperCase()}-SOUNDING OPTIONS)</label>
       <select className="text-input" value={voice} onChange={e=>setVoice(e.target.value)}>
-        {voices.filter(([name])=>(gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{name} · {desc}</option>)}
+        {voices.filter(([name])=>(gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
       <div className="two-fields">
         <div><label className="field-label">NARRATION STYLE</label><select className="text-input" value={delivery} onChange={e=>setDelivery(e.target.value)}>
