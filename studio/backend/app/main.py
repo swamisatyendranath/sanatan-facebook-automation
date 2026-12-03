@@ -684,6 +684,63 @@ async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimat
     }
 
 
+class VoiceCloneRequestError(Exception):
+    pass
+
+
+@app.get("/api/voiceclone/status")
+def voiceclone_status() -> dict:
+    return {
+        "configured": bool(os.getenv("VOICE_CLONE_API_URL", "").strip()),
+        "provider": "Connected open-source voice cloning service" if os.getenv("VOICE_CLONE_API_URL", "").strip() else "Not connected",
+        "privacy": "Reference audio is forwarded for inference only and is not stored by this Studio API."
+    }
+
+
+@app.post("/api/voiceclone/generate")
+async def generate_voice_clone(
+    reference_audio: UploadFile = File(...),
+    reference_text: str = Form(..., min_length=2, max_length=3000),
+    text: str = Form(..., min_length=1, max_length=12000),
+    language: Literal["Hindi", "English", "Hinglish"] = Form("Hindi"),
+    consent: str = Form(...),
+) -> dict:
+    if consent.lower() != "true":
+        raise HTTPException(status_code=400, detail="Please confirm that this is your own voice or that you have explicit permission.")
+    engine_url = os.getenv("VOICE_CLONE_API_URL", "").strip()
+    if not engine_url:
+        raise HTTPException(
+            status_code=503,
+            detail="My Voice Clone is added, but its free inference engine is not connected yet. A compatible IndicF5/F5-TTS service must be started on a GPU computer or free GPU host; this Render CPU backend cannot run the model itself."
+        )
+    filename = (reference_audio.filename or "voice-sample.wav").lower()
+    if not filename.endswith((".wav", ".mp3", ".m4a", ".mp4", ".mpeg")):
+        raise HTTPException(status_code=400, detail="Upload a WAV, MP3 or M4A voice sample.")
+    audio_bytes = await reference_audio.read()
+    if not audio_bytes or len(audio_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Voice sample must be between 1 byte and 15 MB.")
+    content_type = reference_audio.content_type or "application/octet-stream"
+    try:
+        async with httpx.AsyncClient(timeout=300) as client:
+            response = await client.post(
+                engine_url,
+                files={"reference_audio": (reference_audio.filename or "voice-sample.wav", audio_bytes, content_type)},
+                data={"reference_text": reference_text.strip(), "text": text.strip(), "language": language},
+                headers={"Authorization": f"Bearer {os.getenv('VOICE_CLONE_API_TOKEN', '').strip()}"} if os.getenv("VOICE_CLONE_API_TOKEN", "").strip() else None,
+            )
+            response.raise_for_status()
+        result = response.json()
+        audio_data = result.get("audio_data")
+        if not audio_data:
+            raise ValueError("Voice engine did not return audio_data.")
+        return {"audio_data": audio_data, "mime_type": result.get("mime_type", "audio/wav"),
+                "provider": result.get("provider", "Open-source IndicF5/F5-TTS")}
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=502, detail=f"Voice-cloning engine returned HTTP {exc.response.status_code}.") from exc
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        raise HTTPException(status_code=503, detail=f"Voice-cloning engine is unavailable: {type(exc).__name__}.") from exc
+
+
 class VoiceoverRequest(BaseModel):
     text: str = Field(min_length=1, max_length=24000)
     language: Literal["Hindi", "English", "Hinglish"] = "Hindi"
