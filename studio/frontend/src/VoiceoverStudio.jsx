@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { Capacitor } from "@capacitor/core";
+import { SecureStorage } from "@aparajita/capacitor-secure-storage";
 import { AudioLines, Download, LoaderCircle, Mic2, ShieldCheck, Sparkles, Volume2 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -37,12 +39,27 @@ export default function VoiceoverStudio() {
   const [cloneVoiceId,setCloneVoiceId]=useState("");
   const [cloneVoiceName,setCloneVoiceName]=useState("My Sanatan Voice");
   const [cloneProfileLoading,setCloneProfileLoading]=useState(false);
-  const [accessToken,setAccessToken]=useState(()=>sessionStorage.getItem("sanatan_voice_access_token")||"");
-  const [accessInput,setAccessInput]=useState(()=>sessionStorage.getItem("sanatan_voice_access_token")||"");
+  const [accessToken,setAccessToken]=useState("");
+  const [accessInput,setAccessInput]=useState("");
   const [accessUnlocked,setAccessUnlocked]=useState(false);
+  const [accessStorageReady,setAccessStorageReady]=useState(false);
 
   useEffect(()=>{
     let active=true;
+    (async()=>{
+      try{
+        let saved=Capacitor.isNativePlatform()?await SecureStorage.getItem("sanatan_voice_access_token"):localStorage.getItem("sanatan_voice_access_token");
+        if(!saved){const legacy=sessionStorage.getItem("sanatan_voice_access_token");if(legacy){saved=legacy;if(Capacitor.isNativePlatform())await SecureStorage.setItem("sanatan_voice_access_token",legacy);else localStorage.setItem("sanatan_voice_access_token",legacy);}}
+        if(active&&saved){setAccessInput(saved);setAccessToken(saved);}
+      }catch(error){if(active)setCloneError("Could not read the saved secure access key. Please enter it once again.");}
+      finally{if(active)setAccessStorageReady(true);}
+    })();
+    return ()=>{active=false;};
+  },[]);
+
+  useEffect(()=>{
+    let active=true;
+    if(!accessStorageReady)return ()=>{active=false;};
     if(!accessToken){setCloneProfileLoading(false);setAccessUnlocked(false);return ()=>{active=false;};}
     setCloneProfileLoading(true);
     const controller=new AbortController();
@@ -64,13 +81,17 @@ export default function VoiceoverStudio() {
       .catch(error=>{if(active){setAccessUnlocked(false);setCloneError(error.name==="AbortError"?"Studio server did not respond within 20 seconds. Check Render service status and try again.":(error.message||"Could not load saved voice profile."));}})
       .finally(()=>{clearTimeout(timeout);if(active)setCloneProfileLoading(false);});
     return ()=>{active=false;};
-  },[accessToken]);
+  },[accessToken,accessStorageReady]);
 
-  function unlockVoiceStudio(){
+  async function unlockVoiceStudio(){
     const value=accessInput.trim();
     if(!value)return;
-    sessionStorage.setItem("sanatan_voice_access_token",value);
-    setCloneError("");setCloneMessage("");setCloneProfileLoading(true);setAccessToken(value);
+    try{
+      if(Capacitor.isNativePlatform())await SecureStorage.setItem("sanatan_voice_access_token",value);
+      else localStorage.setItem("sanatan_voice_access_token",value);
+      sessionStorage.removeItem("sanatan_voice_access_token");
+      setCloneError("");setCloneMessage("");setCloneProfileLoading(true);setAccessToken(value);
+    }catch(error){setCloneError("Secure storage could not save the key. Please try again.");}
   }
 
   async function generateClone(){
