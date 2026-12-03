@@ -12,7 +12,7 @@ from typing import Literal
 from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import create_engine, text
@@ -66,7 +66,7 @@ app.add_middleware(
     allow_origins=[origin.strip().rstrip("/") for origin in allowed_origins if origin.strip()],
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-Studio-Access-Token"],
 )
 
 
@@ -697,11 +697,36 @@ class VoiceCloneRequestError(Exception):
     pass
 
 
+def require_voiceclone_access(x_studio_access_token: str | None = Header(default=None)) -> None:
+    """Protect billable voice-clone endpoints with an owner-managed Render secret."""
+    expected = os.getenv("STUDIO_ACCESS_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="Voice Studio access is not configured. Add STUDIO_ACCESS_TOKEN in the Render environment.",
+        )
+    import hmac
+    supplied = (x_studio_access_token or "").strip()
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Enter the Voice Studio access key to continue.")
+
+
+def require_persistent_voice_storage() -> None:
+    """A Render instance's local filesystem may be ephemeral; require PostgreSQL for clone IDs."""
+    if not DATABASE_URL:
+        raise HTTPException(
+            status_code=503,
+            detail="Persistent voice storage is not configured. Connect a Render PostgreSQL database using DATABASE_URL before creating a voice clone.",
+        )
+
+
 @app.get("/api/voiceclone/status")
-def voiceclone_status() -> dict:
+def voiceclone_status(_: None = Depends(require_voiceclone_access)) -> dict:
     configured = bool(os.getenv("SONEX_API_KEY", "").strip())
     return {
         "configured": configured,
+        "persistent_storage_ready": bool(DATABASE_URL),
+        "access_protection": bool(os.getenv("STUDIO_ACCESS_TOKEN", "").strip()),
         "provider": "Sonex Labs Pāṇini" if configured else "Sonex API key not configured",
         "language_support": ["Hindi", "English", "Hinglish"],
         "privacy": "Voice samples are sent to Sonex Labs only when you request cloning. The Studio does not save uploaded samples in its project database.",
@@ -716,7 +741,8 @@ def _sonex_headers() -> dict:
 
 
 @app.get("/api/voiceclone/profile")
-def get_saved_voice_profile() -> dict:
+def get_saved_voice_profile(_: None = Depends(require_voiceclone_access)) -> dict:
+    require_persistent_voice_storage()
     with engine.connect() as connection:
         row = connection.execute(
             text("SELECT voice_id, voice_name, created_at FROM voice_profiles WHERE profile_key = 'primary'")
@@ -731,7 +757,7 @@ def get_saved_voice_profile() -> dict:
 
 
 @app.get("/api/voiceclone/voices")
-async def sonex_list_voices() -> dict:
+async def sonex_list_voices(_: None = Depends(require_voiceclone_access)) -> dict:
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.get("https://api.sonexlabs.com/v1/voices", headers=_sonex_headers())
@@ -749,7 +775,9 @@ async def sonex_clone_voice(
     reference_audio: UploadFile = File(...),
     name: str = Form("My Sanatan Voice", min_length=1, max_length=80),
     consent: str = Form(...),
+    _: None = Depends(require_voiceclone_access),
 ) -> dict:
+    require_persistent_voice_storage()
     if consent.lower() != "true":
         raise HTTPException(status_code=400, detail="Confirm that this is your own voice or that you have explicit permission.")
     filename = (reference_audio.filename or "voice-sample.wav").lower()
@@ -797,7 +825,9 @@ async def sonex_clone_speech(
     text: str = Form(..., min_length=1, max_length=5000),
     voice_id: str = Form(..., min_length=1, max_length=120),
     speed: float = Form(1.0, ge=0.5, le=2.0),
+    _: None = Depends(require_voiceclone_access),
 ) -> dict:
+    require_persistent_voice_storage()
     payload = {"text": text.strip(), "voice_id": voice_id.strip(), "language": "auto", "speed": speed, "output_format": "wav", "sample_rate": 24000}
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
