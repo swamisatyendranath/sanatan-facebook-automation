@@ -34,6 +34,7 @@ export default function VoiceoverStudio() {
   const [cloneError,setCloneError]=useState("");
   const [cloneMessage,setCloneMessage]=useState("");
   const [cloneAudioUrl,setCloneAudioUrl]=useState("");
+  const [cloneEngineUrl,setCloneEngineUrl]=useState("http://127.0.0.1:8765");
 
   async function generateClone(){
     if(!cloneFile||!cloneTranscript.trim()||!cloneText.trim()||!cloneConsent)return;
@@ -45,7 +46,7 @@ export default function VoiceoverStudio() {
       body.append("text",cloneText.trim());
       body.append("language",language);
       body.append("consent","true");
-      const response=await fetch(API+"/api/voiceclone/generate",{method:"POST",body});
+      const response=await fetch(cloneEngineUrl.replace(/\/$/,"")+"/api/clone",{method:"POST",body});
       const data=await response.json();
       if(!response.ok)throw new Error(data.detail||"Voice cloning failed.");
       setCloneAudioUrl("data:"+(data.mime_type||"audio/wav")+";base64,"+data.audio_data);
@@ -114,6 +115,8 @@ export default function VoiceoverStudio() {
       <div className="clone-setup">
         <div className="voice-section-title"><Mic2 size={17}/><strong>03 · My Voice Clone</strong></div>
         <p className="clone-intro">Create a voice profile from your own recording. Your sample is sent only when you press Generate; this Studio does not save it in the project database.</p>
+        <label className="field-label">LOCAL ENGINE ADDRESS (RUN ON YOUR COMPUTER)</label>
+        <input className="text-input" value={cloneEngineUrl} onChange={e=>setCloneEngineUrl(e.target.value)} placeholder="http://127.0.0.1:8765"/>
         <label className="field-label">YOUR VOICE SAMPLE (WAV / MP3 / M4A · MAX 15 MB)</label>
         <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/*" onChange={e=>{setCloneFile(e.target.files?.[0]||null);setCloneError("");}}/>
         <label className="field-label">EXACT WORDS SPOKEN IN THE SAMPLE</label>
@@ -124,7 +127,7 @@ export default function VoiceoverStudio() {
         <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={cloneBusy||!cloneFile||!cloneTranscript.trim()||!cloneText.trim()||!cloneConsent}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating your voice…":"Generate in my cloned voice"}</button>
         {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><a className="secondary-btn" href={cloneAudioUrl} download="my-voice-clone.wav"><Download size={15}/> Download WAV</a></div>}
         {cloneMessage&&<div className="notice">{cloneMessage}</div>}{cloneError&&<div className="notice">{cloneError}</div>}
-        <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Free engine connection</strong><span>Hindi cloning uses an open-source IndicF5/F5-TTS engine. The Studio bridge is ready, but a compatible free/local inference server must be connected before generation works. Render's current CPU backend is not suitable for running this large model itself.</span></div></div>
+        <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Free engine connection</strong><span>Hindi cloning uses an open-source IndicF5/F5-TTS engine. The local IndicF5 companion runs on your computer, keeping the voice sample on that computer. First setup downloads about 1.4 GB of model files. CPU works but is slow; NVIDIA GPU is recommended.</span></div></div>
       </div>
       <div className="note-card"><ShieldCheck size={17}/><div><strong>Privacy & consent</strong><p>Only use your own voice or a voice you have explicit permission to clone. Samples are processed in memory by this API bridge and are not written to the Studio database.</p></div></div>
     </div></div>
