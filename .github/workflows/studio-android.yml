@@ -49,17 +49,40 @@ jobs:
         working-directory: studio/frontend
         run: npx cap sync android
 
+      - name: Add Maven Central mirror fallback
+        working-directory: studio/frontend/android
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          files = [Path("settings.gradle"), Path("settings.gradle.kts"), Path("build.gradle"), Path("build.gradle.kts"), Path("app/build.gradle"), Path("app/build.gradle.kts")]
+          mirror_groovy = "maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }"
+          mirror_kotlin = 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }'
+          for path in files:
+              if not path.exists():
+                  continue
+              text = path.read_text()
+              if "mavenCentral()" in text:
+                  text = text.replace("mavenCentral()", mirror_groovy + "\\n            mavenCentral()")
+              if "mavenCentral()" not in text and "mavenCentral" in text and "maven {" not in text:
+                  text = text.replace("mavenCentral", mirror_groovy + "\\n            mavenCentral")
+              if "mavenCentral()" not in text and "mavenCentral" not in text and "repositories {" in text and path.suffix == ".kts":
+                  text = text.replace("repositories {", "repositories {\\n            " + mirror_kotlin, 1)
+              path.write_text(text)
+          PY
+
       - name: Build debug APK
         working-directory: studio/frontend/android
         run: |
           chmod +x gradlew
-          for attempt in 1 2 3; do
-            if ./gradlew assembleDebug --no-daemon; then
+          for attempt in 1 2 3 4 5; do
+            echo "Android APK build attempt $attempt/5"
+            if ./gradlew assembleDebug --no-daemon --refresh-dependencies; then
               exit 0
             fi
-            if [ "$attempt" -lt 3 ]; then
-              echo "Gradle dependency download was rate-limited; retrying in 30 seconds (attempt $attempt/3)."
-              sleep 30
+            if [ "$attempt" -lt 5 ]; then
+              delay=$((attempt * 30))
+              echo "Dependency repository temporarily unavailable; retrying in $delay seconds."
+              sleep "$delay"
             fi
           done
           exit 1
