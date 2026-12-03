@@ -53,7 +53,16 @@ jobs:
         working-directory: studio/frontend/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          for attempt in 1 2 3; do
+            if ./gradlew assembleDebug --no-daemon; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Gradle dependency download was rate-limited; retrying in 30 seconds (attempt $attempt/3)."
+              sleep 30
+            fi
+          done
+          exit 1
 
       - name: Upload installable APK
         uses: actions/upload-artifact@v4
