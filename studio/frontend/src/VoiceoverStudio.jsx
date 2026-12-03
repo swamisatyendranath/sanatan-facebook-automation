@@ -106,7 +106,7 @@ export default function VoiceoverStudio() {
     if(!cloneVoiceId||cloneDeleteBusy)return;
     const selected=cloneVoices.find(item=>item.id===cloneVoiceId);
     if(!selected)return;
-    if(!window.confirm(`“${selected.name}” voice ko saved list se delete kar dein? Yeh action undo nahi hoga.`))return;
+    if(!window.confirm(`“${selected.name}” ko Sonex account aur Studio dono se permanently delete kar dein? Isse undo nahi kiya ja sakta.`))return;
     setCloneDeleteBusy(true);setCloneError("");setCloneMessage("");
     try{
       const response=await fetch(API+`/api/voiceclone/profiles/${encodeURIComponent(cloneVoiceId)}`,{method:"DELETE",headers:{"X-Studio-Access-Token":accessToken}});
@@ -117,7 +117,7 @@ export default function VoiceoverStudio() {
       setCloneVoiceId(remaining[0]?.id||"");
       setCloneVoiceName(remaining[0]?.name||"My Sanatan Voice");
       setCloneFile(null);
-      setCloneMessage("Voice removed from this Studio's saved list. Sonex account mein provider-side clone alag se reh sakta hai.");
+      setCloneMessage(data.message||"Voice permanently deleted from Sonex and removed from Studio.");
     }catch(error){setCloneError(error.message||"Could not delete saved voice.");}
     finally{setCloneDeleteBusy(false);}
   }
@@ -251,7 +251,7 @@ export default function VoiceoverStudio() {
           {cloneVoices.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
         </select>:<p className="clone-intro">Abhi koi saved clone nahi hai. Pehli voice upload karke clone banayein.</p>}
         {cloneVoices.length>0&&<button className="secondary-btn" type="button" onClick={deleteSelectedClone} disabled={cloneDeleteBusy||cloneBusy||cloneProfileLoading}>{cloneDeleteBusy?<LoaderCircle className="spin" size={15}/>:<Trash2 size={15}/>} {cloneDeleteBusy?"Deleting…":"Delete selected saved voice"}</button>}
-        <p className="clone-intro">Delete karne par voice is Studio ki saved list se hat jayegi. Sonex provider account se permanent deletion alag se karni pad sakti hai.</p>
+        <p className="clone-intro">Delete karne par selected custom voice Sonex account aur Studio saved list dono se permanently remove hogi. Yeh action undo nahi ho sakta.</p>
         <label className="field-label">ADD ANOTHER VOICE CLONE</label>
         <input className="text-input" type="text" maxLength="80" value={cloneVoiceName} onChange={e=>setCloneVoiceName(e.target.value)} placeholder="Is voice ka naam, jaise Female Narrator"/>
         <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/*" onChange={e=>{const file=e.target.files?.[0]||null;if(file&&file.size>20*1024*1024){setCloneFile(null);setCloneError("Voice sample is larger than 20 MB. Please choose a smaller audio file.");e.target.value="";return;}setCloneFile(file);setCloneError("");}}/>
