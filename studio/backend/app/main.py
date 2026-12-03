@@ -403,6 +403,23 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         if payload.aspect_ratio == "9:16"
         else "Horizontal 16:9 widescreen film frame."
     )
+    prompt_subject = payload.prompt.lower()
+    shaiva_terms = ("shiva", "mahadev", "mahadev", "shiv", "शिव", "महादेव", "शंकर", "नीलकंठ", "भोलेनाथ")
+    shaiva_instruction = ""
+    if any(term in prompt_subject for term in shaiva_terms):
+        shaiva_instruction = (
+            " DEITY IDENTITY — LORD SHIVA / MAHADEV, NOT A GENERIC YOGI: "
+            "Depict the recognizable traditional form of Lord Shiva. The face must have three clear horizontal "
+            "tripundra ash lines across the forehead AND a distinct vertical third eye centered above the brows. "
+            "Show a cool blue Neelkanth throat. His long matted jatā is piled in a high jata-mukuta with a clearly "
+            "visible small crescent moon fixed in the hair; a delicate stream of Ganga emerges from the jata. "
+            "A real cobra is clearly and respectfully coiled around his neck. Rudraksha malas are visible. "
+            "He wears a simple tiger-skin waist cloth, not a modern dhoti or royal costume. "
+            "Place a full recognizable trishula beside him and a small damaru tied to its shaft, both visible "
+            "within the frame. Keep the iconography elegant, anatomically plausible and reverent. "
+            "Do not omit these defining attributes, replace them with generic jewelry, or turn Shiva into an "
+            "ordinary muscular human meditator. The subject must read unmistakably as Lord Shiva at first glance. "
+        )
     style_instruction = (
         " PHOTOREALISTIC LIVE-ACTION INDIAN MYTHOLOGICAL FEATURE FILM FRAME, not an illustration or poster. "
         "A believable real human performer with natural facial anatomy, lifelike skin texture, realistic eyes "
@@ -425,7 +442,7 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
             " Use the supplied reference images to preserve the same character identity, face, complexion, "
             "hair, costume, jewellery and sacred attributes. Do not blend identities. " + labels
         )
-    suffix = f" {ratio_instruction} {style_instruction}{reference_instructions}"
+    suffix = f" {ratio_instruction} {shaiva_instruction}{style_instruction}{reference_instructions}"
     prompt_budget = max(1, 3000 - len(suffix))
     scene_prompt = " ".join(payload.prompt.strip().split())
     full_prompt = scene_prompt[:prompt_budget].rstrip() + suffix
