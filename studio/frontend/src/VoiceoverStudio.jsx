@@ -17,7 +17,10 @@ export default function VoiceoverStudio() {
   const [textValue,setTextValue]=useState("");
   const [language,setLanguage]=useState("Hindi");
   const [voice,setVoice]=useState("Gacrux");
-  const [speed,setSpeed]=useState("normal");
+  const [delivery,setDelivery]=useState("documentary");
+  const [pace,setPace]=useState("measured");
+  const [emotion,setEmotion]=useState("warm");
+  const [accent,setAccent]=useState("Indian Hindi");
   const [audioUrl,setAudioUrl]=useState("");
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -27,7 +30,7 @@ export default function VoiceoverStudio() {
     if(!textValue.trim()) return;
     setBusy(true);setError("");setMessage("");setAudioUrl("");
     try{
-      const response=await fetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:textValue,language,voice,delivery_style:speed})});
+      const response=await fetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:textValue,language,voice,delivery_style:delivery,pace,emotion,accent})});
       const data=await response.json();
       if(!response.ok) throw new Error(data.detail||"Voice generation failed.");
       setAudioUrl("data:"+data.mime_type+";base64,"+data.audio_data);
@@ -40,7 +43,7 @@ export default function VoiceoverStudio() {
     const a=document.createElement("a");a.href=audioUrl;a.download="voiceover.wav";document.body.appendChild(a);a.click();a.remove();
   }
   return <section className="content voice-studio">
-    <div className="page-heading"><div className="eyebrow"><span/> AUDIO PRODUCTION WORKSPACE</div><h1>Your words.<br/><em>Your voice-over.</em></h1><p>A dedicated, free-first voice workspace powered by the Gemini TTS already configured for your Studio. No ElevenLabs connection.</p></div>
+    <div className="page-heading"><div className="eyebrow"><span/> AUDIO PRODUCTION WORKSPACE</div><h1>Your words.<br/><em>Your voice-over.</em></h1><p>Choose a voice character, narration mood, pace and Hindi pronunciation. More expressive delivery presets are available.</p></div>
     <div className="voice-status-row"><div><AudioLines size={20}/><div><strong>Gemini Text-to-Speech</strong><span>Uses your existing Gemini API configuration. Generation uses your Gemini quota.</span></div></div><span className="voice-free-label">EXISTING ENGINE</span></div>
     <div className="voice-layout"><div className="form-panel">
       <div className="voice-section-title"><Volume2 size={17}/><strong>01 · Create narration</strong></div>
@@ -49,17 +52,29 @@ export default function VoiceoverStudio() {
       <div className="voice-meta"><span>{textValue.length.toLocaleString()} / 24,000 characters</span><span>Proofread your script before generating</span></div>
       <div className="two-fields">
         <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>setLanguage(e.target.value)}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
-        <div><label className="field-label">VOICE</label><select className="text-input" value={voice} onChange={e=>setVoice(e.target.value)}>{voices.map(([name,desc])=><option key={name} value={name}>{name} · {desc}</option>)}</select></div>
+        <div><label className="field-label">VOICE CHARACTER</label><select className="text-input" value={voice} onChange={e=>setVoice(e.target.value)}>
+          <option value="Gacrux">Mature warm narrator · Gacrux</option><option value="Algieba">Rich, rounded voice · Algieba</option><option value="Charon">Deep informative voice · Charon</option><option value="Rasalgethi">Mature documentary · Rasalgethi</option><option value="Alnilam">Firm resonant voice · Alnilam</option><option value="Orus">Steady confident voice · Orus</option><option value="Schedar">Composed storyteller · Schedar</option><option value="Sadaltager">Knowledgeable calm voice · Sadaltager</option><option value="Achird">Friendly natural voice · Achird</option><option value="Kore">Clear confident voice · Kore</option>
+          {voices.filter(([name])=>!["Gacrux","Algieba","Charon","Rasalgethi","Alnilam","Orus","Schedar","Sadaltager","Achird","Kore"].includes(name)).map(([name,desc])=><option key={name} value={name}>{name} · {desc}</option>)}
+        </select></div>
       </div>
-      <label className="field-label">DELIVERY STYLE</label>
-      <select className="text-input" value={speed} onChange={e=>setSpeed(e.target.value)}><option value="normal">Natural narration</option><option value="calm">Calm and measured</option><option value="energetic">Energetic and expressive</option></select>
+      <div className="two-fields">
+        <div><label className="field-label">NARRATION STYLE</label><select className="text-input" value={delivery} onChange={e=>setDelivery(e.target.value)}>
+          <option value="documentary">Premium documentary</option><option value="devotional">Devotional / saintly</option><option value="storytelling">Emotional storytelling</option><option value="cinematic">Cinematic deep narration</option><option value="conversational">Natural conversational</option><option value="news">News presenter</option><option value="explainer">Energetic explainer</option><option value="suspense">Suspense / mystery</option><option value="soothing">Soft and soothing</option><option value="children">Friendly children’s story</option><option value="trailer">Powerful trailer voice</option>
+        </select></div>
+        <div><label className="field-label">SPEAKING PACE</label><select className="text-input" value={pace} onChange={e=>setPace(e.target.value)}><option value="slow">Slow and clear</option><option value="measured">Measured with pauses</option><option value="conversational">Natural conversation</option><option value="brisk">Brisk and lively</option></select></div>
+      </div>
+      <div className="two-fields">
+        <div><label className="field-label">EMOTION / EXPRESSION</label><select className="text-input" value={emotion} onChange={e=>setEmotion(e.target.value)}><option value="warm">Warm and human</option><option value="devotional">Devotional reverence</option><option value="serious">Serious and authoritative</option><option value="joyful">Joyful and uplifting</option><option value="dramatic">Dramatic and intense</option><option value="gentle">Gentle and soothing</option><option value="neutral">Neutral and balanced</option></select></div>
+        <div><label className="field-label">HINDI PRONUNCIATION</label><select className="text-input" value={accent} onChange={e=>setAccent(e.target.value)}><option>Indian Hindi</option><option>Neutral Hindi</option></select></div>
+      </div>
+      <p className="voice-hint">Tip: Try Gacrux or Algieba + Premium documentary + Measured with pauses + Warm and human.</p>
       <button className="primary-btn voice-generate" type="button" onClick={generate} disabled={busy||!textValue.trim()}>{busy?<LoaderCircle className="spin" size={16}/>:<Sparkles size={16}/>} {busy?"Generating voice…":"Generate voice-over"}</button>
       {audioUrl&&<div className="audio-result"><strong>Voice-over preview</strong><audio controls src={audioUrl}/><button className="secondary-btn" onClick={download}><Download size={15}/> Download WAV</button></div>}
       {message&&<div className="notice">{message}</div>}{error&&<div className="notice">{error}</div>}
     </div><div className="voice-side">
       <div className="form-panel clone-panel"><div className="voice-section-title"><Mic2 size={17}/><strong>02 · Voice cloning</strong></div>
-        <p>Gemini TTS does not provide voice cloning through the current Studio integration. I have not connected a paid cloning service or enabled any paid usage.</p>
-        <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Paid services kept out</strong><span>We can explore a local, open-source cloning engine later, but it may require a capable computer and setup. It is not enabled yet.</span></div></div>
+        <p>Adam and Marcus are ElevenLabs voice names, not Gemini voices. Exact matching requires those specific voice models. This Studio offers different Gemini voice characters and richer performance direction; it does not clone or impersonate those voices.</p>
+        <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Adam / Marcus-style direction</strong><span>The new controls guide emotion, pacing, accent and narration style. They improve direction, but Gemini may still sound synthetic in some passages.</span></div></div>
       </div>
       <div className="note-card"><ShieldCheck size={17}/><div><strong>Free-first setup</strong><p>No ElevenLabs API key, subscription, or voice-cloning charge. Gemini usage is still subject to the quota and terms of your Google AI account.</p></div></div>
     </div></div>
