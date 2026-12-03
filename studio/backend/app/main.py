@@ -5,6 +5,9 @@ import binascii
 import json
 import uuid
 import os
+import re
+import io
+import wave
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -883,7 +886,7 @@ async def sonex_clone_voice(
 
 
 def apply_pronunciation_rules(source_text: str, rules_text: str) -> tuple[str, int]:
-    """Apply explicit, user-approved spoken-form substitutions without changing the saved script."""
+    """Apply optional, user-approved spoken-form substitutions without changing the saved script."""
     spoken_text = source_text
     rules = []
     for raw_line in (rules_text or "").splitlines():
@@ -893,7 +896,6 @@ def apply_pronunciation_rules(source_text: str, rules_text: str) -> tuple[str, i
         written, spoken = (part.strip() for part in line.split("=>", 1))
         if written and spoken and len(written) <= 100 and len(spoken) <= 160:
             rules.append((written, spoken))
-    # Longest written phrase first prevents a shorter rule from partially consuming it.
     rules.sort(key=lambda item: len(item[0]), reverse=True)
     applied = 0
     for written, spoken in rules:
@@ -901,6 +903,40 @@ def apply_pronunciation_rules(source_text: str, rules_text: str) -> tuple[str, i
             spoken_text = spoken_text.replace(written, spoken)
             applied += 1
     return spoken_text, applied
+
+
+def split_speech_for_language_detection(source_text: str) -> list[str]:
+    """Isolate written lines/verses so Pāṇini can detect Sanskrit independently of surrounding Hindi."""
+    parts = re.split(r"\n+|(?<=[।॥!?])\s+|(?<=[.!?])\s+", source_text.strip())
+    return [part.strip() for part in parts if part.strip()]
+
+
+def join_wav_segments(audio_segments: list[bytes]) -> bytes:
+    """Join same-format WAV segments and add a short natural pause between them."""
+    if len(audio_segments) == 1:
+        return audio_segments[0]
+    output = io.BytesIO()
+    params = None
+    frames = []
+    for audio in audio_segments:
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            current = wav.getparams()
+            if params is None:
+                params = current
+            elif current[:4] != params[:4]:
+                raise ValueError("Sonex returned incompatible audio formats for narration segments.")
+            frames.append(wav.readframes(wav.getnframes()))
+    if params is None:
+        raise ValueError("No audio segments were returned.")
+    silence_frames = int(params.framerate * 0.18)
+    silence = b"\x00" * silence_frames * params.nchannels * params.sampwidth
+    with wave.open(output, "wb") as joined:
+        joined.setparams(params)
+        for index, segment in enumerate(frames):
+            if index:
+                joined.writeframesraw(silence)
+            joined.writeframesraw(segment)
+    return output.getvalue()
 
 
 @app.post("/api/voiceclone/speech")
@@ -915,22 +951,55 @@ async def sonex_clone_speech(
     spoken_text, pronunciation_rules_applied = apply_pronunciation_rules(text.strip(), pronunciation_rules)
     if not spoken_text.strip():
         raise HTTPException(status_code=400, detail="Narration text is empty after pronunciation processing.")
-    payload = {"text": spoken_text, "voice_id": voice_id.strip(), "language": "auto", "speed": speed, "output_format": "wav", "sample_rate": 24000}
+
+    # Keep the selected clone for every segment. Isolating verse boundaries lets Pāṇini
+    # detect a Sanskrit mantra independently when it appears inside Hindi narration.
+    speech_segments = split_speech_for_language_detection(spoken_text)
+    audio_segments: list[bytes] = []
+    response_headers = {}
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
-            response = await client.post("https://api.sonexlabs.com/v1/speech", headers=_sonex_headers(), json=payload)
-        if response.status_code >= 400:
-            detail = "Sonex speech generation failed."
-            try:
-                detail = response.json().get("detail") or response.json().get("message") or detail
-            except Exception:
-                pass
-            raise HTTPException(status_code=502, detail=f"Sonex speech failed ({response.status_code}): {str(detail)[:240]}")
-        if response.headers.get("X-Voice-Fallback", "").lower() == "true":
-            raise HTTPException(status_code=502, detail="Sonex did not recognize the saved voice ID and used its default voice. Your clone was not used; please check the saved voice profile.")
-        return {"audio_data": base64.b64encode(response.content).decode("ascii"), "mime_type": response.headers.get("content-type", "audio/wav"), "provider": "Sonex Labs Pāṇini", "voice_id": voice_id.strip(), "characters_billed": response.headers.get("X-Chars-Billed"), "voice_fallback": False, "pronunciation_rules_applied": pronunciation_rules_applied, "pronunciation_rules_note": "Only your explicit written-to-spoken rules were applied; your selected voice ID was preserved."}
+            for segment in speech_segments:
+                payload = {
+                    "text": segment,
+                    "voice_id": voice_id.strip(),
+                    "speed": speed,
+                    "output_format": "wav",
+                    "sample_rate": 24000,
+                }
+                response = await client.post(
+                    "https://api.sonexlabs.com/v1/speech",
+                    headers=_sonex_headers(),
+                    json=payload,
+                )
+                if response.status_code >= 400:
+                    detail = "Sonex speech generation failed."
+                    try:
+                        detail = response.json().get("detail") or response.json().get("message") or detail
+                    except Exception:
+                        pass
+                    raise HTTPException(status_code=502, detail=f"Sonex speech failed ({response.status_code}): {str(detail)[:240]}")
+                if response.headers.get("X-Voice-Fallback", "").lower() == "true":
+                    raise HTTPException(status_code=502, detail="Sonex did not recognize the saved voice ID and used its default voice. Your clone was not used; please check the saved voice profile.")
+                audio_segments.append(response.content)
+                response_headers = response.headers
+
+        combined_audio = join_wav_segments(audio_segments)
+        return {
+            "audio_data": base64.b64encode(combined_audio).decode("ascii"),
+            "mime_type": "audio/wav",
+            "provider": "Sonex Labs Pāṇini",
+            "voice_id": voice_id.strip(),
+            "characters_billed": response_headers.get("X-Chars-Billed"),
+            "voice_fallback": False,
+            "pronunciation_rules_applied": pronunciation_rules_applied,
+            "segments_processed": len(speech_segments),
+            "pronunciation_rules_note": "Your selected cloned voice was used for every segment. Text was split at sentence/verse boundaries for more reliable automatic language detection; no alternate voice was substituted.",
+        }
     except HTTPException:
         raise
+    except (wave.Error, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"Sonex audio segments could not be combined: {str(exc)[:200]}") from exc
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Sonex speech service is unavailable: {type(exc).__name__}.") from exc
 
