@@ -913,6 +913,58 @@ def split_speech_for_language_detection(source_text: str) -> list[str]:
     return [part.strip() for part in parts if part.strip()]
 
 
+
+class PronunciationPreviewRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    pronunciation_rules: str = Field(default="", max_length=4000)
+
+
+@app.post("/api/voiceclone/pronunciation-preview")
+def preview_voice_pronunciation(
+    payload: PronunciationPreviewRequest,
+    _: None = Depends(require_voiceclone_access),
+) -> dict:
+    """Preview written-to-spoken substitutions without calling or billing a TTS provider."""
+    source_text = payload.text.strip()
+    if not source_text:
+        raise HTTPException(status_code=400, detail="Narration text is empty.")
+
+    accepted_rules = []
+    ignored_lines = []
+    seen_written = set()
+    for line_number, raw_line in enumerate(payload.pronunciation_rules.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=>" not in line:
+            ignored_lines.append({"line": line_number, "reason": "Use written form => spoken form."})
+            continue
+        written, spoken = (part.strip() for part in line.split("=>", 1))
+        if not written or not spoken:
+            ignored_lines.append({"line": line_number, "reason": "Both written and spoken forms are required."})
+            continue
+        if len(written) > 100 or len(spoken) > 160:
+            ignored_lines.append({"line": line_number, "reason": "Written form limit is 100 characters; spoken form limit is 160."})
+            continue
+        if written in seen_written:
+            ignored_lines.append({"line": line_number, "reason": "Duplicate written form; the first rule is kept."})
+            continue
+        seen_written.add(written)
+        accepted_rules.append({"written": written, "spoken": spoken, "matched": written in source_text})
+
+    preview_text, applied_count = apply_pronunciation_rules(source_text, payload.pronunciation_rules)
+    return {
+        "preview_text": preview_text,
+        "rules_applied": applied_count,
+        "rules_accepted": len(accepted_rules),
+        "accepted_rules": accepted_rules,
+        "ignored_lines": ignored_lines,
+        "provider_called": False,
+        "billing_incurred": False,
+        "note": "This is a text-only pronunciation preview. Listen to a short generated sample before using rules in a full narration.",
+    }
+
+
 def repair_repeating_digital_artifacts(frames: bytes, sample_width: int, channels: int) -> bytes:
     """Remove long, exactly repeating two-sample digital bursts sometimes returned by TTS."""
     if sample_width != 2:
