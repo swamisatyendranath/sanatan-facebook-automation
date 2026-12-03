@@ -172,6 +172,13 @@ def build_gemini_prompt(project: dict) -> str:
     duration = int(project["duration_seconds"])
     scene_count = max(4, min(14, round(duration / 12)))
     aspect = "9:16 vertical" if project["format"] == "reel" else "16:9 horizontal"
+    topic_lower = f"{project.get('title', '')} {project.get('topic', '')}".lower()
+    iconography_guidance = ""
+    if any(term in topic_lower for term in ("shiva", "mahadev", "shiv", "शिव", "महादेव", "शंकर", "नीलकंठ")):
+        iconography_guidance = """
+SHAIVA ICONOGRAPHY LOCK FOR THIS PROJECT:
+Depict one consistent, reverent traditional form of Lord Shiva: calm ascetic face; matted jatā hair with a clearly visible crescent moon; a subtle Ganga stream emerging from the jatā only when the scene calls for it; tripundra horizontal sacred ash marks and a clearly placed third eye; rudraksha beads; blue-throat Neelkanth detail only if visually appropriate; tiger-skin or simple traditional ascetic cloth; serpent respectfully coiled around the neck; trishula and damaru as distinct recognizable attributes. Do not replace these with a generic fantasy king's crown, random armor, extra weapons or arbitrary jewelry. Keep the same face, hair arrangement, marks, serpent, costume and attribute placement in every scene. Do not show every attribute in every close-up if the framing cannot contain it; never distort or duplicate them.
+"""
     return f"""
 You are the senior scriptwriter and documentary storyboard director for Sanatan AI Video Studio.
 Create a premium, emotionally engaging devotional/mythological video production plan.
@@ -183,6 +190,7 @@ FORMAT: {aspect}
 VISUAL STYLE: {project['style']}
 VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Create a single photorealistic live-action film frame, as if photographed on location for a premium Indian mythological feature film. Show believable human performers with natural anatomy, real skin texture, individual hair, physically crafted textiles and metal ornaments, practical sets/locations, motivated natural or practical lighting, real lens depth and restrained film color. Specify one clear subject, one action, one location, foreground/midground/background, camera distance, lens and light source. Avoid poster layouts and concept-art presentation. No cartoon, anime, illustration, painting, game art, plastic CGI, toy-like skin, exaggerated anatomy, collage, split panels, lettering or watermark.
 ICONOGRAPHY ACCURACY IS ESSENTIAL: Follow established Hindu scriptural and widely recognized traditional iconography for the named deity. Do not invent, omit, swap or duplicate sacred attributes. Describe the deity's canonical attributes explicitly in each relevant scene; if a detail varies by tradition, choose a widely recognized form and keep it consistent throughout. Keep the depiction reverent and culturally respectful. Do not add random extra arms, weapons, crowns, jewelry or symbols. Never put title text inside the generated image.
+{iconography_guidance}
 Create approximately {scene_count} scenes whose durations add up to about {duration} seconds.
 Write all spoken narration and on-screen text in {language}. Keep narration natural, pronounceable,
 and suitable for a warm, dignified Indian male narrator. Begin with a strong hook in the first
