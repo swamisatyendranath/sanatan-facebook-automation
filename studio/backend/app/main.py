@@ -342,9 +342,12 @@ class SceneImageRequest(BaseModel):
 
 @app.get("/api/media/status")
 def media_status() -> dict:
-    image_model = os.getenv(
-        "CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-9b"
-    ).strip()
+    configured_model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "").strip()
+    image_model = (
+        configured_model
+        if configured_model and configured_model != "@cf/black-forest-labs/flux-1-schnell"
+        else "@cf/black-forest-labs/flux-2-klein-9b"
+    )
     return {
         "image_generation_configured": bool(
             os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN")
@@ -388,9 +391,12 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
 
     # FLUX.2 Klein 9B is the quality-oriented, cost-efficient default.
     # It accepts multipart form data even when no reference images are supplied.
-    model = os.getenv(
-        "CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-9b"
-    ).strip()
+    configured_model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "").strip()
+    model = (
+        configured_model
+        if configured_model and configured_model != "@cf/black-forest-labs/flux-1-schnell"
+        else "@cf/black-forest-labs/flux-2-klein-9b"
+    )
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
     ratio_instruction = (
         "Vertical 9:16 portrait film frame."
