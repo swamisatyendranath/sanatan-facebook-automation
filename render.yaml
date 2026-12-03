@@ -13,6 +13,6 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.11
       - key: STUDIO_CORS_ORIGINS
-        value: https://swamisatyendranath.github.io
+        value: https://swamisatyendranath.github.io,https://localhost,http://localhost,capacitor://localhost,ionic://localhost
       - key: DATABASE_URL
         sync: false
