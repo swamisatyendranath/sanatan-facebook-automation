@@ -16,3 +16,5 @@ services:
         value: https://swamisatyendranath.github.io,https://localhost,http://localhost,capacitor://localhost,ionic://localhost
       - key: DATABASE_URL
         sync: false
+      - key: STUDIO_ACCESS_TOKEN
+        sync: false
