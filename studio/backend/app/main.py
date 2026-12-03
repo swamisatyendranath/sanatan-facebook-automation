@@ -755,20 +755,60 @@ def get_saved_voice_profiles(_: None = Depends(require_voiceclone_access)) -> di
 
 
 @app.delete("/api/voiceclone/profiles/{voice_id}")
-def delete_saved_voice_profile(voice_id: str, _: None = Depends(require_voiceclone_access)) -> dict:
-    """Remove a saved voice from this Studio account's profile list."""
+async def delete_saved_voice_profile(voice_id: str, _: None = Depends(require_voiceclone_access)) -> dict:
+    """Permanently delete an owned Sonex custom voice, then remove its Studio profile."""
     require_persistent_voice_storage()
+    with engine.connect() as connection:
+        saved = connection.execute(
+            text("SELECT voice_id FROM voice_profiles WHERE voice_id = :voice_id LIMIT 1"),
+            {"voice_id": voice_id},
+        ).first()
+    if not saved:
+        raise HTTPException(status_code=404, detail="Saved voice profile was not found.")
+
+    # Verify ownership/type with Sonex before issuing the irreversible provider deletion.
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            listing = await client.get("https://api.sonexlabs.com/v1/voices", headers=_sonex_headers())
+            if listing.status_code >= 400:
+                raise HTTPException(status_code=502, detail=f"Could not verify Sonex voice ownership ({listing.status_code}); nothing was deleted.")
+            voices = listing.json()
+            if not isinstance(voices, list):
+                raise HTTPException(status_code=502, detail="Sonex returned an unexpected voice list; nothing was deleted.")
+            provider_voice = next((item for item in voices if str(item.get("id", "")) == voice_id), None)
+            if provider_voice and provider_voice.get("type") != "custom":
+                raise HTTPException(status_code=403, detail="This is a built-in Sonex voice and cannot be deleted.")
+            provider_deleted = False
+            if provider_voice:
+                deleted = await client.delete(
+                    f"https://api.sonexlabs.com/v1/voices/{voice_id}",
+                    headers=_sonex_headers(),
+                )
+                if deleted.status_code not in (200, 204, 404):
+                    detail = "Sonex could not permanently delete this voice."
+                    try:
+                        detail = deleted.json().get("detail") or deleted.json().get("message") or detail
+                    except Exception:
+                        pass
+                    raise HTTPException(status_code=502, detail=f"Sonex deletion failed ({deleted.status_code}): {str(detail)[:220]}. Studio record was kept.")
+                provider_deleted = deleted.status_code in (200, 204)
+            # If Sonex no longer lists this saved ID, its provider copy is already absent.
+    except HTTPException:
+        raise
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=503, detail="Sonex is temporarily unavailable; the saved voice was not removed from Studio.") from exc
+
     with engine.begin() as connection:
-        result = connection.execute(
+        connection.execute(
             text("DELETE FROM voice_profiles WHERE voice_id = :voice_id"),
             {"voice_id": voice_id},
         )
-    if result.rowcount == 0:
-        raise HTTPException(status_code=404, detail="Saved voice profile was not found.")
     return {
         "deleted": True,
+        "provider_deleted": provider_deleted,
         "voice_id": voice_id,
-        "message": "Voice removed from the Studio saved list. The provider-side clone may still exist in Sonex.",
+        "message": "Voice permanently deleted from Sonex and removed from the Studio saved list."
+        if provider_deleted else "Voice was already absent from Sonex and has been removed from the Studio saved list.",
     }
 
 
