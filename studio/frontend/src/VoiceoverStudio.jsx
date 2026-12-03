@@ -27,7 +27,7 @@ export default function VoiceoverStudio() {
     if(!textValue.trim()) return;
     setBusy(true);setError("");setMessage("");setAudioUrl("");
     try{
-      const response=await fetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:textValue,language,voice})});
+      const response=await fetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:textValue,language,voice,delivery_style:speed})});
       const data=await response.json();
       if(!response.ok) throw new Error(data.detail||"Voice generation failed.");
       setAudioUrl("data:"+data.mime_type+";base64,"+data.audio_data);
