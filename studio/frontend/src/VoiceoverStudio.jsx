@@ -34,6 +34,8 @@ export default function VoiceoverStudio() {
   const [cloneTranscript,setCloneTranscript]=useState("");
   const [cloneText,setCloneText]=useState("");
   const [clonePronunciationRules,setClonePronunciationRules]=useState("");
+  const [pronunciationPreview,setPronunciationPreview]=useState(null);
+  const [pronunciationPreviewBusy,setPronunciationPreviewBusy]=useState(false);
   const [cloneSpeed,setCloneSpeed]=useState("0.95");
   const [cloneConsent,setCloneConsent]=useState(false);
   const [cloneBusy,setCloneBusy]=useState(false);
@@ -121,6 +123,21 @@ export default function VoiceoverStudio() {
       setCloneMessage(data.message||"Voice permanently deleted from Sonex and removed from Studio.");
     }catch(error){setCloneError(error.message||"Could not delete saved voice.");}
     finally{setCloneDeleteBusy(false);}
+  }
+  async function previewPronunciation(){
+    if(!cloneText.trim())return;
+    setPronunciationPreviewBusy(true);setCloneError("");setPronunciationPreview(null);
+    try{
+      const response=await fetch(API+"/api/voiceclone/pronunciation-preview",{
+        method:"POST",
+        headers:{"Content-Type":"application/json","X-Studio-Access-Token":accessToken},
+        body:JSON.stringify({text:cloneText,pronunciation_rules:clonePronunciationRules})
+      });
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.detail||"Could not preview pronunciation rules.");
+      setPronunciationPreview(data);
+    }catch(error){setCloneError(error.message||"Could not preview pronunciation rules.");}
+    finally{setPronunciationPreviewBusy(false);}
   }
   async function generateClone(){
     if(!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile))return;
@@ -267,6 +284,8 @@ export default function VoiceoverStudio() {
           <p className="clone-intro">अगर कोई शब्द गलत बोला जाता है, तो यहाँ उसका लिखित रूप और बोलने वाला रूप लिखें। सिर्फ़ वही शब्द बदले जाएँगे; आपकी चुनी हुई cloned voice नहीं बदलेगी।</p>
           <textarea className="text-input" rows="3" value={clonePronunciationRules} onChange={e=>setClonePronunciationRules(e.target.value)} placeholder={"कालभैरव => काल भैरव\nत्र्यम्बकम् => त्र्यम्बकं\n# हर लाइन में: सही लिखा शब्द => बोलने का रूप"} />
           <p className="clone-intro">एक लाइन में एक नियम। उदाहरण: <strong>लिखित शब्द =&gt; उच्चारण के लिए शब्द</strong>। खाली छोड़ेंगे तो मूल narration जस का तस जाएगा। पहले छोटे sample पर सुनकर जाँचें।</p>
+          <button className="secondary-btn pronunciation-preview-btn" type="button" onClick={previewPronunciation} disabled={!accessUnlocked||!cloneText.trim()||pronunciationPreviewBusy}>{pronunciationPreviewBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {pronunciationPreviewBusy?"Checking rules…":"Preview pronunciation (free)"}</button>
+          {pronunciationPreview&&<div className="pronunciation-preview-result" role="status"><div className="preview-result-heading"><strong>Text preview</strong><span>{pronunciationPreview.rules_applied} rule(s) matched</span></div><p>{pronunciationPreview.preview_text}</p>{pronunciationPreview.ignored_lines?.length>0&&<small>{pronunciationPreview.ignored_lines.length} invalid or duplicate line(s) ignored.</small>}<small>No voice engine was called; no generation quota used.</small></div>}
         </div>
         <label className="clone-consent"><input type="checkbox" checked={cloneConsent} onChange={e=>setCloneConsent(e.target.checked)}/> I confirm this is my own voice recording and I authorize its use to generate speech in my voice.</label>
         <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={!accessUnlocked||cloneBusy||cloneProfileLoading||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneFile?"Add new clone & generate narration":"Generate in selected voice"}</button>
