@@ -16,7 +16,8 @@ const voices = [
 export default function VoiceoverStudio() {
   const [textValue,setTextValue]=useState("");
   const [language,setLanguage]=useState("Hindi");
-  const [voice,setVoice]=useState("Gacrux");
+  const [gender,setGender]=useState("Male");
+  const [voice,setVoice]=useState("Charon");
   const [delivery,setDelivery]=useState("documentary");
   const [pace,setPace]=useState("measured");
   const [emotion,setEmotion]=useState("warm");
@@ -52,11 +53,12 @@ export default function VoiceoverStudio() {
       <div className="voice-meta"><span>{textValue.length.toLocaleString()} / 24,000 characters</span><span>Proofread your script before generating</span></div>
       <div className="two-fields">
         <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>setLanguage(e.target.value)}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
-        <div><label className="field-label">VOICE CHARACTER</label><select className="text-input" value={voice} onChange={e=>setVoice(e.target.value)}>
-          <option value="Gacrux">Mature warm narrator · Gacrux</option><option value="Algieba">Rich, rounded voice · Algieba</option><option value="Charon">Deep informative voice · Charon</option><option value="Rasalgethi">Mature documentary · Rasalgethi</option><option value="Alnilam">Firm resonant voice · Alnilam</option><option value="Orus">Steady confident voice · Orus</option><option value="Schedar">Composed storyteller · Schedar</option><option value="Sadaltager">Knowledgeable calm voice · Sadaltager</option><option value="Achird">Friendly natural voice · Achird</option><option value="Kore">Clear confident voice · Kore</option>
-          {voices.filter(([name])=>!["Gacrux","Algieba","Charon","Rasalgethi","Alnilam","Orus","Schedar","Sadaltager","Achird","Kore"].includes(name)).map(([name,desc])=><option key={name} value={name}>{name} · {desc}</option>)}
-        </select></div>
+        <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);setVoice(g==="Male"?"Charon":"Gacrux");}}><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
       </div>
+      <label className="field-label">VOICE CHARACTER</label>
+      <select className="text-input" value={voice} onChange={e=>setVoice(e.target.value)}>
+        {voices.filter(([name])=>(gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{name} · {desc}</option>)}
+      </select>
       <div className="two-fields">
         <div><label className="field-label">NARRATION STYLE</label><select className="text-input" value={delivery} onChange={e=>setDelivery(e.target.value)}>
           <option value="documentary">Premium documentary</option><option value="devotional">Devotional / saintly</option><option value="storytelling">Emotional storytelling</option><option value="cinematic">Cinematic deep narration</option><option value="conversational">Natural conversational</option><option value="news">News presenter</option><option value="explainer">Energetic explainer</option><option value="suspense">Suspense / mystery</option><option value="soothing">Soft and soothing</option><option value="children">Friendly children’s story</option><option value="trailer">Powerful trailer voice</option>
@@ -67,7 +69,7 @@ export default function VoiceoverStudio() {
         <div><label className="field-label">EMOTION / EXPRESSION</label><select className="text-input" value={emotion} onChange={e=>setEmotion(e.target.value)}><option value="warm">Warm and human</option><option value="devotional">Devotional reverence</option><option value="serious">Serious and authoritative</option><option value="joyful">Joyful and uplifting</option><option value="dramatic">Dramatic and intense</option><option value="gentle">Gentle and soothing</option><option value="neutral">Neutral and balanced</option></select></div>
         <div><label className="field-label">HINDI PRONUNCIATION</label><select className="text-input" value={accent} onChange={e=>setAccent(e.target.value)}><option>Indian Hindi</option><option>Neutral Hindi</option></select></div>
       </div>
-      <p className="voice-hint">Tip: Try Gacrux or Algieba + Premium documentary + Measured with pauses + Warm and human.</p>
+      <p className="voice-hint">Tip: Try Charon for a deep male narration or Gacrux for a mature female narration.</p>
       <button className="primary-btn voice-generate" type="button" onClick={generate} disabled={busy||!textValue.trim()}>{busy?<LoaderCircle className="spin" size={16}/>:<Sparkles size={16}/>} {busy?"Generating voice…":"Generate voice-over"}</button>
       {audioUrl&&<div className="audio-result"><strong>Voice-over preview</strong><audio controls src={audioUrl}/><button className="secondary-btn" onClick={download}><Download size={15}/> Download WAV</button></div>}
       {message&&<div className="notice">{message}</div>}{error&&<div className="notice">{error}</div>}
