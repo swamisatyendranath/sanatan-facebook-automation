@@ -882,15 +882,40 @@ async def sonex_clone_voice(
         raise HTTPException(status_code=503, detail=f"Sonex cloning service is unavailable: {type(exc).__name__}.") from exc
 
 
+def apply_pronunciation_rules(source_text: str, rules_text: str) -> tuple[str, int]:
+    """Apply explicit, user-approved spoken-form substitutions without changing the saved script."""
+    spoken_text = source_text
+    rules = []
+    for raw_line in (rules_text or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=>" not in line:
+            continue
+        written, spoken = (part.strip() for part in line.split("=>", 1))
+        if written and spoken and len(written) <= 100 and len(spoken) <= 160:
+            rules.append((written, spoken))
+    # Longest written phrase first prevents a shorter rule from partially consuming it.
+    rules.sort(key=lambda item: len(item[0]), reverse=True)
+    applied = 0
+    for written, spoken in rules:
+        if written in spoken_text:
+            spoken_text = spoken_text.replace(written, spoken)
+            applied += 1
+    return spoken_text, applied
+
+
 @app.post("/api/voiceclone/speech")
 async def sonex_clone_speech(
     text: str = Form(..., min_length=1, max_length=5000),
     voice_id: str = Form(..., min_length=1, max_length=120),
     speed: float = Form(1.0, ge=0.5, le=2.0),
+    pronunciation_rules: str = Form("", max_length=4000),
     _: None = Depends(require_voiceclone_access),
 ) -> dict:
     require_persistent_voice_storage()
-    payload = {"text": text.strip(), "voice_id": voice_id.strip(), "language": "auto", "speed": speed, "output_format": "wav", "sample_rate": 24000}
+    spoken_text, pronunciation_rules_applied = apply_pronunciation_rules(text.strip(), pronunciation_rules)
+    if not spoken_text.strip():
+        raise HTTPException(status_code=400, detail="Narration text is empty after pronunciation processing.")
+    payload = {"text": spoken_text, "voice_id": voice_id.strip(), "language": "auto", "speed": speed, "output_format": "wav", "sample_rate": 24000}
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
             response = await client.post("https://api.sonexlabs.com/v1/speech", headers=_sonex_headers(), json=payload)
@@ -903,7 +928,7 @@ async def sonex_clone_speech(
             raise HTTPException(status_code=502, detail=f"Sonex speech failed ({response.status_code}): {str(detail)[:240]}")
         if response.headers.get("X-Voice-Fallback", "").lower() == "true":
             raise HTTPException(status_code=502, detail="Sonex did not recognize the saved voice ID and used its default voice. Your clone was not used; please check the saved voice profile.")
-        return {"audio_data": base64.b64encode(response.content).decode("ascii"), "mime_type": response.headers.get("content-type", "audio/wav"), "provider": "Sonex Labs Pāṇini", "voice_id": voice_id.strip(), "characters_billed": response.headers.get("X-Chars-Billed"), "voice_fallback": False}
+        return {"audio_data": base64.b64encode(response.content).decode("ascii"), "mime_type": response.headers.get("content-type", "audio/wav"), "provider": "Sonex Labs Pāṇini", "voice_id": voice_id.strip(), "characters_billed": response.headers.get("X-Chars-Billed"), "voice_fallback": False, "pronunciation_rules_applied": pronunciation_rules_applied, "pronunciation_rules_note": "Only your explicit written-to-spoken rules were applied; your selected voice ID was preserved."}
     except HTTPException:
         raise
     except Exception as exc:
