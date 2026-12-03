@@ -36,24 +36,37 @@ export default function VoiceoverStudio() {
   const [cloneAudioUrl,setCloneAudioUrl]=useState("");
   const [cloneVoiceId,setCloneVoiceId]=useState("");
   const [cloneVoiceName,setCloneVoiceName]=useState("My Sanatan Voice");
-  const [cloneProfileLoading,setCloneProfileLoading]=useState(true);
+  const [cloneProfileLoading,setCloneProfileLoading]=useState(false);
+  const [accessToken,setAccessToken]=useState(()=>sessionStorage.getItem("sanatan_voice_access_token")||"");
+  const [accessInput,setAccessInput]=useState(()=>sessionStorage.getItem("sanatan_voice_access_token")||"");
+  const [accessUnlocked,setAccessUnlocked]=useState(false);
 
   useEffect(()=>{
     let active=true;
-    fetch(API+"/api/voiceclone/profile")
+    if(!accessToken){setCloneProfileLoading(false);setAccessUnlocked(false);return ()=>{active=false;};}
+    setCloneProfileLoading(true);
+    fetch(API+"/api/voiceclone/profile",{headers:{"X-Studio-Access-Token":accessToken}})
       .then(async response=>{
         const data=await response.json();
         if(!response.ok)throw new Error(data.detail||"Could not load saved voice profile.");
+        if(active)setAccessUnlocked(true);
         if(active&&data.available&&data.voice&&data.voice.id){
           setCloneVoiceId(data.voice.id);
           setCloneVoiceName(data.voice.name||"My Sanatan Voice");
           setCloneMessage("Your saved voice profile is ready. You can use it again without creating another clone.");
         }
       })
-      .catch(error=>{if(active)setCloneError(error.message||"Could not load saved voice profile.");})
+      .catch(error=>{if(active){setAccessUnlocked(false);setCloneError(error.message||"Could not load saved voice profile.");}})
       .finally(()=>{if(active)setCloneProfileLoading(false);});
     return ()=>{active=false;};
-  },[]);
+  },[accessToken]);
+
+  function unlockVoiceStudio(){
+    const value=accessInput.trim();
+    if(!value)return;
+    sessionStorage.setItem("sanatan_voice_access_token",value);
+    setCloneError("");setCloneMessage("");setCloneProfileLoading(true);setAccessToken(value);
+  }
 
   async function generateClone(){
     if(!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile))return;
@@ -65,7 +78,7 @@ export default function VoiceoverStudio() {
         cloneBody.append("reference_audio",cloneFile);
         cloneBody.append("name","Swami Satyendra Nath Ji");
         cloneBody.append("consent","true");
-        const cloneResponse=await fetch(API+"/api/voiceclone/clone",{method:"POST",body:cloneBody});
+        const cloneResponse=await fetch(API+"/api/voiceclone/clone",{method:"POST",headers:{"X-Studio-Access-Token":accessToken},body:cloneBody});
         const cloneData=await cloneResponse.json();
         if(!cloneResponse.ok)throw new Error(cloneData.detail||"Voice clone creation failed.");
         voiceId=cloneData.voice?.id;
@@ -77,7 +90,7 @@ export default function VoiceoverStudio() {
       const speechBody=new FormData();
       speechBody.append("voice_id",voiceId);
       speechBody.append("text",cloneText.trim());
-      const speechResponse=await fetch(API+"/api/voiceclone/speech",{method:"POST",body:speechBody});
+      const speechResponse=await fetch(API+"/api/voiceclone/speech",{method:"POST",headers:{"X-Studio-Access-Token":accessToken},body:speechBody});
       const speechData=await speechResponse.json();
       if(!speechResponse.ok)throw new Error(speechData.detail||"Cloned voice narration failed.");
       setCloneAudioUrl("data:"+(speechData.mime_type||"audio/wav")+";base64,"+speechData.audio_data);
@@ -145,6 +158,10 @@ export default function VoiceoverStudio() {
       </div>
       <div className="clone-setup">
         <div className="voice-section-title"><Mic2 size={17}/><strong>03 · My Voice Clone</strong></div>
+        <label className="field-label">PRIVATE STUDIO ACCESS KEY</label>
+        <input className="text-input" type="password" autoComplete="current-password" value={accessInput} onChange={e=>setAccessInput(e.target.value)} placeholder="Paste the key you set in Render"/>
+        <button className="secondary-btn" type="button" onClick={unlockVoiceStudio} disabled={!accessInput.trim()||cloneProfileLoading}>Unlock voice cloning</button>
+        {accessUnlocked&&<div className="notice">Voice cloning access verified for this session.</div>}
         <p className="clone-intro">Create your own voice profile inside this Studio. Your recording is sent to Sonex only when you press the generate button; the Studio does not save the uploaded sample in its project database.</p>
         <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Sonex Labs · Pāṇini voice engine</strong><span>Hindi, Hinglish and other supported languages. Your API key stays on the secure backend and is never exposed in this app.</span></div></div>
         {!cloneVoiceId&&<>
@@ -157,7 +174,7 @@ export default function VoiceoverStudio() {
         <label className="field-label">NARRATION TO SPEAK IN YOUR VOICE</label>
         <textarea className="text-input" rows="4" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना हिंदी narration यहाँ लिखें…"/>
         <label className="clone-consent"><input type="checkbox" checked={cloneConsent} onChange={e=>setCloneConsent(e.target.checked)}/> I confirm this is my own voice recording and I authorize its use to generate speech in my voice.</label>
-        <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={cloneBusy||cloneProfileLoading||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneVoiceId?"Generate in my cloned voice":"Create my clone & generate narration"}</button>
+        <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={!accessUnlocked||cloneBusy||cloneProfileLoading||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneVoiceId?"Generate in my cloned voice":"Create my clone & generate narration"}</button>
         {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><a className="secondary-btn" href={cloneAudioUrl} download="my-voice-clone.wav"><Download size={15}/> Download WAV</a></div>}
         {cloneMessage&&<div className="notice">{cloneMessage}</div>}{cloneError&&<div className="notice">{cloneError}</div>}
       </div>
