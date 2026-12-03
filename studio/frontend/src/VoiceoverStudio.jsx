@@ -51,6 +51,13 @@ export default function VoiceoverStudio() {
       <label className="field-label">YOUR SCRIPT / DIALOGUE</label>
       <textarea className="text-input voice-textarea" value={textValue} onChange={e=>setTextValue(e.target.value)} placeholder="अपना हिंदी संवाद या narration यहाँ लिखें या paste करें…" maxLength={24000}/>
       <div className="voice-meta"><span>{textValue.length.toLocaleString()} / 24,000 characters</span><span>Proofread your script before generating</span></div>
+      <div className="voice-gender-picker">
+        <label className="field-label">CHOOSE VOICE GENDER</label>
+        <div className="voice-gender-buttons">
+          <button type="button" className={gender==="Male"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Male");setVoice("Charon");}}>♂ MALE VOICE</button>
+          <button type="button" className={gender==="Female"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Female");setVoice("Gacrux");}}>♀ FEMALE VOICE</button>
+        </div>
+      </div>
       <div className="two-fields">
         <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>setLanguage(e.target.value)}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
         <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);setVoice(g==="Male"?"Charon":"Gacrux");}}><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
