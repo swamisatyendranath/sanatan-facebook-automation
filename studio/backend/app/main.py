@@ -1032,56 +1032,58 @@ async def sonex_clone_speech(
     if not spoken_text.strip():
         raise HTTPException(status_code=400, detail="Narration text is empty after pronunciation processing.")
 
-    # Keep the selected clone for every segment. Isolating verse boundaries lets Pāṇini
-    # detect a Sanskrit mantra independently when it appears inside Hindi narration.
-    speech_segments = split_speech_for_language_detection(spoken_text)
-    audio_segments: list[bytes] = []
-    response_headers = {}
+    # Generate the complete narration in one provider request. Sentence-by-sentence
+    # calls require stitching independently encoded streams and have caused audible
+    # artifacts in the resulting narration. One response avoids that conversion path.
+    payload = {
+        "text": spoken_text,
+        "voice_id": voice_id.strip(),
+        "speed": speed,
+        "output_format": "wav",
+        "sample_rate": 24000,
+    }
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            for segment in speech_segments:
-                payload = {
-                    "text": segment,
-                    "voice_id": voice_id.strip(),
-                    "speed": speed,
-                    "output_format": "wav",
-                    "sample_rate": 24000,
-                }
-                response = await client.post(
-                    "https://api.sonexlabs.com/v1/speech",
-                    headers=_sonex_headers(),
-                    json=payload,
-                )
-                if response.status_code >= 400:
-                    detail = "Sonex speech generation failed."
-                    try:
-                        detail = response.json().get("detail") or response.json().get("message") or detail
-                    except Exception:
-                        pass
-                    raise HTTPException(status_code=502, detail=f"Sonex speech failed ({response.status_code}): {str(detail)[:240]}")
-                if response.headers.get("X-Voice-Fallback", "").lower() == "true":
-                    raise HTTPException(status_code=502, detail="Sonex did not recognize the saved voice ID and used its default voice. Your clone was not used; please check the saved voice profile.")
-                audio_segments.append(response.content)
-                response_headers = response.headers
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            response = await client.post(
+                "https://api.sonexlabs.com/v1/speech",
+                headers=_sonex_headers(),
+                json=payload,
+            )
+        if response.status_code >= 400:
+            detail = "Sonex speech generation failed."
+            try:
+                detail = response.json().get("detail") or response.json().get("message") or detail
+            except Exception:
+                pass
+            raise HTTPException(status_code=502, detail=f"Sonex speech failed ({response.status_code}): {str(detail)[:240]}")
+        if response.headers.get("X-Voice-Fallback", "").lower() == "true":
+            raise HTTPException(status_code=502, detail="Sonex did not recognize the saved voice ID and used its default voice. Your clone was not used; please check the saved voice profile.")
 
-        combined_audio = join_wav_segments(audio_segments)
+        audio_bytes = response.content
+        try:
+            with wave.open(io.BytesIO(audio_bytes), "rb") as generated:
+                if generated.getcomptype() != "NONE" or generated.getnframes() == 0:
+                    raise ValueError("Sonex returned an empty or compressed WAV response.")
+                audio_duration = generated.getnframes() / generated.getframerate()
+        except (wave.Error, EOFError) as exc:
+            raise HTTPException(status_code=502, detail="Sonex did not return a valid WAV audio file. No altered audio was returned.") from exc
+
         return {
-            "audio_data": base64.b64encode(combined_audio).decode("ascii"),
+            "audio_data": base64.b64encode(audio_bytes).decode("ascii"),
             "mime_type": "audio/wav",
             "provider": "Sonex Labs Pāṇini",
             "voice_id": voice_id.strip(),
-            "characters_billed": response_headers.get("X-Chars-Billed"),
+            "characters_billed": response.headers.get("X-Chars-Billed"),
             "voice_fallback": False,
             "pronunciation_rules_applied": pronunciation_rules_applied,
-            "segments_processed": len(speech_segments),
-            "pronunciation_rules_note": "Your selected cloned voice was used for every segment. Text was split at sentence/verse boundaries for more reliable automatic language detection; no alternate voice was substituted.",
+            "segments_processed": 1,
+            "audio_duration_seconds": round(audio_duration, 2),
+            "pronunciation_rules_note": "The complete narration was generated in one Sonex request using your selected cloned voice. No separate audio segments were stitched or converted.",
         }
     except HTTPException:
         raise
-    except (wave.Error, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"Sonex audio segments could not be combined: {str(exc)[:200]}") from exc
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Sonex speech service is unavailable: {type(exc).__name__}.") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=503, detail="Sonex speech service is unavailable. Please try again later.") from exc
 
 
 class VoiceoverRequest(BaseModel):
