@@ -181,7 +181,8 @@ LANGUAGE: {language}
 TARGET DURATION: {duration} seconds
 FORMAT: {aspect}
 VISUAL STYLE: {project['style']}
-VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Every generated scene must look like a frame captured on a real cinema camera during a big-budget live-action Indian mythological epic. Depict the deity as a physically believable, dignified live-action performer/realistic divine figure with natural human facial anatomy, detailed lifelike skin pores, realistic eyes, individual hair strands, real woven fabric, aged metal jewellery and physically grounded props. Use practical monumental sets or believable real locations, atmospheric smoke, motivated firelight/moonlight, volumetric shafts, anamorphic lens character, shallow depth of field and restrained cinematic color grading. Compose as a single coherent film still, not concept art or a character poster. STRICTLY AVOID cartoon, animation, anime, illustration, painting, graphic novel, game art, glossy plastic skin, toy-like CGI, chibi proportions, exaggerated muscles, vector art, collage, split panels, text and watermarks. Keep sacred iconography respectful and accurate.
+VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Create a single photorealistic live-action film frame, as if photographed on location for a premium Indian mythological feature film. Show believable human performers with natural anatomy, real skin texture, individual hair, physically crafted textiles and metal ornaments, practical sets/locations, motivated natural or practical lighting, real lens depth and restrained film color. Specify one clear subject, one action, one location, foreground/midground/background, camera distance, lens and light source. Avoid poster layouts and concept-art presentation. No cartoon, anime, illustration, painting, game art, plastic CGI, toy-like skin, exaggerated anatomy, collage, split panels, lettering or watermark.
+ICONOGRAPHY ACCURACY IS ESSENTIAL: Follow established Hindu scriptural and widely recognized traditional iconography for the named deity. Do not invent, omit, swap or duplicate sacred attributes. Describe the deity's canonical attributes explicitly in each relevant scene; if a detail varies by tradition, choose a widely recognized form and keep it consistent throughout. Keep the depiction reverent and culturally respectful. Do not add random extra arms, weapons, crowns, jewelry or symbols. Never put title text inside the generated image.
 Create approximately {scene_count} scenes whose durations add up to about {duration} seconds.
 Write all spoken narration and on-screen text in {language}. Keep narration natural, pronounceable,
 and suitable for a warm, dignified Indian male narrator. Begin with a strong hook in the first
@@ -379,17 +380,17 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         "CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"
     ).strip()
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
-    ratio_instruction = "Vertical 9:16 cinematic composition." if payload.aspect_ratio == "9:16" else "Horizontal 16:9 cinematic composition."
+    ratio_instruction = "Vertical 9:16 portrait film frame." if payload.aspect_ratio == "9:16" else "Horizontal 16:9 widescreen film frame."
     style_instruction = (
-        "HIGHEST PRIORITY: a single frame from a big-budget live-action Indian mythological feature film, "
-        "photographed on a cinema camera with a physically believable realistic divine figure/performer, "
-        "natural facial anatomy, visible lifelike skin pores, realistic eyes, individual hair strands, real "
-        "woven cloth, aged metal ornaments, practical props and believable monumental physical sets. "
-        "Cinematic anamorphic lens, motivated firelight or moonlight, volumetric atmosphere, deep shadows, "
-        "natural film-grade color and subtle film grain. It must read as a real photographed film still, "
-        "not concept art. STRICT NEGATIVE STYLE: cartoon, anime, illustration, painting, comic art, game art, "
-        "vector, chibi, toy, plastic skin, glossy 3D render, exaggerated anatomy, collage, split panels, "
-        "text, lettering, watermark."
+        " PHOTOREALISTIC LIVE-ACTION CINEMA STILL, photographed on a real cinema camera, not digital concept art. "
+        "One believable human performer, natural facial anatomy and skin texture, realistic eyes and hands, "
+        "real woven costume, handcrafted aged metal ornaments, physically built location/set, motivated practical "
+        "light, natural atmospheric depth, realistic lens falloff, restrained theatrical film color. "
+        "One subject and one readable action; precise composition, no poster design, no collage, no extra limbs. "
+        "Respect the named deity's established traditional iconography; never invent, swap, duplicate or omit "
+        "the explicitly described sacred attributes. No text in image. "
+        "AVOID: cartoon, anime, illustration, painting, game art, toy, plastic skin, glossy CGI, fantasy concept art, "
+        "split panels, collage, lettering, watermark."
     )
     reference_instructions = ""
     if use_references:
@@ -402,10 +403,10 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
             "and ornaments. Do not merge identities. " + labels
         )
     suffix = f" {ratio_instruction} {style_instruction}{reference_instructions}"
-    # Cloudflare FLUX validates the FINAL prompt, including our style and reference guidance.
-    # Reserve space for that suffix so the provider never receives >2048 characters.
+    # Preserve the user's scene subject and sacred attributes before appending a compact cinema-style suffix.
     prompt_budget = max(1, 2048 - len(suffix))
-    full_prompt = payload.prompt.strip()[:prompt_budget].rstrip() + suffix
+    scene_prompt = " ".join(payload.prompt.strip().split())
+    full_prompt = scene_prompt[:prompt_budget].rstrip() + suffix
     try:
         async with httpx.AsyncClient(timeout=180) as client:
             if use_references:
