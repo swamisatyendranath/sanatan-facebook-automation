@@ -700,9 +700,9 @@ function App() {
         </header>
 
         {active === "create" && <section className="content">
-          <div className="hero-row">
-            <div><div className="eyebrow"><span/> YOUR DEVOTIONAL PRODUCTION DESK</div><h1>Bring your stories<br/><em>to life.</em></h1><p className="hero-copy">Create cinematic Sanatan content with one organised production workflow.</p></div>
-            <div className="hero-art"><div className="orbit orbit-one"></div><div className="orbit orbit-two"></div><div className="hero-symbol">ॐ</div><div className="hero-glow"></div></div>
+          <div className="hero-row divine-hero">
+            <div className="hero-copy-block"><div className="eyebrow"><span/> YOUR DEVOTIONAL PRODUCTION DESK</div><div className="hero-mantra">॥ ॐ नमः शिवाय ॥</div><h1>Where devotion<br/><em>meets creation.</em></h1><p className="hero-copy">Create cinematic Sanatan stories with the power of AI — scripts, visuals, voice and sound in one sacred creative space.</p><div className="hero-sanctity"><span>卐 शुभम्</span><i></i><span>ॐ</span><i></i><span>त्रिशूल</span></div></div>
+            <div className="hero-art divine-art" aria-label="Animated sacred mandala"><div className="divine-particle particle-one"></div><div className="divine-particle particle-two"></div><div className="divine-particle particle-three"></div><div className="orbit orbit-one"></div><div className="orbit orbit-two"></div><div className="mandala-ring"></div><div className="hero-symbol">ॐ</div><div className="hero-glow"></div><div className="hero-deity-label">SANATAN • ETERNAL WISDOM</div></div>
           </div>
 
           <div className="section-heading"><div><h2>Start a new production</h2><p>Set your creative direction. You can refine every scene later.</p></div><span className="step-tag">01 <i/> PROJECT BRIEF</span></div>
