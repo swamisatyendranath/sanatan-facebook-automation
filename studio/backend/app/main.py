@@ -43,7 +43,7 @@ app = FastAPI(title="Sanatan AI Video Studio API", version="0.3.0")
 
 allowed_origins = os.getenv(
     "STUDIO_CORS_ORIGINS",
-    "http://localhost:5173,http://127.0.0.1:5173,https://swamisatyendranath.github.io",
+    "http://localhost:5173,http://127.0.0.1:5173,https://swamisatyendranath.github.io,https://localhost,http://localhost,capacitor://localhost,ionic://localhost",
 ).split(",")
 
 app.add_middleware(
