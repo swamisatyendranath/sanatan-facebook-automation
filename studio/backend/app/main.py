@@ -742,15 +742,17 @@ def _sonex_headers() -> dict:
 
 @app.get("/api/voiceclone/profile")
 def get_saved_voice_profile(_: None = Depends(require_voiceclone_access)) -> dict:
-    require_persistent_voice_storage()
+    if not DATABASE_URL:
+        return {"available": False, "voice": None, "storage_ready": False}
     with engine.connect() as connection:
         row = connection.execute(
             text("SELECT voice_id, voice_name, created_at FROM voice_profiles WHERE profile_key = 'primary'")
         ).mappings().first()
     if not row:
-        return {"available": False, "voice": None}
+        return {"available": False, "voice": None, "storage_ready": True}
     return {
         "available": True,
+        "storage_ready": True,
         "voice": {"id": row["voice_id"], "name": row["voice_name"]},
         "created_at": row["created_at"],
     }
