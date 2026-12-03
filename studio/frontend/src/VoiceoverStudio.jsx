@@ -33,6 +33,7 @@ export default function VoiceoverStudio() {
   const [cloneFile,setCloneFile]=useState(null);
   const [cloneTranscript,setCloneTranscript]=useState("");
   const [cloneText,setCloneText]=useState("");
+  const [clonePronunciationRules,setClonePronunciationRules]=useState("");
   const [cloneSpeed,setCloneSpeed]=useState("0.95");
   const [cloneConsent,setCloneConsent]=useState(false);
   const [cloneBusy,setCloneBusy]=useState(false);
@@ -147,6 +148,7 @@ export default function VoiceoverStudio() {
       speechBody.append("voice_id",voiceId);
       speechBody.append("text",cloneText.trim());
       speechBody.append("speed",cloneSpeed);
+      speechBody.append("pronunciation_rules",clonePronunciationRules);
       const speechResponse=await fetch(API+"/api/voiceclone/speech",{method:"POST",headers:{"X-Studio-Access-Token":accessToken},body:speechBody});
       const speechData=await speechResponse.json();
       if(!speechResponse.ok)throw new Error(speechData.detail||"Cloned voice narration failed.");
@@ -159,7 +161,7 @@ export default function VoiceoverStudio() {
       setCloneAudioBase64(speechData.audio_data);
       setCloneAudioMime(mimeType);
       setCloneAudioUrl(URL.createObjectURL(audioBlob));
-      setCloneMessage("Your cloned-voice narration is ready. Provider: Sonex Labs Pāṇini.");
+      setCloneMessage("Your cloned-voice narration is ready. Provider: Sonex Labs Pāṇini. "+(speechData.pronunciation_rules_applied?`${speechData.pronunciation_rules_applied} pronunciation correction rule(s) applied.`:"No custom pronunciation rules were needed."));
     }catch(e){setCloneError(e.message||"Could not generate cloned voice.");}
     finally{setCloneBusy(false);}
   }
@@ -260,6 +262,12 @@ export default function VoiceoverStudio() {
         
         <label className="field-label">NARRATION TO SPEAK IN YOUR VOICE</label>
         <textarea className="text-input" rows="4" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना हिंदी narration यहाँ लिखें…"/>
+        <div className="pronunciation-helper">
+          <label className="field-label">HINDI PRONUNCIATION FIXER · YOUR VOICE STAYS THE SAME</label>
+          <p className="clone-intro">अगर कोई शब्द गलत बोला जाता है, तो यहाँ उसका लिखित रूप और बोलने वाला रूप लिखें। सिर्फ़ वही शब्द बदले जाएँगे; आपकी चुनी हुई cloned voice नहीं बदलेगी।</p>
+          <textarea className="text-input" rows="3" value={clonePronunciationRules} onChange={e=>setClonePronunciationRules(e.target.value)} placeholder={"कालभैरव => काल भैरव\nत्र्यम्बकम् => त्र्यम्बकं\n# हर लाइन में: सही लिखा शब्द => बोलने का रूप"} />
+          <p className="clone-intro">एक लाइन में एक नियम। उदाहरण: <strong>लिखित शब्द =&gt; उच्चारण के लिए शब्द</strong>। खाली छोड़ेंगे तो मूल narration जस का तस जाएगा। पहले छोटे sample पर सुनकर जाँचें।</p>
+        </div>
         <label className="clone-consent"><input type="checkbox" checked={cloneConsent} onChange={e=>setCloneConsent(e.target.checked)}/> I confirm this is my own voice recording and I authorize its use to generate speech in my voice.</label>
         <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={!accessUnlocked||cloneBusy||cloneProfileLoading||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneFile?"Add new clone & generate narration":"Generate in selected voice"}</button>
         {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadClone}><Download size={15}/> Save / Share narration</button></div>}
