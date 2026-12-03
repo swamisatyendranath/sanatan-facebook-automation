@@ -700,10 +700,10 @@ class VoiceCloneRequestError(Exception):
 def require_voiceclone_access(x_studio_access_token: str | None = Header(default=None)) -> None:
     """Protect billable voice-clone endpoints with an owner-managed Render secret."""
     expected = os.getenv("STUDIO_ACCESS_TOKEN", "").strip()
-    if not expected:
+    if len(expected) < 32:
         raise HTTPException(
             status_code=503,
-            detail="Voice Studio access is not configured. Add STUDIO_ACCESS_TOKEN in the Render environment.",
+            detail="Voice Studio access is not securely configured. Set STUDIO_ACCESS_TOKEN to a random value of at least 32 characters in Render.",
         )
     import hmac
     supplied = (x_studio_access_token or "").strip()
