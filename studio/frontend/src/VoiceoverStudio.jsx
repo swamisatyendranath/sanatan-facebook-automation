@@ -50,6 +50,7 @@ export default function VoiceoverStudio() {
         const data=await response.json();
         if(!response.ok)throw new Error(data.detail||"Could not load saved voice profile.");
         if(active)setAccessUnlocked(true);
+        if(active&&data.storage_ready===false)setCloneError("Persistent database is not connected in Render yet. Connect PostgreSQL before creating or saving your voice clone.");
         if(active&&data.available&&data.voice&&data.voice.id){
           setCloneVoiceId(data.voice.id);
           setCloneVoiceName(data.voice.name||"My Sanatan Voice");
