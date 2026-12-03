@@ -47,10 +47,10 @@ export default function VoiceoverStudio() {
       body.append("language",language);
       body.append("consent","true");
       const response=await fetch(cloneEngineUrl.replace(/\/$/,"")+"/api/clone",{method:"POST",body});
-      const data=await response.json();
-      if(!response.ok)throw new Error(data.detail||"Voice cloning failed.");
-      setCloneAudioUrl("data:"+(data.mime_type||"audio/wav")+";base64,"+data.audio_data);
-      setCloneMessage("Your voice clone is ready. Provider: "+(data.provider||"connected open-source engine")+".");
+      if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.detail||"Voice cloning failed.");}
+      const audioBlob=await response.blob();
+      setCloneAudioUrl(URL.createObjectURL(audioBlob));
+      setCloneMessage("Your voice clone is ready. Provider: AI4Bharat IndicF5 (local computer).");
     }catch(e){setCloneError(e.message||"Could not generate cloned voice.");}
     finally{setCloneBusy(false);}
   }
