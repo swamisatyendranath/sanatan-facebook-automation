@@ -98,7 +98,12 @@ export default function VoiceoverStudio() {
       const speechResponse=await fetch(API+"/api/voiceclone/speech",{method:"POST",headers:{"X-Studio-Access-Token":accessToken},body:speechBody});
       const speechData=await speechResponse.json();
       if(!speechResponse.ok)throw new Error(speechData.detail||"Cloned voice narration failed.");
-      setCloneAudioUrl("data:"+(speechData.mime_type||"audio/wav")+";base64,"+speechData.audio_data);
+      if(!speechData.audio_data)throw new Error("Voice provider returned no audio data.");
+      const binary=atob(speechData.audio_data);
+      const bytes=new Uint8Array(binary.length);
+      for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+      const audioBlob=new Blob([bytes],{type:speechData.mime_type||"audio/wav"});
+      setCloneAudioUrl(URL.createObjectURL(audioBlob));
       setCloneMessage("Your cloned-voice narration is ready. Provider: Sonex Labs Pāṇini.");
     }catch(e){setCloneError(e.message||"Could not generate cloned voice.");}
     finally{setCloneBusy(false);}
@@ -180,7 +185,7 @@ export default function VoiceoverStudio() {
         <textarea className="text-input" rows="4" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना हिंदी narration यहाँ लिखें…"/>
         <label className="clone-consent"><input type="checkbox" checked={cloneConsent} onChange={e=>setCloneConsent(e.target.checked)}/> I confirm this is my own voice recording and I authorize its use to generate speech in my voice.</label>
         <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={!accessUnlocked||cloneBusy||cloneProfileLoading||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneVoiceId?"Generate in my cloned voice":"Create my clone & generate narration"}</button>
-        {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><a className="secondary-btn" href={cloneAudioUrl} download="my-voice-clone.wav"><Download size={15}/> Download WAV</a></div>}
+        {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><button className="secondary-btn" type="button" onClick={()=>{const a=document.createElement("a");a.href=cloneAudioUrl;a.download="my-voice-clone.wav";document.body.appendChild(a);a.click();a.remove();}}><Download size={15}/> Download WAV</button></div>}
         {cloneMessage&&<div className="notice">{cloneMessage}</div>}{cloneError&&<div className="notice">{cloneError}</div>}
       </div>
       <div className="note-card"><ShieldCheck size={17}/><div><strong>Privacy & consent</strong><p>Only use your own voice or a voice you have explicit permission to clone. Samples are processed in memory by this API bridge and are not written to the Studio database.</p></div></div>
