@@ -84,7 +84,12 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
   function stopPreview(){if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}previewIdRef.current="";setPreviewing("");}
   async function preview(item){
     try{
-      if(previewIdRef.current===item.id){stopPreview();return;}
+      const current=playerRef.current;
+      if(previewIdRef.current===item.id && current){
+        if(current.paused){await current.play();setPreviewing(item.id);}
+        else{current.pause();setPreviewing(item.id);}
+        return;
+      }
       stopPreview();
       const audio=new Audio(item.url);playerRef.current=audio;previewIdRef.current=item.id;
       audio.volume=Math.max(0,Math.min(100,Number(volume)||0))/100;
@@ -117,11 +122,13 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
     setBusy("download:"+item.id);setError("");setNotice("");
     try{
       const blob=await fetchAudio(item);const url=URL.createObjectURL(blob);
-      const link=document.createElement("a");link.href=url;link.download=safeName(item.title)+ "."+(item.filetype||"mp3").replace(/[^a-z0-9]/gi,"");document.body.appendChild(link);link.click();link.remove();
+      const link=document.createElement("a");link.href=url;link.download=safeName(item.title)+"."+(item.filetype||"mp3").replace(/[^a-z0-9]/gi,"")||"mp3";document.body.appendChild(link);link.click();link.remove();
       setTimeout(()=>URL.revokeObjectURL(url),60000);
       setNotice("Download started: "+(item.title||"sound effect"));
-    }catch(e){setError("Direct download was blocked by the source. Use “Open source” to download from its original page. "+(e.message||""));}
-    finally{setBusy("");}
+    }catch(e){
+      const link=document.createElement("a");link.href=item.url;link.target="_blank";link.rel="noopener noreferrer";link.download=safeName(item.title)+"."+(item.filetype||"mp3").replace(/[^a-z0-9]/gi,"");document.body.appendChild(link);link.click();link.remove();
+      setNotice("Source opened in a new tab because direct file download was blocked. Use the browser's download/save option there.");
+    }finally{setBusy("");}
   }
   function remove(id){onChange(effects.filter(x=>x.id!==id));}
 
@@ -140,7 +147,7 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
     {!loading&&<div className="sound-library-grid">{results.map(item=><article className="sound-item" key={item.id}>
       <div className="sound-item-icon"><AudioLines size={18}/></div>
       <div className="sound-item-copy"><strong>{item.title||"Untitled recording"}</strong><span>{item.provider||item.source||"Openverse"} · {durationLabel(item.duration)}</span><p>{item.creator||"Creator not listed"} · {String(item.license||"").toUpperCase()} {item.license_version||""}</p><small>{item.attribution||("By "+(item.creator||"unknown creator"))}</small><a href={item.foreign_landing_url} target="_blank" rel="noreferrer">Open source & licence <ExternalLink size={10}/></a></div>
-      <div className="sound-item-actions"><button type="button" className="sound-action-btn" onClick={()=>preview(item)}>{previewing===item.id?<Pause size={14}/>:<Play size={14}/>} {previewing===item.id?"Pause":"Preview"}</button><button type="button" className="sound-action-btn" disabled={!!busy} onClick={()=>add(item)}>{busy==="add:"+item.id?<LoaderCircle className="spin" size={14}/>:<Plus size={14}/>} Add</button><button type="button" className="sound-action-btn download" disabled={!!busy} onClick={()=>download(item)}>{busy==="download:"+item.id?<LoaderCircle className="spin" size={14}/>:<Download size={14}/>} Download</button></div>
+      <div className="sound-item-actions"><button type="button" className="sound-action-btn" onClick={()=>preview(item)}>{previewing===item.id && playerRef.current && !playerRef.current.paused?<Pause size={14}/>:<Play size={14}/>} {previewing===item.id && playerRef.current && !playerRef.current.paused?"Pause":previewing===item.id?"Resume":"Preview"}</button><button type="button" className="sound-action-btn" disabled={!!busy} onClick={()=>add(item)}>{busy==="add:"+item.id?<LoaderCircle className="spin" size={14}/>:<Plus size={14}/>} Add</button><button type="button" className="sound-action-btn download" disabled={!!busy} onClick={()=>download(item)}>{busy==="download:"+item.id?<LoaderCircle className="spin" size={14}/>:<Download size={14}/>} Download</button></div>
     </article>)}</div>}
     {notice&&<div className="sound-success">{notice}</div>}{error&&<div className="notice">{error}</div>}
     {effects.length>0&&<div className="sound-track"><div className="sound-track-title"><strong>Timeline · Added to this video</strong><span>{effects.length} tracks</span></div>
