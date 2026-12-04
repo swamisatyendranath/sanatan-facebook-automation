@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Download, ExternalLink, LoaderCircle, Music2, RefreshCw, ShieldCheck } from "lucide-react";
+import { AudioLines, Download, LoaderCircle, Music2, RefreshCw, ShieldCheck } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 const initial = { caption: "A premium devotional bhajan for Lord Shiva, soulful Indian classical melody, warm male lead vocal, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.", lyrics: "", duration_seconds: 180, language: "hi", model: "acestep-v15-xl-turbo" };
@@ -76,17 +76,6 @@ export default function SongsStudio() {
   return <section className="content voice-studio song-studio">
     <div className="page-heading"><div className="eyebrow"><span/> MUSIC PRODUCTION</div><h1>Songs <em>Studio.</em></h1><p>Create original devotional songs with editable lyrics, music direction and long-form duration.</p></div>
     <div className="voice-status-row"><div><Music2 size={20}/><div><strong>{provider.reachable ? "ACE-Step music engine reachable" : provider.configured ? "Music engine configured, offline" : "Music engine not connected"}</strong><span>{provider.message}</span></div></div><button className="secondary-btn" type="button" onClick={checkProvider} disabled={provider.checking}><RefreshCw size={14}/>{provider.checking ? "Checking…" : "Check engine"}</button></div>
-    {!provider.reachable && <div className="form-panel" style={{marginBottom:16}}>
-      <div className="voice-section-title"><Music2 size={18}/><strong>Free ACE-Step online workflow</strong></div>
-      <p>Use ACE Music in your browser with the free ACE-Step v1.5 XL model. This does not require Colab or a GPU on your device.</p>
-      <p><strong>Important:</strong> The free ACE Music website and its API are separate. API access is billed separately, so this Studio will not call the paid API or use any credits automatically.</p>
-      <a className="primary-btn" href="https://acemusic.ai/create" target="_blank" rel="noopener noreferrer" style={{display:"inline-flex",alignItems:"center",gap:8,textDecoration:"none"}}>Open ACE Music <ExternalLink size={15}/></a>
-      <ol style={{paddingLeft:22,lineHeight:1.8}}>
-        <li>Choose <strong>ACE-Step v1.5 XL</strong> in the model picker.</li>
-        <li>Choose Custom, paste your lyrics and the Music direction from this Studio.</li>
-        <li>Generate, download the MP3, then keep it for your video project.</li>
-      </ol>
-    </div>}
     <form className="form-panel" onSubmit={generate}>
       <div className="voice-section-title"><AudioLines size={18}/><strong>Song brief</strong></div>
       <div className="song-fields"><div className="song-field"><label htmlFor="song-direction">Music direction</label><textarea id="song-direction" className="voice-textarea song-direction-input" value={form.caption} onChange={e=>setForm({...form,caption:e.target.value})} maxLength={2000} required/></div>
@@ -97,8 +86,8 @@ export default function SongsStudio() {
         <label>Music model<select value={form.model} onChange={e=>setForm({...form,model:e.target.value})}>{(provider.models || []).map(item => { const name = typeof item === "string" ? item : item?.name; return name ? <option key={name} value={name}>{name === "acestep-v15-xl-turbo" ? "ACE-Step 1.5 XL Turbo" : name === "acestep-v15-xl-sft" ? "ACE-Step 1.5 XL SFT" : name === "acestep-v15-xl-base" ? "ACE-Step 1.5 XL Base" : name}</option> : null; })}</select></label>
       </div>
       <button className="primary-btn voice-generate" type="submit" disabled={busy || !provider.reachable}><Music2 size={16}/>{busy ? "Generating your song…" : "Generate devotional song"}</button>
-      {!provider.reachable && <div className="service-warning" role="status"><strong>Song engine needs reconnection.</strong><br/>{provider.message || "Reconnect the Colab GPU server, then check the engine again."}<br/><span>No paid provider or automatic fallback is used.</span></div>}
-      {busy && <div className="voice-status-row"><div><LoaderCircle className="spin" size={18}/><div><strong>{job?.status || "Submitting job"}</strong><span>{job?.queue_position ? "Queue position: " + job.queue_position : "Please keep this page open while the job runs."}</span></div></div></div>}
+      {!provider.reachable && <div className="service-warning" role="status"><strong>Song engine needs reconnection.</strong><br/>{provider.message || "The in-app ACE-Step provider is not connected yet. External browser generation is not used by this Studio."}<br/><span>No paid provider or automatic fallback is used.</span></div>}
+      {busy && <div className="voice-status-row"><div><LoaderCircle className="spin" size={18}/><div><strong>{job?.status || "Submitting job"}</strong><span>{job?.queue_position ? "Queue position: " + job.queue_position : "The Studio is tracking your generation job."}</span></div></div></div>}
       {error && <p className="notice" role="alert">{error}</p>}
       {audioUrl && <div className="plan-block"><label>YOUR GENERATED SONG</label><audio controls src={audioUrl} style={{width:"100%"}}/><a className="secondary-btn" href={audioUrl} download="sanatan-bhajan.mp3"><Download size={14}/> Download MP3</a></div>}
       <p className="service-warning"><ShieldCheck size={13}/> Free-first provider connection. Hindi/Sanskrit pronunciation and musical quality must be auditioned; language selection is not a quality guarantee.</p>
