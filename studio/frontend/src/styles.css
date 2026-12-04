@@ -347,3 +347,14 @@
  .sound-item-actions{gap:5px}
  .sound-action-btn{flex:1}
 }
+
+
+/* Voice character audition controls */
+.voice-preview-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:10px 0 8px}
+.voice-preview-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:9px 15px;border-color:#b28b4c;background:linear-gradient(135deg,#332719,#1a1712);color:#f0d39a}
+.voice-preview-btn:disabled{opacity:.6;cursor:wait}
+.voice-preview-actions>span{font-size:9px;color:#a99a80}
+.voice-preview-player{display:grid;gap:8px;margin:10px 0 18px;padding:13px;border:1px solid #6b5533;border-radius:10px;background:linear-gradient(120deg,#201a12,#111114)}
+.voice-preview-player strong{font-size:10px;color:#e8ca8b;letter-spacing:.4px}
+.voice-preview-player audio{width:100%;height:38px}
+@media(max-width:650px){.voice-preview-actions{align-items:flex-start;flex-direction:column;gap:7px}.voice-preview-btn{width:100%}}
