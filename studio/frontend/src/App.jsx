@@ -5,7 +5,7 @@ import SongsStudio from "./SongsStudio.jsx";
 import {
   ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
-  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2
+  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
