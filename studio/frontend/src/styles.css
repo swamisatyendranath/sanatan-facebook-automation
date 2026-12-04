@@ -201,3 +201,42 @@
 .voice-studio .audio-result{border:1px solid #695331;border-radius:14px;background:#171510;padding:16px}
 .voice-studio audio{width:100%;margin:12px 0}
 @media(max-width:760px){.voice-studio .page-heading{padding:24px 20px;border-radius:17px}.voice-studio .page-heading:after{right:12px;font-size:78px}.voice-layout{gap:14px}.voice-layout .form-panel,.voice-layout .clone-setup{padding:17px}.voice-status-row{align-items:flex-start;gap:12px}.voice-status-row .voice-free-label{font-size:8px}}
+
+
+/* Voice Studio divine gallery and full-script controls */
+.voice-studio .page-heading{display:flex;align-items:center;min-height:190px;padding-right:38%;background:radial-gradient(ellipse at 85% 45%,#b8863b20,transparent 38%),linear-gradient(120deg,#201b14,#111114 64%,#17120e)}
+.voice-heading-copy{position:relative;z-index:1;max-width:680px}
+.voice-divine-caption{display:flex;align-items:center;gap:10px;margin-top:18px;color:#c6a96f;font-size:8px;letter-spacing:2.3px}
+.voice-divine-caption span{font-family:serif;font-size:22px;color:#e5c783;text-shadow:0 0 16px #e0b65b99}
+.voice-divine-caption i{width:54px;height:1px;background:linear-gradient(90deg,#c9a45c,transparent)}
+.voice-divine-gallery{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:0 0 24px}
+.voice-deity-card{height:290px;position:relative;overflow:hidden;border-radius:19px;border:1px solid #b993536e;background:#17130f;box-shadow:0 18px 45px #0008;isolation:isolate;transform:translateZ(0)}
+.voice-deity-card img{width:100%;height:100%;display:block;object-fit:cover;transition:transform 9s ease,filter 1s ease;filter:saturate(1.08) contrast(1.04)}
+.mahadev-card img{object-position:center 34%}
+.durga-card img{object-position:center 35%}
+.voice-deity-card:hover img{transform:scale(1.075);filter:saturate(1.2) contrast(1.06)}
+.voice-deity-overlay{position:absolute;inset:0;background:linear-gradient(0deg,#080706ed 0%,#08070675 24%,transparent 65%),linear-gradient(135deg,#e5c27b20,transparent 45%);pointer-events:none}
+.voice-deity-card figcaption{position:absolute;left:22px;bottom:18px;display:grid;gap:5px;color:#f6dfaa;text-shadow:0 2px 12px #000}
+.voice-deity-card figcaption span{font-size:10px;letter-spacing:2px;color:#e5c889}
+.voice-deity-card figcaption strong{font-family:'Playfair Display',serif;font-size:27px;font-weight:500;letter-spacing:1px}
+.voice-card-aura{position:absolute;inset:-35%;border:1px solid #e6c47a38;border-radius:50%;box-shadow:0 0 60px #d9ae5830,inset 0 0 60px #d9ae5818;animation:voice-aura-turn 34s linear infinite;pointer-events:none}
+.durga-card .voice-card-aura{animation-direction:reverse;animation-duration:42s}
+@keyframes voice-aura-turn{to{transform:rotate(360deg) scale(1.04)}}
+.voice-studio .text-clear-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:6px 10px;border:1px solid #6d5735;border-radius:8px;background:#211c15;color:#e1c17e;font:inherit;font-size:9px;letter-spacing:.2px;white-space:nowrap}
+.voice-studio .text-clear-btn:disabled{opacity:.38;cursor:not-allowed}
+.voice-studio .text-clear-btn:not(:disabled):hover{border-color:#d7b56a;background:#302516}
+.voice-meta{align-items:center}
+.clone-text-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:-11px 0 18px;color:#9e927d;font-size:9px}
+.voice-studio .clone-narration-textarea{min-height:170px;line-height:1.8;padding:14px}
+@media(max-width:760px){
+ .voice-studio .page-heading{min-height:0;padding:22px 20px 25px}
+ .voice-studio .page-heading h1{font-size:clamp(34px,9vw,48px)}
+ .voice-divine-gallery{gap:10px;margin-bottom:18px}
+ .voice-deity-card{height:220px;border-radius:14px}
+ .voice-deity-card figcaption{left:12px;bottom:12px}
+ .voice-deity-card figcaption strong{font-size:20px}
+ .voice-deity-card figcaption span{font-size:8px;letter-spacing:1px}
+ .clone-text-tools{margin-top:-10px}
+}
+@media(max-width:390px){.voice-deity-card{height:185px}.voice-deity-card figcaption strong{font-size:17px}.voice-studio .text-clear-btn{font-size:8px;padding:6px 7px}}
+@media(prefers-reduced-motion:reduce){.voice-deity-card img,.voice-card-aura{transition:none!important;animation:none!important}}
