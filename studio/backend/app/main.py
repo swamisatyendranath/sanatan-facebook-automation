@@ -1453,7 +1453,16 @@ async def get_song_generation(job_id: str) -> dict:
     except HTTPException:
         raise
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(status_code=502, detail=f"ACE-Step status check failed (HTTP {exc.response.status_code}).") from exc
+        # Preserve the upstream error message for diagnosis (for example 401 auth,
+        # 404 task route, 429 queue saturation, or 500 generation failure).
+        try:
+            upstream_body = exc.response.text[:500].strip()
+        except Exception:
+            upstream_body = ""
+        detail = f"ACE-Step status check failed (HTTP {exc.response.status_code})."
+        if upstream_body:
+            detail += f" Provider response: {upstream_body}"
+        raise HTTPException(status_code=502, detail=detail[:800]) from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(status_code=503, detail=f"Could not check song job: {type(exc).__name__}.") from exc
 
