@@ -216,13 +216,17 @@ export default function VoiceoverStudio() {
     const a=document.createElement("a");a.href=audioUrl;a.download="voiceover.wav";document.body.appendChild(a);a.click();a.remove();
   }
   return <section className="content voice-studio">
-    <div className="page-heading"><div className="eyebrow"><span/> AUDIO PRODUCTION WORKSPACE</div><h1>Your words.<br/><em>Your voice-over.</em></h1><p>Choose male-sounding or female-sounding voice characters, narration mood, pace and Hindi pronunciation. Voice gender labels are approximate voice impressions, not guaranteed speaker identity.</p></div>
+    <div className="page-heading"><div className="voice-heading-copy"><div className="eyebrow"><span/> AUDIO PRODUCTION WORKSPACE</div><h1>Your words.<br/><em>Your voice-over.</em></h1><p>Choose male-sounding or female-sounding voice characters, narration mood, pace and Hindi pronunciation. Voice gender labels are approximate voice impressions, not guaranteed speaker identity.</p><div className="voice-divine-caption"><span>ॐ</span> DIVINE VOICE STUDIO <i/></div></div></div>
+    <div className="voice-divine-gallery" aria-label="Divine portraits of Mahadev and Maa Durga">
+      <figure className="voice-deity-card mahadev-card"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/LORD_SHIVAY.jpg?width=1100" alt="Mahadev Shiva portrait" loading="eager"/><div className="voice-deity-overlay"/><figcaption><span>ॐ नमः शिवाय</span><strong>महादेव</strong></figcaption><i className="voice-card-aura"/></figure>
+      <figure className="voice-deity-card durga-card"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Durga_IDOL.jpg?width=1100" alt="Maa Durga portrait" loading="eager"/><div className="voice-deity-overlay"/><figcaption><span>जय माता दी</span><strong>माँ दुर्गा</strong></figcaption><i className="voice-card-aura"/></figure>
+    </div>
     <div className="voice-status-row"><div><AudioLines size={20}/><div><strong>Gemini Text-to-Speech</strong><span>Uses your existing Gemini API configuration. Generation uses your Gemini quota.</span></div></div><span className="voice-free-label">EXISTING ENGINE</span></div>
     <div className="voice-layout"><div className="form-panel">
       <div className="voice-section-title"><Volume2 size={17}/><strong>01 · Create narration</strong></div>
       <label className="field-label">YOUR SCRIPT / DIALOGUE</label>
       <textarea className="text-input voice-textarea" value={textValue} onChange={e=>setTextValue(e.target.value)} placeholder="अपना हिंदी संवाद या narration यहाँ लिखें या paste करें…" maxLength={24000}/>
-      <div className="voice-meta"><span>{textValue.length.toLocaleString()} / 24,000 characters</span><span>Proofread your script before generating</span></div>
+      <div className="voice-meta"><span>{textValue.length.toLocaleString()} / 24,000 characters</span><button className="text-clear-btn" type="button" onClick={()=>{setTextValue("");setAudioUrl("");setMessage("");setError("");}} disabled={!textValue}> <Trash2 size={13}/> Clear full text</button></div>
       <div className="voice-gender-picker">
         <label className="field-label">CHOOSE VOICE GENDER</label>
         <div className="voice-gender-buttons">
@@ -278,7 +282,8 @@ export default function VoiceoverStudio() {
         {cloneProfileLoading&&<div className="clone-disabled"><LoaderCircle className="spin" size={19}/><div><strong>Checking saved voice profile…</strong><span>Loading your existing clone from secure Studio storage.</span></div></div>}
         
         <label className="field-label">NARRATION TO SPEAK IN YOUR VOICE</label>
-        <textarea className="text-input" rows="4" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना हिंदी narration यहाँ लिखें…"/>
+        <textarea className="text-input clone-narration-textarea" rows="6" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना पूरा हिंदी narration यहाँ लिखें…"/>
+        <div className="clone-text-tools"><span>{cloneText.length.toLocaleString()} characters</span><button className="text-clear-btn" type="button" onClick={()=>{setCloneText("");setPronunciationPreview(null);setCloneAudioUrl("");setCloneAudioBase64("");setCloneMessage("");setCloneError("");}} disabled={!cloneText}><Trash2 size={13}/> Clear full text</button></div>
         <div className="pronunciation-helper">
           <label className="field-label">HINDI PRONUNCIATION FIXER · YOUR VOICE STAYS THE SAME</label>
           <p className="clone-intro">अगर कोई शब्द गलत बोला जाता है, तो यहाँ उसका लिखित रूप और बोलने वाला रूप लिखें। उदाहरण के लिए, “महादेव” गलत सुनाई दे तो <strong>महादेव =&gt; महा देव</strong> आज़माएँ। सिर्फ़ वही शब्द बदले जाएँगे; आपकी चुनी हुई cloned voice नहीं बदलेगी।</p>
