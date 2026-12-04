@@ -1351,6 +1351,43 @@ def _acestep_data(payload: dict) -> dict | list:
     return payload.get("data", payload)
 
 
+@app.get("/api/songs/provider-info")
+def songs_provider_info() -> dict:
+    """Inspect the public ACE-Step Gradio API without starting a paid service."""
+    try:
+        from gradio_client import Client
+        client = Client("ACE-Music/Ace-Step-v1.5", verbose=False)
+        info = client.view_api(all_endpoints=True, print_info=False, return_format="dict") or {}
+        endpoints = []
+        for group_name in ("named_endpoints", "unnamed_endpoints"):
+            group = info.get(group_name, {})
+            if not isinstance(group, dict):
+                continue
+            for endpoint_name, details in group.items():
+                if not isinstance(details, dict):
+                    continue
+                params = []
+                for parameter in details.get("parameters", []):
+                    if isinstance(parameter, dict):
+                        params.append({
+                            "label": parameter.get("label"),
+                            "parameter_name": parameter.get("parameter_name"),
+                            "component": parameter.get("component"),
+                            "type": parameter.get("python_type"),
+                            "example": parameter.get("example_input"),
+                        })
+                endpoints.append({
+                    "name": str(endpoint_name),
+                    "parameters": params,
+                    "returns": details.get("returns", []),
+                })
+        return {"provider": "ACE-Step v1.5 Hugging Face ZeroGPU", "reachable": True,
+                "endpoints": endpoints}
+    except Exception as exc:
+        return {"provider": "ACE-Step v1.5 Hugging Face ZeroGPU", "reachable": False,
+                "message": f"Could not inspect public Gradio API ({type(exc).__name__})."}
+
+
 @app.get("/api/songs/status")
 async def songs_provider_status() -> dict:
     base, key = _acestep_config()
