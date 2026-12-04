@@ -893,7 +893,7 @@ def prepare_voiceclone_text(source_text: str) -> str:
     normalized = unicodedata.normalize("NFC", source_text or "")
     # Remove invisible formatting characters that can split Devanagari graphemes
     # or be interpreted as unexpected token boundaries by speech providers.
-    normalized = re.sub(r"[\\u200b-\\u200f\\u202a-\\u202e\\u2060\\ufeff]", "", normalized)
+    normalized = re.sub("[\\u200b-\\u200f\\u202a-\\u202e\\u2060\\ufeff]", "", normalized)
     normalized = normalized.replace("\\r\\n", "\\n").replace("\\r", "\\n")
     # Newlines are layout, not spoken content. Keep punctuation as the pause cue
     # and send a single clean text stream to the clone provider.
