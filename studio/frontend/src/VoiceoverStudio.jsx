@@ -3,7 +3,7 @@ import { Capacitor } from "@capacitor/core";
 import { SecureStorage } from "@aparajita/capacitor-secure-storage";
 import { Filesystem, Directory } from "@capacitor/filesystem";
 import { Share } from "@capacitor/share";
-import { AudioLines, Download, LoaderCircle, Mic2, ShieldCheck, Sparkles, Trash2, Volume2 } from "lucide-react";
+import { AudioLines, Download, LoaderCircle, Mic2, ShieldCheck, Sparkles, Trash2, Volume2, Play, Square } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 const voices = [
@@ -30,6 +30,9 @@ export default function VoiceoverStudio() {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [message,setMessage]=useState("");
+  const [voicePreviewBusy,setVoicePreviewBusy]=useState(false);
+  const [voicePreviewUrl,setVoicePreviewUrl]=useState("");
+  const [voicePreviewName,setVoicePreviewName]=useState("");
   const [cloneFile,setCloneFile]=useState(null);
   const [cloneTranscript,setCloneTranscript]=useState("");
   const [cloneText,setCloneText]=useState("");
@@ -199,6 +202,24 @@ export default function VoiceoverStudio() {
       setCloneError("");
     }catch(error){setCloneError(`Could not save narration: ${error.message||"Please try again."}`);}
   }
+  async function previewSelectedVoice(){
+    if(voicePreviewBusy)return;
+    setVoicePreviewBusy(true);setError("");setMessage("");
+    try{
+      const samples={
+        Hindi:"नमस्कार। आप सुन रहे हैं सनातन का रहस्य। आइए, आज एक दिव्य और ज्ञानवर्धक विषय को समझते हैं।",
+        English:"Welcome to Sanatan Decoded. Let us explore a timeless story with clarity, warmth and understanding.",
+        Hinglish:"Namaskar. Aaj hum Sanatan parampara ke ek rochak aur gyaanvardhak vishay ko samjhenge."
+      };
+      const response=await fetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:samples[language]||samples.Hindi,language,voice,delivery_style:delivery,pace,emotion,accent})});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.detail||"Could not preview this voice.");
+      if(!data.audio_data)throw new Error("Voice preview returned no audio.");
+      setVoicePreviewUrl("data:"+(data.mime_type||"audio/wav")+";base64,"+data.audio_data);
+      setVoicePreviewName(voice);
+    }catch(e){setError(e.message||"Could not preview selected voice.");}
+    finally{setVoicePreviewBusy(false);}
+  }
   async function generate(){
     if(!textValue.trim()) return;
     setBusy(true);setError("");setMessage("");setAudioUrl("");
@@ -239,9 +260,14 @@ export default function VoiceoverStudio() {
         <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);setVoice(g==="Male"?"Charon":"Gacrux");}}><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
       </div>
       <label className="field-label">VOICE CHARACTER ({gender.toUpperCase()}-SOUNDING OPTIONS)</label>
-      <select className="text-input" value={voice} onChange={e=>setVoice(e.target.value)}>
+      <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
         {voices.filter(([name])=>(gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
+      <div className="voice-preview-actions">
+        <button className="secondary-btn voice-preview-btn" type="button" onClick={previewSelectedVoice} disabled={voicePreviewBusy}>{voicePreviewBusy?<LoaderCircle className="spin" size={15}/>:<Play size={15}/>} {voicePreviewBusy?"Creating preview…":"Preview selected voice"}</button>
+        <span>Short sample · Uses Gemini quota</span>
+      </div>
+      {voicePreviewUrl&&<div className="voice-preview-player"><strong>{voicePreviewName} · Voice sample</strong><audio controls src={voicePreviewUrl} preload="metadata"/></div>}
       <div className="two-fields">
         <div><label className="field-label">NARRATION STYLE</label><select className="text-input" value={delivery} onChange={e=>setDelivery(e.target.value)}>
           <option value="documentary">Premium documentary</option><option value="devotional">Devotional / saintly</option><option value="storytelling">Emotional storytelling</option><option value="cinematic">Cinematic deep narration</option><option value="conversational">Natural conversational</option><option value="news">News presenter</option><option value="explainer">Energetic explainer</option><option value="suspense">Suspense / mystery</option><option value="soothing">Soft and soothing</option><option value="children">Friendly children’s story</option><option value="trailer">Powerful trailer voice</option>
