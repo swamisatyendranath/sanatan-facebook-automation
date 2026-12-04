@@ -124,3 +124,46 @@ class ProductionContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class PronunciationPreviewTests(unittest.TestCase):
+    def test_pronunciation_rules_apply_longest_match_first(self):
+        from app.main import apply_pronunciation_rules
+
+        spoken, count = apply_pronunciation_rules(
+            "ॐ नमः शिवाय, शिवाय नमः",
+            "शिव => shiv\nशिवाय => shivāya",
+        )
+        self.assertEqual(spoken, "ॐ नमः shivāya, shivāya नमः")
+        self.assertEqual(count, 1)
+
+    def test_preview_reports_accepted_duplicate_and_invalid_rules(self):
+        from app.main import PronunciationPreviewRequest, preview_voice_pronunciation
+
+        payload = PronunciationPreviewRequest(
+            text="आज महाकाल का स्मरण करें।",
+            pronunciation_rules=(
+                "महाकाल => महा काल\n"
+                "महाकाल => महाकाल्\n"
+                "यह नियम अधूरा है\n"
+                "स्मरण => "
+            ),
+        )
+        result = preview_voice_pronunciation(payload, None)
+
+        self.assertEqual(result["preview_text"], "आज महा काल का स्मरण करें।")
+        self.assertEqual(result["rules_applied"], 1)
+        self.assertEqual(result["rules_accepted"], 1)
+        self.assertEqual(len(result["ignored_lines"]), 3)
+        self.assertFalse(result["provider_called"])
+        self.assertFalse(result["billing_incurred"])
+
+    def test_preview_requires_non_empty_text_and_limits_input(self):
+        from app.main import PronunciationPreviewRequest
+
+        with self.assertRaises(ValidationError):
+            PronunciationPreviewRequest(text="")
+
+        with self.assertRaises(ValidationError):
+            PronunciationPreviewRequest(text="x" * 5001)
