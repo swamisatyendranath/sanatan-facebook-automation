@@ -1334,7 +1334,7 @@ class SongGenerationRequest(BaseModel):
 
 
 def _acestep_config() -> tuple[str, str]:
-    return os.getenv("ACESTEP_API_BASE_URL", "").strip().rstrip("/"), os.getenv("ACESTEP_API_KEY", "").strip()
+    return (os.getenv("ACESTEP_API_BASE_URL", "https://ace-music-ace-step-v1-5.hf.space").strip().rstrip("/"), os.getenv("ACESTEP_API_KEY", "").strip())
 
 
 def _acestep_headers(key: str) -> dict:
@@ -1454,7 +1454,7 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
             "audio_duration": payload.duration_seconds, "batch_size": 1, "model": payload.model}
     try:
         async with httpx.AsyncClient(timeout=45.0, follow_redirects=False) as client:
-            response = await client.post(base + "/release_task", json=body, headers=_acestep_headers(key))
+            response = await client.post(base + "/v1/music/generate", json=body, headers=_acestep_headers(key))
             response.raise_for_status()
         data = _acestep_data(response.json())
         task_id = data.get("task_id") if isinstance(data, dict) else None
@@ -1482,13 +1482,13 @@ async def get_song_generation(job_id: str) -> dict:
         raise HTTPException(status_code=503, detail="ACE-Step is not connected.")
     try:
         async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
-            response = await client.post(base + "/query_result", json={"task_id_list": [job_id]},
+            response = await client.post(base + "/v1/jobs/" + job_id, 
                                          headers=_acestep_headers(key))
             response.raise_for_status()
         data = _acestep_data(response.json())
-        task = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else {})
+        task = data if isinstance(data, dict) else {}
         try:
-            numeric_status = int(task.get("status", 0))
+            numeric_status = 1 if str(task.get("status", "")).lower() == "succeeded" else 2 if str(task.get("status", "")).lower() == "failed" else 0
         except (TypeError, ValueError):
             numeric_status = 0
         items = task.get("result") or []
@@ -1500,7 +1500,7 @@ async def get_song_generation(job_id: str) -> dict:
         if isinstance(items, dict):
             items = [items]
         result = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
-        audio_path = result.get("file")
+        audio_path = result.get("first_audio_path") or (result.get("audio_paths") or [None])[0] or result.get("file")
         audio_url = None
         if numeric_status == 1 and audio_path:
             parsed = urlsplit(str(audio_path))
