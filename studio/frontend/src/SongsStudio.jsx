@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { AudioLines, Download, LoaderCircle, Music2, RefreshCw, ShieldCheck } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
-const initial = { caption: "A premium devotional bhajan for Lord Shiva, soulful Indian classical melody, warm male lead vocal, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.", lyrics: "", duration_seconds: 180, language: "hi", model: "acestep-v15-turbo" };
+const initial = { caption: "A premium devotional bhajan for Lord Shiva, soulful Indian classical melody, warm male lead vocal, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.", lyrics: "", duration_seconds: 180, language: "hi", model: "acestep-v15-xl-turbo" };
 
 export default function SongsStudio() {
   const [form, setForm] = useState(initial);
-  const [provider, setProvider] = useState({ checking: true, configured: false, reachable: false, message: "Checking the music engine…" });
+  const [provider, setProvider] = useState({ checking: true, configured: false, reachable: false, models: [], default_model: "", message: "Checking the music engine…" });
   const [job, setJob] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -20,6 +20,10 @@ export default function SongsStudio() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not check music engine.");
       setProvider({ ...data, checking: false });
+      if (Array.isArray(data.models) && data.models.length) {
+        const names = data.models.map(item => typeof item === "string" ? item : item?.name).filter(Boolean);
+        setForm(current => ({ ...current, model: names.includes("acestep-v15-xl-turbo") ? "acestep-v15-xl-turbo" : (data.default_model && names.includes(data.default_model) ? data.default_model : (names.includes(current.model) ? current.model : names[0])) }));
+      }
     } catch (e) {
       setProvider({ checking: false, configured: false, reachable: false, message: e.message || "Music engine status unavailable." });
     }
@@ -65,7 +69,7 @@ export default function SongsStudio() {
       <div className="voice-controls">
         <label>Language<select value={form.language} onChange={e=>setForm({...form,language:e.target.value})}><option value="hi">Hindi</option><option value="sa">Sanskrit</option><option value="en">English</option></select></label>
         <label>Duration<select value={form.duration_seconds} onChange={e=>setForm({...form,duration_seconds:Number(e.target.value)})}>{[60,120,180,240,300,360,420,480,540,600].map(n=><option key={n} value={n}>{Math.floor(n/60)}:{String(n%60).padStart(2,"0")} minutes</option>)}</select></label>
-        <label>Music model<select value={form.model} onChange={e=>setForm({...form,model:e.target.value})}><option value="acestep-v15-turbo">ACE-Step 1.5 Turbo</option><option value="acestep-v15-xl-turbo">ACE-Step 1.5 XL Turbo (if available)</option><option value="acestep-v15-sft">ACE-Step 1.5 SFT (if available)</option></select></label>
+        <label>Music model<select value={form.model} onChange={e=>setForm({...form,model:e.target.value})}>{(provider.models || []).map(item => { const name = typeof item === "string" ? item : item?.name; return name ? <option key={name} value={name}>{name === "acestep-v15-xl-turbo" ? "ACE-Step 1.5 XL Turbo" : name === "acestep-v15-xl-sft" ? "ACE-Step 1.5 XL SFT" : name === "acestep-v15-xl-base" ? "ACE-Step 1.5 XL Base" : name}</option> : null; })}</select></label>
       </div>
       <button className="primary-btn voice-generate" type="submit" disabled={busy || !provider.reachable}><Music2 size={16}/>{busy ? "Generating your song…" : "Generate devotional song"}</button>
       {!provider.reachable && <div className="service-warning" role="status"><strong>Song engine needs reconnection.</strong><br/>{provider.message || "Reconnect the Colab GPU server, then check the engine again."}<br/><span>No paid provider or automatic fallback is used.</span></div>}
