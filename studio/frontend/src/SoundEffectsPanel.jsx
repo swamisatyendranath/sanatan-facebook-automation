@@ -50,6 +50,7 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [previewing,setPreviewing]=useState("");
+  const [previewPaused,setPreviewPaused]=useState(false);
   const [startAt,setStartAt]=useState("0");
   const [volume,setVolume]=useState("70");
   const playerRef=useRef(null);
@@ -88,22 +89,24 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
   }
   useEffect(()=>{searchSounds("temple bell",["bell","conch shell","prayer bell"]);return()=>{if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}};},[]);
 
-  function stopPreview(){if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}previewIdRef.current="";setPreviewing("");}
+  function stopPreview(){if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}previewIdRef.current="";setPreviewing("");setPreviewPaused(false);}
   async function preview(item){
     try{
       const current=playerRef.current;
       if(previewIdRef.current===item.id && current){
-        if(current.paused){await current.play();setPreviewing(item.id);}
-        else{current.pause();setPreviewing(item.id);}
+        if(current.paused){await current.play();setPreviewing(item.id);setPreviewPaused(false);}
+        else{current.pause();setPreviewing(item.id);setPreviewPaused(true);}
         return;
       }
       stopPreview();
       const audio=new Audio(item.url);playerRef.current=audio;previewIdRef.current=item.id;
       audio.volume=Math.max(0,Math.min(100,Number(volume)||0))/100;
       audio.onloadedmetadata=()=>{audio.currentTime=Math.max(0,Math.min(Number(startAt)||0,Math.max(0,audio.duration-0.1)));};
-      audio.onended=()=>{previewIdRef.current="";setPreviewing("");};
-      audio.onerror=()=>{setError("This source could not be previewed. Try another recording.");setPreviewing("");previewIdRef.current="";};
-      await audio.play();setPreviewing(item.id);
+      audio.onplay=()=>{setPreviewing(item.id);setPreviewPaused(false);};
+      audio.onpause=()=>{if(previewIdRef.current===item.id && !audio.ended)setPreviewPaused(true);};
+      audio.onended=()=>{previewIdRef.current="";setPreviewing("");setPreviewPaused(false);};
+      audio.onerror=()=>{setError("This source could not be previewed. Try another recording.");setPreviewing("");setPreviewPaused(false);previewIdRef.current="";};
+      await audio.play();setPreviewing(item.id);setPreviewPaused(false);
     }catch{setError("Tap Preview again to play this recording.");}
   }
 
@@ -154,7 +157,7 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
     {!loading&&<div className="sound-library-grid">{results.map(item=><article className="sound-item" key={item.id}>
       <div className="sound-item-icon"><AudioLines size={18}/></div>
       <div className="sound-item-copy"><strong>{item.title||"Untitled recording"}</strong><span>{item.provider||item.source||"Openverse"} · {durationLabel(item.duration)}</span><p>{item.creator||"Creator not listed"} · {String(item.license||"").toUpperCase()} {item.license_version||""}</p><small>{item.attribution||("By "+(item.creator||"unknown creator"))}</small><a href={item.foreign_landing_url} target="_blank" rel="noreferrer">Open source & licence <ExternalLink size={10}/></a></div>
-      <div className="sound-item-actions"><button type="button" className="sound-action-btn" onClick={()=>preview(item)}>{previewing===item.id && playerRef.current && !playerRef.current.paused?<Pause size={14}/>:<Play size={14}/>} {previewing===item.id && playerRef.current && !playerRef.current.paused?"Pause":previewing===item.id?"Resume":"Preview"}</button><button type="button" className="sound-action-btn" disabled={!!busy} onClick={()=>add(item)}>{busy==="add:"+item.id?<LoaderCircle className="spin" size={14}/>:<Plus size={14}/>} Add</button><button type="button" className="sound-action-btn download" disabled={!!busy} onClick={()=>download(item)}>{busy==="download:"+item.id?<LoaderCircle className="spin" size={14}/>:<Download size={14}/>} Download</button></div>
+      <div className="sound-item-actions"><button type="button" className="sound-action-btn" onClick={()=>preview(item)}>{previewing===item.id && !previewPaused?<Pause size={14}/>:<Play size={14}/>} {previewing===item.id?(previewPaused?"Resume":"Pause"):"Preview"}</button><button type="button" className="sound-action-btn" disabled={!!busy} onClick={()=>add(item)}>{busy==="add:"+item.id?<LoaderCircle className="spin" size={14}/>:<Plus size={14}/>} Add</button><button type="button" className="sound-action-btn download" disabled={!!busy} onClick={()=>download(item)}>{busy==="download:"+item.id?<LoaderCircle className="spin" size={14}/>:<Download size={14}/>} Download</button></div>
     </article>)}</div>}
     {notice&&<div className="sound-success">{notice}</div>}{error&&<div className="notice">{error}</div>}
     {effects.length>0&&<div className="sound-track"><div className="sound-track-title"><strong>Timeline · Added to this video</strong><span>{effects.length} tracks</span></div>
