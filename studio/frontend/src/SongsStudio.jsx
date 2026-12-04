@@ -1,0 +1,78 @@
+import { useEffect, useRef, useState } from "react";
+import { AudioLines, Download, LoaderCircle, Music2, RefreshCw, ShieldCheck } from "lucide-react";
+
+const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+const initial = { caption: "A premium devotional bhajan for Lord Shiva, soulful Indian classical melody, warm male lead vocal, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.", lyrics: "", duration_seconds: 180, language: "hi", model: "acestep-v15-turbo" };
+
+export default function SongsStudio() {
+  const [form, setForm] = useState(initial);
+  const [provider, setProvider] = useState({ checking: true, configured: false, reachable: false, message: "Checking the music engine…" });
+  const [job, setJob] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [audioUrl, setAudioUrl] = useState("");
+  const pollRef = useRef(false);
+
+  async function checkProvider() {
+    setProvider(current => ({ ...current, checking: true }));
+    try {
+      const response = await fetch(API + "/api/songs/status");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not check music engine.");
+      setProvider({ ...data, checking: false });
+    } catch (e) {
+      setProvider({ checking: false, configured: false, reachable: false, message: e.message || "Music engine status unavailable." });
+    }
+  }
+  useEffect(() => { checkProvider(); return () => { pollRef.current = false; }; }, []);
+
+  async function generate(event) {
+    event.preventDefault();
+    if (!form.lyrics.trim()) { setError("Please add your bhajan lyrics first."); return; }
+    setBusy(true); setError(""); setJob(null); setAudioUrl(""); pollRef.current = true;
+    try {
+      const response = await fetch(API + "/api/songs/generate", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...form, duration_seconds: Number(form.duration_seconds) })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Song generation could not start.");
+      setJob(data);
+      let attempts = 0;
+      while (pollRef.current && attempts < 180) {
+        await new Promise(resolve => window.setTimeout(resolve, 2000));
+        if (!pollRef.current) break;
+        const statusResponse = await fetch(API + "/api/songs/jobs/" + encodeURIComponent(data.job_id));
+        const status = await statusResponse.json();
+        if (!statusResponse.ok) throw new Error(status.detail || "Could not check generation progress.");
+        setJob(current => ({ ...current, ...status }));
+        if (status.status === "succeeded" && status.audio_url) { setAudioUrl(API + status.audio_url); break; }
+        if (status.status === "failed") throw new Error(status.error || "The music model could not complete this song.");
+        attempts += 1;
+      }
+      if (attempts >= 180) throw new Error("This generation is taking longer than expected. Your job may still be running; check again later.");
+    } catch (e) { setError(e.message || "Song generation failed."); }
+    finally { setBusy(false); pollRef.current = false; }
+  }
+
+  return <section className="content voice-studio">
+    <div className="page-heading"><div className="eyebrow"><span/> MUSIC PRODUCTION</div><h1>Songs <em>Studio.</em></h1><p>Create original devotional songs with editable lyrics, music direction and long-form duration.</p></div>
+    <div className="voice-status-row"><div><Music2 size={20}/><div><strong>{provider.reachable ? "ACE-Step music engine reachable" : provider.configured ? "Music engine configured, offline" : "Music engine not connected"}</strong><span>{provider.message}</span></div></div><button className="secondary-btn" type="button" onClick={checkProvider} disabled={provider.checking}><RefreshCw size={14}/>{provider.checking ? "Checking…" : "Check engine"}</button></div>
+    <form className="form-panel" onSubmit={generate}>
+      <div className="voice-section-title"><AudioLines size={18}/><strong>Song brief</strong></div>
+      <label>Music direction</label><textarea className="voice-textarea" style={{height:105}} value={form.caption} onChange={e=>setForm({...form,caption:e.target.value})} maxLength={2000} required/>
+      <label>Bhajan lyrics</label><textarea className="voice-textarea" value={form.lyrics} onChange={e=>setForm({...form,lyrics:e.target.value})} placeholder={"[Mukhda]\nयहाँ अपने भजन के बोल लिखें…\n\n[Antara 1]\n…"} maxLength={12000} required/>
+      <div className="voice-controls">
+        <label>Language<select value={form.language} onChange={e=>setForm({...form,language:e.target.value})}><option value="hi">Hindi</option><option value="sa">Sanskrit</option><option value="en">English</option></select></label>
+        <label>Duration<select value={form.duration_seconds} onChange={e=>setForm({...form,duration_seconds:Number(e.target.value)})}>{[60,120,180,240,300,360,420,480,540,600].map(n=><option key={n} value={n}>{Math.floor(n/60)}:{String(n%60).padStart(2,"0")} minutes</option>)}</select></label>
+        <label>Music model<select value={form.model} onChange={e=>setForm({...form,model:e.target.value})}><option value="acestep-v15-turbo">ACE-Step 1.5 Turbo</option><option value="acestep-v15-xl-turbo">ACE-Step 1.5 XL Turbo (if available)</option><option value="acestep-v15-sft">ACE-Step 1.5 SFT (if available)</option></select></label>
+      </div>
+      <button className="primary-btn voice-generate" type="submit" disabled={busy || !provider.reachable}><Music2 size={16}/>{busy ? "Generating your song…" : "Generate devotional song"}</button>
+      {!provider.reachable && <p className="service-warning">Generation is disabled until a working ACE-Step endpoint is configured and passes its health check. No paid provider or automatic fallback is used.</p>}
+      {busy && <div className="voice-status-row"><div><LoaderCircle className="spin" size={18}/><div><strong>{job?.status || "Submitting job"}</strong><span>{job?.queue_position ? "Queue position: " + job.queue_position : "Please keep this page open while the job runs."}</span></div></div></div>}
+      {error && <p className="notice" role="alert">{error}</p>}
+      {audioUrl && <div className="plan-block"><label>YOUR GENERATED SONG</label><audio controls src={audioUrl} style={{width:"100%"}}/><a className="secondary-btn" href={audioUrl} download="sanatan-bhajan.mp3"><Download size={14}/> Download MP3</a></div>}
+      <p className="service-warning"><ShieldCheck size={13}/> Free-first provider connection. Hindi/Sanskrit pronunciation and musical quality must be auditioned; language selection is not a quality guarantee.</p>
+    </form>
+  </section>;
+}
