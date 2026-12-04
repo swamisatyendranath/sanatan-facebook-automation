@@ -1491,7 +1491,7 @@ async def get_song_generation(job_id: str) -> dict:
             numeric_status = 1 if str(task.get("status", "")).lower() == "succeeded" else 2 if str(task.get("status", "")).lower() == "failed" else 0
         except (TypeError, ValueError):
             numeric_status = 0
-        items = task.get("result") or []
+        items = task.get("result") or {}
         if isinstance(items, str):
             try:
                 items = json.loads(items)
@@ -1499,7 +1499,7 @@ async def get_song_generation(job_id: str) -> dict:
                 items = []
         if isinstance(items, dict):
             items = [items]
-        result = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
+        result = items if isinstance(items, dict) else (items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {})
         audio_path = result.get("first_audio_path") or (result.get("audio_paths") or [None])[0] or result.get("file")
         audio_url = None
         if numeric_status == 1 and audio_path:
