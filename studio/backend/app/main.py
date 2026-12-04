@@ -1370,7 +1370,9 @@ async def songs_provider_status() -> dict:
             model_data = _acestep_data(models_response.json())
             models = model_data.get("models", []) if isinstance(model_data, dict) else []
             return {"configured": True, "reachable": True, "provider": "ACE-Step 1.5",
-                    "models": models, "message": "ACE-Step API health check passed. Run a short audition to verify output quality."}
+                    "models": models,
+                    "default_model": model_data.get("default_model") if isinstance(model_data, dict) else None,
+                    "message": "ACE-Step API health check passed. Available models are loaded on the connected GPU server."}
     except HTTPException as exc:
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5", "message": str(exc.detail)}
     except httpx.HTTPStatusError as exc:
