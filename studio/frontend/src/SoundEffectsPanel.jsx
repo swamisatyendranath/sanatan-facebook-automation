@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { AudioLines, Play, Pause, Plus, Trash2, Download, Search, LoaderCircle, Volume2, ExternalLink } from "lucide-react";
 
 const CATEGORIES = [
-  { id:"all", label:"All sounds", query:"sound effect" },
-  { id:"human", label:"Human & body", query:"footsteps walking running coughing laughing crying scream shh" },
-  { id:"objects", label:"Objects & actions", query:"mouse click coins coin drop glass impact fall slip" },
-  { id:"devotional", label:"Devotional", query:"temple bell prayer bell conch shell" },
-  { id:"machines", label:"Machines", query:"electric fan motor machine engine" },
-  { id:"nature", label:"Nature & ambience", query:"wind rain river birds forest" },
-  { id:"baby", label:"Baby & family", query:"baby crying baby laughing drinking milk" },
-  { id:"horror", label:"Horror & cinematic", query:"horror scream suspense impact" }
+  { id:"all", label:"All sounds", query:"bell", terms:["bell","footsteps","rain","coins","fan","laughter"] },
+  { id:"human", label:"Human & body", query:"footsteps", terms:["footsteps","running","coughing","laughter","crying","scream","shushing"] },
+  { id:"objects", label:"Objects & actions", query:"coins", terms:["mouse click","coins","coin drop","glass impact","door","slipping"] },
+  { id:"devotional", label:"Devotional", query:"temple bell", terms:["temple bell","prayer bell","conch shell","singing bowl"] },
+  { id:"machines", label:"Machines", query:"electric fan", terms:["electric fan","motor","engine","machine","clock ticking"] },
+  { id:"nature", label:"Nature & ambience", query:"rain", terms:["rain","wind","river","birds","thunder","forest"] },
+  { id:"baby", label:"Baby & family", query:"baby crying", terms:["baby crying","baby laughing","baby babbling","drinking"] },
+  { id:"horror", label:"Horror & cinematic", query:"scream", terms:["scream","suspense","heartbeat","dark ambience","impact"] }
 ];
 const QUICK_SEARCHES = [
   "walking footsteps", "mouse click", "temple bell", "horror scream",
@@ -48,35 +48,32 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
   const playerRef=useRef(null);
   const previewIdRef=useRef("");
 
-  async function searchSounds(term) {
+  async function searchSounds(term, presetTerms=[]) {
     const clean=String(term||"").trim();
     if(!clean){setError("Search for a sound first.");return;}
     setLoading(true);setError("");setNotice("");setResults([]);
     try {
-      const runSearch=async q=>{
-        const params=new URLSearchParams({q,category:"sound_effect",license_type:"commercial",page_size:"20",filter_dead:"true"});
+      const terms=[...new Set([clean,...presetTerms].map(x=>String(x||"").trim()).filter(Boolean))];
+      const collected=[];
+      for(const q of terms){
+        const params=new URLSearchParams({q,category:"sound_effect",license:"cc0,pdm,by,by-sa",license_type:"commercial",page_size:"12",filter_dead:"true"});
         const response=await fetch(API+"?"+params.toString(),{headers:{Accept:"application/json"}});
-        if(!response.ok) throw new Error(response.status===429?"Sound search is busy. Wait a moment and retry.":"Open sound library returned HTTP "+response.status+".");
+        if(!response.ok) {
+          if(response.status===429) { await new Promise(resolve=>setTimeout(resolve,1200)); continue; }
+          throw new Error("Open sound library returned HTTP "+response.status+".");
+        }
         const data=await response.json();
-        return (data.results||[]).filter(x=>x.url && x.foreign_landing_url && LICENSE_LABEL[x.license]);
-      };
-      let rows=await runSearch(clean);
-      let usedFallback=false;
-      if(!rows.length){
-        const terms=[...new Set(clean.toLowerCase().split(/[^a-z0-9]+/).filter(x=>x.length>2))].slice(0,4);
-        const fallback=[];
-        for(const term of terms){fallback.push(...await runSearch(term));if(fallback.length>=20)break;}
-        rows=[...new Map(fallback.map(x=>[x.id,x])).values()].slice(0,20);
-        usedFallback=rows.length>0;
+        collected.push(...(data.results||[]).filter(x=>x.url && x.foreign_landing_url && LICENSE_LABEL[x.license]));
+        if(collected.length>=24)break;
       }
+      const rows=[...new Map(collected.map(x=>[x.id,x])).values()].slice(0,24);
       setResults(rows);
-      if(!rows.length)setNotice("No matching commercially usable recordings were found. Try one short keyword such as footsteps, bell, rain or laughter.");
-      else if(usedFallback)setNotice("Showing matches from individual keywords because the full phrase returned no results.");
+      if(!rows.length)setNotice("The source returned no usable recordings for these terms. Try another category or keyword.");
+      else if(terms.length>1)setNotice("Loaded recordings from this category. Preview each one and check its creator and licence before use.");
     } catch(e){setError(e.message||"Could not reach the open sound library.");}
     finally{setLoading(false);}
   }
-
-  useEffect(()=>{searchSounds("temple bell");return()=>{if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}};},[]);
+  useEffect(()=>{searchSounds("temple bell",["bell","conch shell","prayer bell"]);return()=>{if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}};},[]);
 
   function stopPreview(){if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}previewIdRef.current="";setPreviewing("");}
   async function preview(item){
@@ -125,8 +122,8 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
   const activeCategory=CATEGORIES.find(c=>c.id===category)||CATEGORIES[0];
   return <div className="sound-panel">
     <div className="sound-panel-head"><div><div className="eyebrow"><span/> OPEN-LICENSED REAL-WORLD RECORDINGS</div><h3>Sound effects library</h3><p>Search authentic field recordings and Foley sounds from Openverse. Commercial-use licences only; check each creator's licence and attribution before publishing.</p></div><AudioLines size={25}/></div>
-    <div className="sound-search-row"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&searchSounds(query||activeCategory.query)} placeholder="Search footsteps, temple bell, baby crying, coins…"/><button className="secondary-btn" type="button" onClick={()=>searchSounds(query||activeCategory.query)} disabled={loading}>{loading?<LoaderCircle className="spin" size={14}/>:<Search size={14}/>} Search</button></div>
-    <div className="sound-category-tabs">{CATEGORIES.map(c=><button key={c.id} type="button" className={category===c.id?"active":""} onClick={()=>{setCategory(c.id);setQuery(c.id==="all"?"":c.query);searchSounds(c.query);}}>{c.label}</button>)}</div>
+    <div className="sound-search-row"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&searchSounds(query||activeCategory.query)} placeholder="Search footsteps, temple bell, baby crying, coins…"/><button className="secondary-btn" type="button" onClick={()=>searchSounds(query||activeCategory.query,activeCategory.terms)} disabled={loading}>{loading?<LoaderCircle className="spin" size={14}/>:<Search size={14}/>} Search</button></div>
+    <div className="sound-category-tabs">{CATEGORIES.map(c=><button key={c.id} type="button" className={category===c.id?"active":""} onClick={()=>{setCategory(c.id);setQuery(c.query);searchSounds(c.query,c.terms);}}>{c.label}</button>)}</div>
     <div className="sound-quick-searches"><span>QUICK SEARCH</span>{QUICK_SEARCHES.map(term=><button key={term} type="button" onClick={()=>{setQuery(term);searchSounds(term);}}>{term}</button>)}</div>
     <div className="sound-controls">
       <label>PREVIEW START · {startAt}s<input type="number" min="0" step="0.5" value={startAt} onChange={e=>setStartAt(e.target.value)}/></label>
