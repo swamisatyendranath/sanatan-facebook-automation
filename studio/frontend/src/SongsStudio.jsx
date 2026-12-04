@@ -25,10 +25,24 @@ export default function SongsStudio() {
         setForm(current => ({ ...current, model: names.includes("acestep-v15-xl-turbo") ? "acestep-v15-xl-turbo" : (data.default_model && names.includes(data.default_model) ? data.default_model : (names.includes(current.model) ? current.model : names[0])) }));
       }
     } catch (e) {
-      setProvider({ checking: false, configured: false, reachable: false, message: e.message || "Music engine status unavailable." });
+      setProvider(current => ({ ...current, checking: false, message: current.reachable ? "Temporary status-check failure; the last successful connection is retained and the Studio will retry automatically." : (e.message || "Music engine status unavailable.") }));
     }
   }
-  useEffect(() => { checkProvider(); return () => { pollRef.current = false; }; }, []);
+  useEffect(() => {
+    checkProvider();
+    const retry = window.setInterval(() => {
+      if (document.visibilityState === "visible") checkProvider();
+    }, 20000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") checkProvider();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(retry);
+      document.removeEventListener("visibilitychange", onVisible);
+      pollRef.current = false;
+    };
+  }, []);
 
   async function generate(event) {
     event.preventDefault();
