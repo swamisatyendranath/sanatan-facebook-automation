@@ -120,13 +120,17 @@ The first test should be one scene, not a whole film. A successful result is gen
 
 ## Songs Studio — ACE-Step 1.5 integration
 
-The Songs Studio interface and backend adapter are available on `premium-upgrade`. The adapter supports asynchronous generation jobs, status polling, and server-proxied MP3 playback/download. It does not call a provider unless an endpoint is configured.
+The Songs Studio interface and backend adapter are available on `premium-upgrade`. The backend now follows the official ACE-Step 1.5 native REST API: `POST /release_task`, `POST /query_result`, `GET /v1/models`, `GET /v1/audio`, and `GET /health`. It adapts the native task response to the Studio's job polling and server-proxied MP3 playback/download contract.
 
-To connect a compatible ACE-Step 1.5 API service, add these private variables in Render → the Studio API service → Environment:
+### Start a temporary Colab GPU server
 
-- `ACESTEP_API_BASE_URL`: the service base URL, without a trailing slash
-- `ACESTEP_API_KEY`: optional API key, if your host requires one (sent as `X-API-Key`)
+Open the [Sanatan ACE-Step 1.5 Colab notebook](https://colab.research.google.com/github/swamisatyendranath/sanatan-facebook-automation/blob/premium-upgrade/studio/colab/Sanatan_ACE_Step_1_5_GPU_Server.ipynb). It installs the official ACE-Step repository, starts its authenticated REST API, and exposes it through a temporary HTTPS tunnel. A GPU is required; free Colab GPU availability is not guaranteed and runtimes/tunnels are temporary. Keep the notebook running while using Songs Studio.
 
-Then redeploy the backend and open **Songs Studio → Check engine**. The Generate button remains disabled until the configured service passes `/health`. The backend uses the documented `POST /v1/music/generate`, `GET /v1/jobs/{job_id}`, and `GET /v1/audio` workflow.
+Copy the two values printed by the notebook into Render → the Studio API service → Environment:
 
-**Important:** no hosted provider has been certified or connected by this repository change. Do not paste a public Space URL or assume a free quota. Verify the host's authentication, free-tier limits, data handling, and billing first. Hindi/Sanskrit vocal quality needs human listening tests. The duration selector supports 1–10 minutes subject to the provider's actual capabilities; long-form generation is not guaranteed merely by the UI.
+- `ACESTEP_API_BASE_URL`: the temporary `https://….trycloudflare.com` base URL
+- `ACESTEP_API_KEY`: the generated secret (keep it private)
+
+Save/redeploy the backend, then open **Songs Studio → Check engine**. Never paste the API key into chat, frontend code, GitHub files, or screenshots. If Colab disconnects, restart the notebook and update both Render variables with the new URL/key.
+
+No paid provider is called automatically. Colab GPU access is best-effort and may be unavailable; do not purchase Colab credits or any GPU service unless explicitly approved. Hindi/Sanskrit pronunciation and musical quality must be auditioned. The 1–10 minute selector reflects the model's documented request range, not a guarantee that every duration will complete successfully.
