@@ -174,11 +174,11 @@ class VoiceCloneTextPreparationTests(unittest.TestCase):
     def test_normalizes_line_breaks_and_invisible_formatting_without_changing_words(self):
         from app.main import prepare_voiceclone_text
 
-        prepared = prepare_voiceclone_text("महादेव\\u200b की कृपा।\\nजीवन में नई ऊर्जा आती है।")
+        prepared = prepare_voiceclone_text("महादेव\u200b की कृपा।\nजीवन में नई ऊर्जा आती है।")
         self.assertEqual(prepared, "महादेव की कृपा। जीवन में नई ऊर्जा आती है।")
 
     def test_preserves_sentence_punctuation_and_collapses_spacing(self):
         from app.main import prepare_voiceclone_text
 
-        prepared = prepare_voiceclone_text("  प्रथम वाक्य।\\n\\nदूसरा वाक्य!  ")
+        prepared = prepare_voiceclone_text("  प्रथम वाक्य।\n\nदूसरा वाक्य!  ")
         self.assertEqual(prepared, "प्रथम वाक्य। दूसरा वाक्य!")
