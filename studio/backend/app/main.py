@@ -1379,9 +1379,22 @@ async def songs_provider_status() -> dict:
             upstream_body = exc.response.text[:300].strip()
         except Exception:
             upstream_body = ""
-        message = f"ACE-Step endpoint returned HTTP {exc.response.status_code}."
-        if upstream_body:
-            message += f" Provider response: {upstream_body}"
+        if exc.response.status_code == 530:
+            message = (
+                "Colab/Cloudflare tunnel is offline (HTTP 530). Reconnect the Colab runtime, "
+                "rerun the API and tunnel cells, then replace ACESTEP_API_BASE_URL in Render "
+                "with the new trycloudflare URL and redeploy."
+            )
+        elif exc.response.status_code in (401, 403):
+            message = (
+                "ACE-Step authentication failed. The API key in Render does not match the "
+                "key used by the currently running Colab server. Copy the current notebook "
+                "API_KEY into ACESTEP_API_KEY in Render, save, and redeploy."
+            )
+        else:
+            message = f"ACE-Step endpoint returned HTTP {exc.response.status_code}."
+            if upstream_body and "cloudflare" not in upstream_body.lower():
+                message += f" Provider response: {upstream_body}"
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5",
                 "message": message[:500]}
     except httpx.HTTPError as exc:
