@@ -116,3 +116,17 @@ The Studio now has an optional per-scene **Animate image with AI** action. It su
 This is a best-effort public free queue, not guaranteed infrastructure. It can be busy, quota-limited, temporarily unavailable, or changed by the Space owner. The backend keeps each Gradio upload/queue/result/download sequence on one HTTP/2 client connection to reduce cross-replica session failures. A failed AI video request does not delete the source still image and does not fall back to paid services. Optional `HF_TOKEN` can be configured privately in Render to use the user's own Hugging Face quota; it is not required for public access and must never be placed in frontend code.
 
 The first test should be one scene, not a whole film. A successful result is genuine generated motion, not the browser pan/zoom draft. The public Space currently outputs around 832px maximum long edge at 16 fps, so this is a motion proof, not a 1080p/4K master. Sources: [Hugging Face Space API documentation](https://huggingface.co/docs/hub/spaces-api-endpoints), [Wan 2.2 Space source](https://huggingface.co/spaces/zerogpu-aoti/wan2-2-fp8da-aoti-faster/raw/main/app.py), and [community measurement of public Wan queues](https://huggingface.co/blog/Jacob123222/image-to-video-huggingface).
+
+
+## Songs Studio — ACE-Step 1.5 integration
+
+The Songs Studio interface and backend adapter are available on `premium-upgrade`. The adapter supports asynchronous generation jobs, status polling, and server-proxied MP3 playback/download. It does not call a provider unless an endpoint is configured.
+
+To connect a compatible ACE-Step 1.5 API service, add these private variables in Render → the Studio API service → Environment:
+
+- `ACESTEP_API_BASE_URL`: the service base URL, without a trailing slash
+- `ACESTEP_API_KEY`: optional API key, if your host requires one (sent as `X-API-Key`)
+
+Then redeploy the backend and open **Songs Studio → Check engine**. The Generate button remains disabled until the configured service passes `/health`. The backend uses the documented `POST /v1/music/generate`, `GET /v1/jobs/{job_id}`, and `GET /v1/audio` workflow.
+
+**Important:** no hosted provider has been certified or connected by this repository change. Do not paste a public Space URL or assume a free quota. Verify the host's authentication, free-tier limits, data handling, and billing first. Hindi/Sanskrit vocal quality needs human listening tests. The duration selector supports 1–10 minutes subject to the provider's actual capabilities; long-form generation is not guaranteed merely by the UI.
