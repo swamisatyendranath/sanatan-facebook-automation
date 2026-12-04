@@ -178,7 +178,7 @@ export default function VoiceoverStudio() {
       setCloneAudioBase64(speechData.audio_data);
       setCloneAudioMime(mimeType);
       setCloneAudioUrl(URL.createObjectURL(audioBlob));
-      setCloneMessage("Your cloned-voice narration is ready. Provider: Sonex Labs Pāṇini. "+(speechData.segments_processed>1?`${speechData.segments_processed} sentence/verse parts were processed separately for better language detection. `:"")+"Your selected cloned voice was kept throughout. "+(speechData.pronunciation_rules_applied?`${speechData.pronunciation_rules_applied} optional pronunciation rule(s) applied.`:"No manual pronunciation rules needed."));
+      setCloneMessage("Your cloned-voice narration is ready. Provider: Sonex Labs Pāṇini. The complete narration was sent in one request to keep your selected cloned voice consistent. "+(speechData.pronunciation_rules_applied?`${speechData.pronunciation_rules_applied} optional pronunciation rule(s) applied.`:"No manual pronunciation rules needed."));
     }catch(e){setCloneError(e.message||"Could not generate cloned voice.");}
     finally{setCloneBusy(false);}
   }
@@ -281,9 +281,9 @@ export default function VoiceoverStudio() {
         <textarea className="text-input" rows="4" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना हिंदी narration यहाँ लिखें…"/>
         <div className="pronunciation-helper">
           <label className="field-label">HINDI PRONUNCIATION FIXER · YOUR VOICE STAYS THE SAME</label>
-          <p className="clone-intro">अगर कोई शब्द गलत बोला जाता है, तो यहाँ उसका लिखित रूप और बोलने वाला रूप लिखें। सिर्फ़ वही शब्द बदले जाएँगे; आपकी चुनी हुई cloned voice नहीं बदलेगी।</p>
-          <textarea className="text-input" rows="3" value={clonePronunciationRules} onChange={e=>setClonePronunciationRules(e.target.value)} placeholder={"कालभैरव => काल भैरव\nत्र्यम्बकम् => त्र्यम्बकं\n# हर लाइन में: सही लिखा शब्द => बोलने का रूप"} />
-          <p className="clone-intro">एक लाइन में एक नियम। उदाहरण: <strong>लिखित शब्द =&gt; उच्चारण के लिए शब्द</strong>। खाली छोड़ेंगे तो मूल narration जस का तस जाएगा। पहले छोटे sample पर सुनकर जाँचें।</p>
+          <p className="clone-intro">अगर कोई शब्द गलत बोला जाता है, तो यहाँ उसका लिखित रूप और बोलने वाला रूप लिखें। उदाहरण के लिए, “महादेव” गलत सुनाई दे तो <strong>महादेव =&gt; महा देव</strong> आज़माएँ। सिर्फ़ वही शब्द बदले जाएँगे; आपकी चुनी हुई cloned voice नहीं बदलेगी।</p>
+          <textarea className="text-input" rows="3" value={clonePronunciationRules} onChange={e=>setClonePronunciationRules(e.target.value)} placeholder={"महादेव => महा देव\nकालभैरव => काल भैरव\nत्र्यम्बकम् => त्र्यम्बकं\n# हर लाइन में: सही लिखा शब्द => बोलने का रूप"} />
+          <p className="clone-intro">एक लाइन में एक नियम। पहले “Preview pronunciation” दबाकर देखें कि बदला हुआ टेक्स्ट सही है। फिर छोटा sample सुनें। भाव और ठहराव के लिए विराम-चिह्न लगाएँ—अल्पविराम पर छोटा ठहराव, पूर्णविराम पर लंबा ठहराव। Sonex में अलग emotion/style preset नहीं है; आवाज़ का अंदाज़ मुख्यतः लिखे हुए टेक्स्ट और punctuation से प्रभावित होता है।</p>
           <button className="secondary-btn pronunciation-preview-btn" type="button" onClick={previewPronunciation} disabled={!accessUnlocked||!cloneText.trim()||pronunciationPreviewBusy}>{pronunciationPreviewBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {pronunciationPreviewBusy?"Checking rules…":"Preview pronunciation (free)"}</button>
           {pronunciationPreview&&<div className="pronunciation-preview-result" role="status"><div className="preview-result-heading"><strong>Text preview</strong><span>{pronunciationPreview.rules_applied} rule(s) matched</span></div><p>{pronunciationPreview.preview_text}</p>{pronunciationPreview.ignored_lines?.length>0&&<small>{pronunciationPreview.ignored_lines.length} invalid or duplicate line(s) ignored.</small>}<small>No voice engine was called; no generation quota used.</small></div>}
         </div>
