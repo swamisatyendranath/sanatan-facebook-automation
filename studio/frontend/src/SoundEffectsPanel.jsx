@@ -1,81 +1,137 @@
-import { useState } from "react";
-import { AudioLines, Play, Pause, Plus, Trash2, CloudRain, Waves, Wind, Bell } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AudioLines, Play, Pause, Plus, Trash2, Download, Search, LoaderCircle, Volume2, ExternalLink } from "lucide-react";
 
-// Only sources with an explicit Public Domain or CC0 dedication are included.
-// Direct upload.wikimedia.org URLs avoid Special:FilePath redirect/CORS fetch failures.
-const SOUND_TYPES = [
-  { id:"temple-bells", name:"Bell ambience", category:"Devotional", detail:"Recorded church bells with natural resonance", duration:48, icon:Bell,
-    url:"https://upload.wikimedia.org/wikipedia/commons/e/e4/Churchbells.ogg", license:"Public Domain", author:"Natalie", credit:"https://commons.wikimedia.org/wiki/File:Churchbells.ogg" },
-  { id:"rain", name:"Rainfall", category:"Nature", detail:"Natural rain field recording", duration:10, icon:CloudRain,
-    url:"https://upload.wikimedia.org/wikipedia/commons/3/3d/Rain.ogg", license:"Public Domain", author:"Jidane", credit:"https://commons.wikimedia.org/wiki/File:Rain.ogg" },
-  { id:"rain-thunder", name:"Rain and thunder", category:"Atmosphere", detail:"Natural storm ambience", duration:19, icon:CloudRain,
-    url:"https://upload.wikimedia.org/wikipedia/commons/4/42/Rain_and_thunder.ogg", license:"Public Domain", author:"Caesar", credit:"https://commons.wikimedia.org/wiki/File:Rain_and_thunder.ogg" },
-  { id:"wind-chimes", name:"Wind chimes", category:"Atmosphere", detail:"Recorded resonant chimes", duration:67, icon:Wind,
-    url:"https://upload.wikimedia.org/wikipedia/commons/0/0c/Windchime.ogg", license:"Public Domain", author:"Stephan", credit:"https://commons.wikimedia.org/wiki/File:Windchime.ogg" },
-  { id:"bell-hit", name:"Single bell strike", category:"Devotional", detail:"Recorded bell impact", duration:4.6, icon:Bell,
-    url:"https://upload.wikimedia.org/wikipedia/commons/8/8a/Old_school_bell_4.ogg", license:"Public Domain", author:"Ezwa", credit:"https://commons.wikimedia.org/wiki/File:Old_school_bell_4.ogg" }
+const CATEGORIES = [
+  { id:"all", label:"All sounds", query:"sound effect" },
+  { id:"human", label:"Human & body", query:"footsteps walking running coughing laughing crying scream shh" },
+  { id:"objects", label:"Objects & actions", query:"mouse click coins coin drop glass impact fall slip" },
+  { id:"devotional", label:"Devotional", query:"temple bell prayer bell conch shell" },
+  { id:"machines", label:"Machines", query:"electric fan motor machine engine" },
+  { id:"nature", label:"Nature & ambience", query:"wind rain river birds forest" },
+  { id:"baby", label:"Baby & family", query:"baby crying baby laughing drinking milk" },
+  { id:"horror", label:"Horror & cinematic", query:"horror scream suspense impact" }
 ];
+const QUICK_SEARCHES = [
+  "walking footsteps", "mouse click", "temple bell", "horror scream",
+  "electric fan", "motor running", "slipping and falling", "sip drinking",
+  "coins jingling", "coin dropping", "running footsteps", "coughing",
+  "human laughter", "shushing sound", "person crying", "baby crying",
+  "baby laughing", "baby bottle drinking"
+];
+const LICENSE_LABEL = { cc0:"CC0", pdm:"Public Domain", by:"CC BY", "by-sa":"CC BY-SA" };
+const API = "https://api.openverse.org/v1/audio/";
 
 function toDataUrl(buffer, mime) {
   const bytes = new Uint8Array(buffer); let binary = "";
   for (let i=0;i<bytes.length;i+=0x8000) binary += String.fromCharCode(...bytes.subarray(i,i+0x8000));
-  return "data:"+(mime || "audio/ogg")+";base64,"+btoa(binary);
+  return "data:"+(mime || "audio/mpeg")+";base64,"+btoa(binary);
+}
+function safeName(value) {
+  return String(value || "sound-effect").normalize("NFKD").replace(/[^a-z0-9]+/gi,"-").replace(/^-|-$/g,"").slice(0,70) || "sound-effect";
+}
+function durationLabel(ms) {
+  const sec=Math.max(0,Math.round((Number(ms)||0)/1000));
+  return sec>=60?Math.floor(sec/60)+"m "+sec%60+"s":sec+"s";
 }
 
 export default function SoundEffectsPanel({ effects=[], onChange }) {
-  const [busy,setBusy]=useState(""); const [error,setError]=useState("");
-  const [previewing,setPreviewing]=useState(""); const [startAt,setStartAt]=useState("0");
-  const [volume,setVolume]=useState("70"); const [players,setPlayers]=useState({});
+  const [category,setCategory]=useState("all");
+  const [query,setQuery]=useState("");
+  const [results,setResults]=useState([]);
+  const [loading,setLoading]=useState(false);
+  const [busy,setBusy]=useState("");
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+  const [previewing,setPreviewing]=useState("");
+  const [startAt,setStartAt]=useState("0");
+  const [volume,setVolume]=useState("70");
+  const playerRef=useRef(null);
+  const previewIdRef=useRef("");
 
-  async function add(item) {
-    setBusy(item.id); setError("");
+  async function searchSounds(term) {
+    const clean=String(term||"").trim();
+    if(!clean){setError("Search for a sound first.");return;}
+    setLoading(true);setError("");setNotice("");setResults([]);
     try {
-      const response=await fetch(item.url,{mode:"cors",cache:"force-cache"});
-      if(!response.ok) throw new Error("Source server returned HTTP "+response.status+".");
-      const blob=await response.blob();
-      if(!blob.size) throw new Error("Audio file is empty.");
-      const dataUrl=toDataUrl(await blob.arrayBuffer(),blob.type || "audio/ogg");
+      const params=new URLSearchParams({q:clean,category:"sound_effect",license_type:"commercial",license:"cc0,pdm,by,by-sa",page_size:"20",filter_dead:"true"});
+      const response=await fetch(API+"?"+params.toString(),{headers:{Accept:"application/json"}});
+      if(!response.ok) throw new Error(response.status===429?"Sound search is busy. Wait a moment and retry.":"Open sound library returned HTTP "+response.status+".");
+      const data=await response.json();
+      const rows=(data.results||[]).filter(x=>x.url && x.foreign_landing_url && LICENSE_LABEL[x.license]);
+      setResults(rows);
+      if(!rows.length)setNotice("No matching commercially usable recordings were found for this search. Try a shorter or different phrase.");
+    } catch(e){setError(e.message||"Could not reach the open sound library.");}
+    finally{setLoading(false);}
+  }
+
+  useEffect(()=>{searchSounds("temple bell");return()=>{if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}};},[]);
+
+  function stopPreview(){if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}previewIdRef.current="";setPreviewing("");}
+  async function preview(item){
+    try{
+      if(previewIdRef.current===item.id){stopPreview();return;}
+      stopPreview();
+      const audio=new Audio(item.url);playerRef.current=audio;previewIdRef.current=item.id;
+      audio.volume=Math.max(0,Math.min(100,Number(volume)||0))/100;
+      audio.onloadedmetadata=()=>{audio.currentTime=Math.max(0,Math.min(Number(startAt)||0,Math.max(0,audio.duration-0.1)));};
+      audio.onended=()=>{previewIdRef.current="";setPreviewing("");};
+      audio.onerror=()=>{setError("This source could not be previewed. Try another recording.");setPreviewing("");previewIdRef.current="";};
+      await audio.play();setPreviewing(item.id);
+    }catch{setError("Tap Preview again to play this recording.");}
+  }
+
+  async function fetchAudio(item){
+    const response=await fetch(item.url,{mode:"cors"});
+    if(!response.ok)throw new Error("Audio download returned HTTP "+response.status+".");
+    const blob=await response.blob();if(!blob.size)throw new Error("The source audio file is empty.");
+    return blob;
+  }
+  async function add(item){
+    setBusy("add:"+item.id);setError("");setNotice("");
+    try{
+      const blob=await fetchAudio(item);
+      const dataUrl=toDataUrl(await blob.arrayBuffer(),blob.type||"audio/mpeg");
       const audio=new Audio(dataUrl);
-      await new Promise((resolve,reject)=>{
-        const timer=setTimeout(()=>reject(new Error("Audio metadata timed out.")),15000);
-        audio.onloadedmetadata=()=>{clearTimeout(timer);resolve();};
-        audio.onerror=()=>{clearTimeout(timer);reject(new Error("Browser could not decode this recording."));};
-      });
-      onChange([...effects,{id:item.id+"-"+Date.now(),type:item.id,name:item.name,category:item.category,dataUrl,
-        startSeconds:Math.max(0,Number(startAt)||0),volume:Math.max(0,Math.min(100,Number(volume)))/100,
-        duration:Number.isFinite(audio.duration)?audio.duration:item.duration,license:item.license,source:item.author,credit:item.credit}]);
-    } catch(e) {
-      setError("Could not load "+item.name+": "+(e.message||"network error")+". Please retry; this track was not added.");
-    } finally {setBusy("");}
+      await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error("Audio metadata timed out.")),15000);audio.onloadedmetadata=()=>{clearTimeout(timer);resolve();};audio.onerror=()=>{clearTimeout(timer);reject(new Error("Browser could not decode this recording."));};});
+      onChange([...effects,{id:"openverse-"+item.id+"-"+Date.now(),type:"openverse-"+item.id,name:item.title||"Sound effect",category:item.category||"Sound effect",dataUrl,startSeconds:Math.max(0,Number(startAt)||0),volume:Math.max(0,Math.min(100,Number(volume)||0))/100,duration:Number.isFinite(audio.duration)?audio.duration:(Number(item.duration)||0)/1000,license:LICENSE_LABEL[item.license]||item.license,source:item.creator||item.provider||"Openverse creator",credit:item.foreign_landing_url,licenseUrl:item.license_url,attribution:item.attribution}]);
+      setNotice("Added “"+(item.title||"sound effect")+"” to this project's sound timeline.");
+    }catch(e){setError("Could not add "+(item.title||"this sound")+": "+(e.message||"network error"));}
+    finally{setBusy("");}
   }
-
-  function play(effect) {
-    try {
-      players[effect.id]?.pause();
-      const audio=new Audio(effect.dataUrl); audio.volume=Math.max(0,Math.min(1,Number(effect.volume)||0));
-      audio.onended=()=>setPreviewing(""); audio.onerror=()=>{setPreviewing("");setError("Preview playback failed.");};
-      audio.play().then(()=>{setPreviewing(effect.id);setPlayers(p=>({...p,[effect.id]:audio}));})
-        .catch(()=>setError("Tap Preview again to play this recording."));
-    } catch {setError("Preview playback failed.");}
+  async function download(item){
+    setBusy("download:"+item.id);setError("");setNotice("");
+    try{
+      const blob=await fetchAudio(item);const url=URL.createObjectURL(blob);
+      const link=document.createElement("a");link.href=url;link.download=safeName(item.title)+ "."+(item.filetype||"mp3").replace(/[^a-z0-9]/gi,"");document.body.appendChild(link);link.click();link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+      setNotice("Download started: "+(item.title||"sound effect"));
+    }catch(e){setError("Direct download was blocked by the source. Use “Open source” to download from its original page. "+(e.message||""));}
+    finally{setBusy("");}
   }
-  function remove(id){players[id]?.pause();setPlayers(p=>{const n={...p};delete n[id];return n;});if(previewing===id)setPreviewing("");onChange(effects.filter(x=>x.id!==id));}
+  function remove(id){onChange(effects.filter(x=>x.id!==id));}
 
+  const activeCategory=CATEGORIES.find(c=>c.id===category)||CATEGORIES[0];
   return <div className="sound-panel">
-    <div className="sound-panel-head"><div><div className="eyebrow"><span/> RIGHTS-CHECKED AUDIO LIBRARY</div><h3>Public-domain recordings</h3><p>Only recordings with an explicit Public Domain or CC0 dedication are listed. Each track includes its original source and licence record.</p></div><AudioLines size={24}/></div>
+    <div className="sound-panel-head"><div><div className="eyebrow"><span/> OPEN-LICENSED REAL-WORLD RECORDINGS</div><h3>Sound effects library</h3><p>Search authentic field recordings and Foley sounds from Openverse. Commercial-use licences only; check each creator's licence and attribution before publishing.</p></div><AudioLines size={25}/></div>
+    <div className="sound-search-row"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&searchSounds(query||activeCategory.query)} placeholder="Search footsteps, temple bell, baby crying, coins…"/><button className="secondary-btn" type="button" onClick={()=>searchSounds(query||activeCategory.query)} disabled={loading}>{loading?<LoaderCircle className="spin" size={14}/>:<Search size={14}/>} Search</button></div>
+    <div className="sound-category-tabs">{CATEGORIES.map(c=><button key={c.id} type="button" className={category===c.id?"active":""} onClick={()=>{setCategory(c.id);setQuery(c.id==="all"?"":c.query);searchSounds(c.query);}}>{c.label}</button>)}</div>
+    <div className="sound-quick-searches"><span>QUICK SEARCH</span>{QUICK_SEARCHES.map(term=><button key={term} type="button" onClick={()=>{setQuery(term);searchSounds(term);}}>{term}</button>)}</div>
     <div className="sound-controls">
-      <label>START AT (SECONDS)<input type="number" min="0" step="0.5" value={startAt} onChange={e=>setStartAt(e.target.value)}/></label>
-      <label>TRACK VOLUME · {volume}%<input type="range" min="0" max="100" value={volume} onChange={e=>setVolume(e.target.value)}/></label>
+      <label>PREVIEW START · {startAt}s<input type="number" min="0" step="0.5" value={startAt} onChange={e=>setStartAt(e.target.value)}/></label>
+      <label>PREVIEW VOLUME · {volume}%<input type="range" min="0" max="100" value={volume} onChange={e=>{setVolume(e.target.value);if(playerRef.current)playerRef.current.volume=Number(e.target.value)/100;}}/></label>
     </div>
-    <div className="sound-library-grid">{SOUND_TYPES.map(item=>{const Icon=item.icon;return <article className="sound-item" key={item.id}>
-      <div className="sound-item-icon"><Icon size={19}/></div><div className="sound-item-copy"><strong>{item.name}</strong><span>{item.category} · {item.duration}s source</span><p>{item.detail}</p><small>{item.license} · {item.author}</small><a href={item.credit} target="_blank" rel="noreferrer">Verify source & licence ↗</a></div>
-      <button type="button" className="secondary-btn" disabled={!!busy} onClick={()=>add(item)}>{busy===item.id?"Loading…":<><Plus size={14}/> Add</>}</button>
-    </article>;})}</div>
+    <div className="sound-results-heading"><strong>{loading?"Searching recordings…":results.length+" recordings found"}</strong><span>CC0 · Public Domain · CC BY · CC BY-SA</span></div>
+    {loading&&<div className="sound-loading"><LoaderCircle className="spin" size={20}/> Finding real recordings…</div>}
+    {!loading&&<div className="sound-library-grid">{results.map(item=><article className="sound-item" key={item.id}>
+      <div className="sound-item-icon"><AudioLines size={18}/></div>
+      <div className="sound-item-copy"><strong>{item.title||"Untitled recording"}</strong><span>{item.provider||item.source||"Openverse"} · {durationLabel(item.duration)}</span><p>{item.creator||"Creator not listed"} · {String(item.license||"").toUpperCase()} {item.license_version||""}</p><small>{item.attribution||("By "+(item.creator||"unknown creator"))}</small><a href={item.foreign_landing_url} target="_blank" rel="noreferrer">Open source & licence <ExternalLink size={10}/></a></div>
+      <div className="sound-item-actions"><button type="button" className="sound-action-btn" onClick={()=>preview(item)}>{previewing===item.id?<Pause size={14}/>:<Play size={14}/>} {previewing===item.id?"Pause":"Preview"}</button><button type="button" className="sound-action-btn" disabled={!!busy} onClick={()=>add(item)}>{busy==="add:"+item.id?<LoaderCircle className="spin" size={14}/>:<Plus size={14}/>} Add</button><button type="button" className="sound-action-btn download" disabled={!!busy} onClick={()=>download(item)}>{busy==="download:"+item.id?<LoaderCircle className="spin" size={14}/>:<Download size={14}/>} Download</button></div>
+    </article>)}</div>}
+    {notice&&<div className="sound-success">{notice}</div>}{error&&<div className="notice">{error}</div>}
     {effects.length>0&&<div className="sound-track"><div className="sound-track-title"><strong>Timeline · Added to this video</strong><span>{effects.length} tracks</span></div>
-      {effects.map(effect=><div className="sound-track-row" key={effect.id}><div><strong>{effect.name}</strong><span>Starts at {effect.startSeconds}s · Volume {Math.round(effect.volume*100)}% · {Math.round(effect.duration||0)}s</span><small>{effect.license||"Licence not recorded"} · {effect.source||"Source unknown"}</small></div>
-        <button type="button" className="icon-btn" onClick={()=>previewing===effect.id?(players[effect.id]?.pause(),setPreviewing("")):play(effect)} aria-label="Preview sound">{previewing===effect.id?<Pause size={15}/>:<Play size={15}/>}</button>
+      {effects.map(effect=><div className="sound-track-row" key={effect.id}><div><strong>{effect.name}</strong><span>Starts at {effect.startSeconds}s · Volume {Math.round(effect.volume*100)}% · {Math.round(effect.duration||0)}s</span><small>{effect.license||"Licence not recorded"} · {effect.source||"Source unknown"}</small>{effect.credit&&<a href={effect.credit} target="_blank" rel="noreferrer">Source & licence</a>}</div>
         <button type="button" className="icon-btn" onClick={()=>remove(effect.id)} aria-label="Remove sound"><Trash2 size={15}/></button></div>)}
     </div>}
-    {error&&<div className="notice">{error}</div>}
-    <p className="sound-rights-note">Copyright note: Public Domain / CC0 substantially reduces copyright risk, but no library can guarantee that YouTube or Meta will never issue an automated claim. Keep the source links and licence records with your production.</p>
+    <p className="sound-rights-note">Authenticity note: These are recordings uploaded by contributors, not generated placeholders. Openverse indexes open licences but does not independently guarantee every uploader's rights claim. Keep the source, creator and licence details with your production. CC BY and CC BY-SA require attribution; check the linked licence before commercial publishing.</p>
   </div>;
 }
