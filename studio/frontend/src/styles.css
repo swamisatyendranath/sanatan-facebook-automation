@@ -358,3 +358,18 @@
 .voice-preview-player strong{font-size:10px;color:#e8ca8b;letter-spacing:.4px}
 .voice-preview-player audio{width:100%;height:38px}
 @media(max-width:650px){.voice-preview-actions{align-items:flex-start;flex-direction:column;gap:7px}.voice-preview-btn{width:100%}}
+
+
+/* Songs Studio responsive form */
+.song-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin:2px 0 18px}
+.song-field{min-width:0}
+.song-field>label{display:block;margin:0 0 9px;color:#c9bda9;font-size:11px;font-weight:600;letter-spacing:.2px}
+.song-field .voice-textarea{display:block;width:100%;min-width:0;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:9px;outline:none;font:12px/1.7 'DM Sans',sans-serif;padding:13px;resize:vertical}
+.song-field .voice-textarea:focus{border-color:#a17d43;box-shadow:0 0 0 2px #c9a45c18}
+.song-field .voice-textarea::placeholder{color:#77717a}
+.song-direction-input{height:180px!important}
+.song-lyrics-input{height:180px!important}
+.song-studio .voice-controls label{display:flex;flex-direction:column;gap:8px;min-width:0}
+.song-studio .voice-controls select{width:100%;min-width:0;height:40px;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:8px;padding:0 10px}
+@media(max-width:900px){.song-fields{grid-template-columns:1fr}}
+@media(max-width:650px){.song-fields{gap:14px}.song-studio .voice-controls{grid-template-columns:1fr}}
