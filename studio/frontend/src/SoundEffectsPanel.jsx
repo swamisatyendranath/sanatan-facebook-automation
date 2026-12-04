@@ -7,16 +7,23 @@ const CATEGORIES = [
   { id:"objects", label:"Objects & actions", query:"coins", terms:["mouse click","coins","coin drop","glass impact","door","slipping"] },
   { id:"devotional", label:"Devotional", query:"temple bell", terms:["temple bell","prayer bell","conch shell","singing bowl"] },
   { id:"machines", label:"Machines", query:"electric fan", terms:["electric fan","motor","engine","machine","clock ticking"] },
-  { id:"nature", label:"Nature & ambience", query:"rain", terms:["rain","wind","river","birds","thunder","forest"] },
+  { id:"animals", label:"Animals & birds", query:"birds", terms:["birds singing","birdsong","crow cawing","eagle call","owl hooting","dog barking","cat meowing","horse neighing","cow mooing","lion roar","wolf howling","monkey calls","frog croaking","elephant trumpet"] },
+  { id:"storm", label:"Storm & weather", query:"thunderstorm", terms:["thunderstorm","thunder rumble","lightning thunder","heavy rain","strong wind","hurricane wind","rain on roof","hailstorm","wind howling"] },
+  { id:"nature", label:"Nature & ambience", query:"rain", terms:["rain","wind","river","birds","thunder","forest","ocean waves","waterfall"] },
   { id:"baby", label:"Baby & family", query:"baby crying", terms:["baby crying","baby laughing","baby babbling","drinking"] },
-  { id:"horror", label:"Horror & cinematic", query:"scream", terms:["scream","suspense","heartbeat","dark ambience","impact"] }
+  { id:"horror", label:"Horror & cinematic", query:"horror", terms:["horror ambience","scary scream","ghostly whisper","monster growl","creepy footsteps","haunted house","dark drone","suspense riser","heartbeat","metal door creak","eerie wind","jumpscare sting","demonic laugh"] }
 ];
 const QUICK_SEARCHES = [
   "walking footsteps", "mouse click", "temple bell", "horror scream",
   "electric fan", "motor running", "slipping and falling", "sip drinking",
   "coins jingling", "coin dropping", "running footsteps", "coughing",
   "human laughter", "shushing sound", "person crying", "baby crying",
-  "baby laughing", "baby bottle drinking"
+  "baby laughing", "baby bottle drinking", "birds singing", "crow cawing",
+  "owl hooting", "dog barking", "cat meowing", "horse neighing",
+  "lion roar", "wolf howling", "frog croaking", "thunderstorm",
+  "thunder rumble", "lightning thunder", "heavy rain", "strong wind",
+  "horror ambience", "ghostly whisper", "monster growl", "creepy footsteps",
+  "haunted house", "eerie wind", "demonic laugh"
 ];
 const LICENSE_LABEL = { cc0:"CC0", pdm:"Public Domain", by:"CC BY", "by-sa":"CC BY-SA", "sampling+":"CC Sampling+" };
 const API = "https://api.openverse.org/v1/audio/";
