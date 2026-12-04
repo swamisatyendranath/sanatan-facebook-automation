@@ -122,6 +122,10 @@ The first test should be one scene, not a whole film. A successful result is gen
 
 The Songs Studio interface and backend adapter are available on `premium-upgrade`. The backend now follows the official ACE-Step 1.5 native REST API: `POST /release_task`, `POST /query_result`, `GET /v1/models`, `GET /v1/audio`, and `GET /health`. It adapts the native task response to the Studio's job polling and server-proxied MP3 playback/download contract.
 
+### Free ACE-Step audition without Colab
+
+For immediate no-cost song generation from an Android tablet, use the verified free workflow in [`studio/gpu/FREE_OPTIONS.md`](gpu/FREE_OPTIONS.md). ACE Music currently offers hosted ACE-Step v1.5 XL generation and supported MP3 downloads on its Free plan. This is a manual workflow, not a stable public REST API, so it cannot yet replace the native ACE-Step API connection inside Songs Studio. The official Hugging Face ZeroGPU demo is another limited free audition route, with a documented 5-minute daily GPU quota for free accounts and a shared queue. Do not configure Render to call undocumented browser endpoints.
+
 ### Persistent GPU server (recommended when you want to stop using Colab)
 
 A deployment kit is available in [`studio/gpu/`](gpu/README.md), including a Dockerfile for a GPU Pod and steps to connect its HTTPS API URL to Render. This avoids the temporary Colab/Cloudflare tunnel, but GPU hosting is paid while the Pod is running. Do not create a paid Pod until you have reviewed and approved the live hourly price. Stop the Pod when idle if you do not want to pay for 24/7 uptime.
