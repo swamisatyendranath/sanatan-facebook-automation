@@ -1482,7 +1482,7 @@ async def get_song_generation(job_id: str) -> dict:
         raise HTTPException(status_code=503, detail="ACE-Step is not connected.")
     try:
         async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
-            response = await client.post(base + "/v1/jobs/" + job_id, 
+            response = await client.get(base + "/v1/jobs/" + job_id, 
                                          headers=_acestep_headers(key))
             response.raise_for_status()
         data = _acestep_data(response.json())
