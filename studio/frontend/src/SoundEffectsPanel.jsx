@@ -18,7 +18,7 @@ const QUICK_SEARCHES = [
   "human laughter", "shushing sound", "person crying", "baby crying",
   "baby laughing", "baby bottle drinking"
 ];
-const LICENSE_LABEL = { cc0:"CC0", pdm:"Public Domain", by:"CC BY", "by-sa":"CC BY-SA" };
+const LICENSE_LABEL = { cc0:"CC0", pdm:"Public Domain", by:"CC BY", "by-sa":"CC BY-SA", "sampling+":"CC Sampling+" };
 const API = "https://api.openverse.org/v1/audio/";
 
 function toDataUrl(buffer, mime) {
@@ -56,14 +56,20 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
       const terms=[...new Set([clean,...presetTerms].map(x=>String(x||"").trim()).filter(Boolean))];
       const collected=[];
       for(const q of terms){
-        const params=new URLSearchParams({q,category:"sound_effect",license:"cc0,pdm,by,by-sa",license_type:"commercial",page_size:"12",filter_dead:"true"});
+        // Start with the API's commercial-use filter only. Combining category and
+        // explicit licence filters can over-restrict Openverse's indexed sound effects.
+        const params=new URLSearchParams({q,license_type:"commercial",page_size:"12",filter_dead:"true"});
         const response=await fetch(API+"?"+params.toString(),{headers:{Accept:"application/json"}});
         if(!response.ok) {
           if(response.status===429) { await new Promise(resolve=>setTimeout(resolve,1200)); continue; }
           throw new Error("Open sound library returned HTTP "+response.status+".");
         }
         const data=await response.json();
-        collected.push(...(data.results||[]).filter(x=>x.url && x.foreign_landing_url && LICENSE_LABEL[x.license]));
+        collected.push(...(data.results||[]).filter(x=>
+          x.url && x.foreign_landing_url &&
+          (LICENSE_LABEL[x.license] || x.license==="sampling+") &&
+          (!x.category || x.category==="sound_effect")
+        ));
         if(collected.length>=24)break;
       }
       const rows=[...new Map(collected.map(x=>[x.id,x])).values()].slice(0,24);
