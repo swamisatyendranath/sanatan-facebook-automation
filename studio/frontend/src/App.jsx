@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import VoiceoverStudio from "./VoiceoverStudio.jsx";
 import SoundEffectsPanel from "./SoundEffectsPanel.jsx";
+import SongsStudio from "./SongsStudio.jsx";
 import {
   ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
@@ -660,6 +661,7 @@ function App() {
     { id: "projects", label: "My projects", icon: FolderOpen },
     { id: "pipeline", label: "Production pipeline", icon: Layers3 },
     { id: "voiceover", label: "Voice-over Studio", icon: Mic2 },
+    { id: "songs", label: "Songs Studio", icon: Music2 },
     { id: "sounds", label: "Sound Effects", icon: AudioLines }
   ];
 
@@ -802,6 +804,7 @@ function App() {
         </section>}
 
         {active === "voiceover" && <VoiceoverStudio />}
+        {active === "songs" && <SongsStudio />}
 
         {active === "sounds" && <section className="content">
           <div className="page-heading"><div className="eyebrow"><span/> AUDIO PRODUCTION</div><h1>Sound <em>effects.</em></h1><p>Create, preview and keep reusable sound effects here. Add them to a project later from its storyboard.</p></div>
