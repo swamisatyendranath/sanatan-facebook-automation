@@ -53,13 +53,25 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
     if(!clean){setError("Search for a sound first.");return;}
     setLoading(true);setError("");setNotice("");setResults([]);
     try {
-      const params=new URLSearchParams({q:clean,category:"sound_effect",license_type:"commercial",license:"cc0,pdm,by,by-sa",page_size:"20",filter_dead:"true"});
-      const response=await fetch(API+"?"+params.toString(),{headers:{Accept:"application/json"}});
-      if(!response.ok) throw new Error(response.status===429?"Sound search is busy. Wait a moment and retry.":"Open sound library returned HTTP "+response.status+".");
-      const data=await response.json();
-      const rows=(data.results||[]).filter(x=>x.url && x.foreign_landing_url && LICENSE_LABEL[x.license]);
+      const runSearch=async q=>{
+        const params=new URLSearchParams({q,category:"sound_effect",license_type:"commercial",page_size:"20",filter_dead:"true"});
+        const response=await fetch(API+"?"+params.toString(),{headers:{Accept:"application/json"}});
+        if(!response.ok) throw new Error(response.status===429?"Sound search is busy. Wait a moment and retry.":"Open sound library returned HTTP "+response.status+".");
+        const data=await response.json();
+        return (data.results||[]).filter(x=>x.url && x.foreign_landing_url && LICENSE_LABEL[x.license]);
+      };
+      let rows=await runSearch(clean);
+      let usedFallback=false;
+      if(!rows.length){
+        const terms=[...new Set(clean.toLowerCase().split(/[^a-z0-9]+/).filter(x=>x.length>2))].slice(0,4);
+        const fallback=[];
+        for(const term of terms){fallback.push(...await runSearch(term));if(fallback.length>=20)break;}
+        rows=[...new Map(fallback.map(x=>[x.id,x])).values()].slice(0,20);
+        usedFallback=rows.length>0;
+      }
       setResults(rows);
-      if(!rows.length)setNotice("No matching commercially usable recordings were found for this search. Try a shorter or different phrase.");
+      if(!rows.length)setNotice("No matching commercially usable recordings were found. Try one short keyword such as footsteps, bell, rain or laughter.");
+      else if(usedFallback)setNotice("Showing matches from individual keywords because the full phrase returned no results.");
     } catch(e){setError(e.message||"Could not reach the open sound library.");}
     finally{setLoading(false);}
   }
