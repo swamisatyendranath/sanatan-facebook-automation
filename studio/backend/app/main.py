@@ -1373,9 +1373,20 @@ async def songs_provider_status() -> dict:
                     "models": models, "message": "ACE-Step API health check passed. Run a short audition to verify output quality."}
     except HTTPException as exc:
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5", "message": str(exc.detail)}
+    except httpx.HTTPStatusError as exc:
+        # Surface the upstream status safely (never echo request headers or API keys).
+        try:
+            upstream_body = exc.response.text[:300].strip()
+        except Exception:
+            upstream_body = ""
+        message = f"ACE-Step endpoint returned HTTP {exc.response.status_code}."
+        if upstream_body:
+            message += f" Provider response: {upstream_body}"
+        return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5",
+                "message": message[:500]}
     except httpx.HTTPError as exc:
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5",
-                "message": f"Provider could not be reached ({type(exc).__name__}). Check the endpoint and active Colab session."}
+                "message": f"Provider connection failed ({type(exc).__name__}). Check that Colab API and Cloudflare tunnel are still running."}
     except (ValueError, TypeError):
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5",
                 "message": "ACE-Step returned an unreadable health response."}
