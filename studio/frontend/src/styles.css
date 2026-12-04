@@ -240,3 +240,36 @@
 }
 @media(max-width:390px){.voice-deity-card{height:185px}.voice-deity-card figcaption strong{font-size:17px}.voice-studio .text-clear-btn{font-size:8px;padding:6px 7px}}
 @media(prefers-reduced-motion:reduce){.voice-deity-card img,.voice-card-aura{transition:none!important;animation:none!important}}
+
+
+/* Tablet-first navigation and full-width devotional landing hero */
+@media (min-width:651px) and (max-width:1024px){
+  .sidebar{transform:translateX(-100%);transition:transform .24s ease;width:280px;box-shadow:24px 0 70px #0009}
+  .sidebar.sidebar-open{transform:translateX(0)}
+  .main{margin-left:0}
+  .menu-btn{display:grid}
+  .close-nav{display:grid;margin-left:auto}
+  .scrim{display:block;position:fixed;inset:0;background:#000a;border:0;z-index:4}
+  .topbar{padding:0 4%;height:66px}
+  .content{width:min(900px,92%);padding:34px 0 54px}
+  .divine-hero{min-height:330px;padding:34px 30px 30px;gap:22px}
+  .hero-copy-block{flex:1;min-width:0}
+  .hero-row h1{font-size:clamp(40px,5.4vw,58px)}
+  .hero-art.divine-art{width:40%;height:300px;flex-basis:40%;margin:0}
+  .deity-portraits{inset:12px 0 20px;gap:9px}
+  .deity-portrait{background-position:center 25%}
+  .deity-portrait span{font-size:11px;letter-spacing:1px}
+  .divine-art .mandala-ring{width:230px;height:230px}
+  .section-heading{margin-top:30px}
+  .create-grid{grid-template-columns:minmax(0,1.4fr) minmax(240px,.8fr);gap:15px}
+  .create-grid .form-panel{padding:20px}
+}
+@media(max-width:650px){
+  .divine-hero{gap:8px}
+  .hero-art.divine-art{width:38%;flex-basis:38%;height:235px;right:auto;top:auto;opacity:1}
+  .deity-portraits{inset:14px 0 22px}
+  .deity-portrait{background-position:center 24%}
+  .hero-copy-block{max-width:62%;position:relative;z-index:2}
+  .hero-row h1{font-size:clamp(34px,9vw,45px)}
+  .hero-copy-block .hero-copy{max-width:100%;font-size:10px}
+}
