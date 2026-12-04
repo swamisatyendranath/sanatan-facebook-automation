@@ -55,13 +55,13 @@ export default function SongsStudio() {
     finally { setBusy(false); pollRef.current = false; }
   }
 
-  return <section className="content voice-studio">
+  return <section className="content voice-studio song-studio">
     <div className="page-heading"><div className="eyebrow"><span/> MUSIC PRODUCTION</div><h1>Songs <em>Studio.</em></h1><p>Create original devotional songs with editable lyrics, music direction and long-form duration.</p></div>
     <div className="voice-status-row"><div><Music2 size={20}/><div><strong>{provider.reachable ? "ACE-Step music engine reachable" : provider.configured ? "Music engine configured, offline" : "Music engine not connected"}</strong><span>{provider.message}</span></div></div><button className="secondary-btn" type="button" onClick={checkProvider} disabled={provider.checking}><RefreshCw size={14}/>{provider.checking ? "Checking…" : "Check engine"}</button></div>
     <form className="form-panel" onSubmit={generate}>
       <div className="voice-section-title"><AudioLines size={18}/><strong>Song brief</strong></div>
-      <label>Music direction</label><textarea className="voice-textarea" style={{height:105}} value={form.caption} onChange={e=>setForm({...form,caption:e.target.value})} maxLength={2000} required/>
-      <label>Bhajan lyrics</label><textarea className="voice-textarea" value={form.lyrics} onChange={e=>setForm({...form,lyrics:e.target.value})} placeholder={"[Mukhda]\nयहाँ अपने भजन के बोल लिखें…\n\n[Antara 1]\n…"} maxLength={12000} required/>
+      <div className="song-fields"><div className="song-field"><label htmlFor="song-direction">Music direction</label><textarea id="song-direction" className="voice-textarea song-direction-input" value={form.caption} onChange={e=>setForm({...form,caption:e.target.value})} maxLength={2000} required/></div>
+      <div className="song-field"><label htmlFor="song-lyrics">Bhajan lyrics</label><textarea id="song-lyrics" className="voice-textarea song-lyrics-input" value={form.lyrics} onChange={e=>setForm({...form,lyrics:e.target.value})} placeholder={"[Mukhda]\nयहाँ अपने भजन के बोल लिखें…\n\n[Antara 1]\n…"} maxLength={12000} required/></div></div>
       <div className="voice-controls">
         <label>Language<select value={form.language} onChange={e=>setForm({...form,language:e.target.value})}><option value="hi">Hindi</option><option value="sa">Sanskrit</option><option value="en">English</option></select></label>
         <label>Duration<select value={form.duration_seconds} onChange={e=>setForm({...form,duration_seconds:Number(e.target.value)})}>{[60,120,180,240,300,360,420,480,540,600].map(n=><option key={n} value={n}>{Math.floor(n/60)}:{String(n%60).padStart(2,"0")} minutes</option>)}</select></label>
