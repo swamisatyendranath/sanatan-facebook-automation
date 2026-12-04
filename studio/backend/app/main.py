@@ -894,11 +894,11 @@ def prepare_voiceclone_text(source_text: str) -> str:
     # Remove invisible formatting characters that can split Devanagari graphemes
     # or be interpreted as unexpected token boundaries by speech providers.
     normalized = re.sub("[\\u200b-\\u200f\\u202a-\\u202e\\u2060\\ufeff]", "", normalized)
-    normalized = normalized.replace("\\r\\n", "\\n").replace("\\r", "\\n")
+    normalized = normalized.replace("\r\n", "\n").replace("\r", "\n")
     # Newlines are layout, not spoken content. Keep punctuation as the pause cue
     # and send a single clean text stream to the clone provider.
-    normalized = re.sub(r"\\s+", " ", normalized)
-    normalized = re.sub(r"\\s+([,;:!?।॥.!?])", r"\\1", normalized)
+    normalized = re.sub(r"\s+", " ", normalized)
+    normalized = re.sub(r"\s+([,;:!?।॥.!?])", r"\1", normalized)
     return normalized.strip()
 
 
