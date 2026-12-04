@@ -89,25 +89,43 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
   }
   useEffect(()=>{searchSounds("temple bell",["bell","conch shell","prayer bell"]);return()=>{if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}};},[]);
 
-  function stopPreview(){if(playerRef.current){playerRef.current.pause();playerRef.current.src="";}previewIdRef.current="";setPreviewing("");setPreviewPaused(false);}
+  function stopPreview(){
+    const audio=playerRef.current;
+    if(audio){audio.onpause=null;audio.pause();audio.removeAttribute("src");audio.load();}
+    playerRef.current=null;
+    previewIdRef.current="";
+    setPreviewing("");
+    setPreviewPaused(false);
+  }
   async function preview(item){
-    try{
-      const current=playerRef.current;
-      if(previewIdRef.current===item.id && current){
-        if(current.paused){await current.play();setPreviewing(item.id);setPreviewPaused(false);}
-        else{current.pause();setPreviewing(item.id);setPreviewPaused(true);}
-        return;
+    const audio=playerRef.current;
+    // Toggle the currently selected recording using React's active-item state.
+    if(previewing===item.id && audio){
+      if(audio.paused){
+        try{await audio.play();setPreviewPaused(false);}
+        catch{setError("Tap Resume again to continue this recording.");}
+      }else{
+        audio.pause();
+        setPreviewPaused(true);
       }
-      stopPreview();
-      const audio=new Audio(item.url);playerRef.current=audio;previewIdRef.current=item.id;
-      audio.volume=Math.max(0,Math.min(100,Number(volume)||0))/100;
-      audio.onloadedmetadata=()=>{audio.currentTime=Math.max(0,Math.min(Number(startAt)||0,Math.max(0,audio.duration-0.1)));};
-      audio.onplay=()=>{setPreviewing(item.id);setPreviewPaused(false);};
-      audio.onpause=()=>{if(previewIdRef.current===item.id && !audio.ended)setPreviewPaused(true);};
-      audio.onended=()=>{previewIdRef.current="";setPreviewing("");setPreviewPaused(false);};
-      audio.onerror=()=>{setError("This source could not be previewed. Try another recording.");setPreviewing("");setPreviewPaused(false);previewIdRef.current="";};
-      await audio.play();setPreviewing(item.id);setPreviewPaused(false);
-    }catch{setError("Tap Preview again to play this recording.");}
+      return;
+    }
+    stopPreview();
+    const nextAudio=new Audio();
+    nextAudio.preload="auto";
+    nextAudio.src=item.url;
+    nextAudio.volume=Math.max(0,Math.min(100,Number(volume)||0))/100;
+    playerRef.current=nextAudio;
+    previewIdRef.current=item.id;
+    nextAudio.onloadedmetadata=()=>{
+      nextAudio.currentTime=Math.max(0,Math.min(Number(startAt)||0,Math.max(0,nextAudio.duration-0.1)));
+    };
+    nextAudio.onplay=()=>{setPreviewing(item.id);setPreviewPaused(false);};
+    nextAudio.onpause=()=>{if(playerRef.current===nextAudio && !nextAudio.ended)setPreviewPaused(true);};
+    nextAudio.onended=()=>{if(playerRef.current===nextAudio){playerRef.current=null;previewIdRef.current="";setPreviewing("");setPreviewPaused(false);}};
+    nextAudio.onerror=()=>{if(playerRef.current===nextAudio){setError("This source could not be previewed. Try another recording.");playerRef.current=null;previewIdRef.current="";setPreviewing("");setPreviewPaused(false);}};
+    try{await nextAudio.play();setPreviewing(item.id);setPreviewPaused(false);}
+    catch{setError("Tap Preview again to play this recording.");}
   }
 
   async function fetchAudio(item){
@@ -157,7 +175,7 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
     {!loading&&<div className="sound-library-grid">{results.map(item=><article className="sound-item" key={item.id}>
       <div className="sound-item-icon"><AudioLines size={18}/></div>
       <div className="sound-item-copy"><strong>{item.title||"Untitled recording"}</strong><span>{item.provider||item.source||"Openverse"} · {durationLabel(item.duration)}</span><p>{item.creator||"Creator not listed"} · {String(item.license||"").toUpperCase()} {item.license_version||""}</p><small>{item.attribution||("By "+(item.creator||"unknown creator"))}</small><a href={item.foreign_landing_url} target="_blank" rel="noreferrer">Open source & licence <ExternalLink size={10}/></a></div>
-      <div className="sound-item-actions"><button type="button" className="sound-action-btn" onClick={()=>preview(item)}>{previewing===item.id && !previewPaused?<Pause size={14}/>:<Play size={14}/>} {previewing===item.id?(previewPaused?"Resume":"Pause"):"Preview"}</button><button type="button" className="sound-action-btn" disabled={!!busy} onClick={()=>add(item)}>{busy==="add:"+item.id?<LoaderCircle className="spin" size={14}/>:<Plus size={14}/>} Add</button><button type="button" className="sound-action-btn download" disabled={!!busy} onClick={()=>download(item)}>{busy==="download:"+item.id?<LoaderCircle className="spin" size={14}/>:<Download size={14}/>} Download</button></div>
+      <div className="sound-item-actions"><button type="button" className="sound-action-btn" onClick={()=>preview(item)}>{previewing===item.id?(previewPaused?<Play size={14}/>:<Pause size={14}/>):<Play size={14}/>} {previewing===item.id?(previewPaused?"Resume":"Pause"):"Preview"}</button><button type="button" className="sound-action-btn" disabled={!!busy} onClick={()=>add(item)}>{busy==="add:"+item.id?<LoaderCircle className="spin" size={14}/>:<Plus size={14}/>} Add</button><button type="button" className="sound-action-btn download" disabled={!!busy} onClick={()=>download(item)}>{busy==="download:"+item.id?<LoaderCircle className="spin" size={14}/>:<Download size={14}/>} Download</button></div>
     </article>)}</div>}
     {notice&&<div className="sound-success">{notice}</div>}{error&&<div className="notice">{error}</div>}
     {effects.length>0&&<div className="sound-track"><div className="sound-track-title"><strong>Timeline · Added to this video</strong><span>{effects.length} tracks</span></div>
