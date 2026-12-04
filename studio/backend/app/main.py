@@ -8,6 +8,7 @@ import uuid
 import os
 import sys
 import re
+import unicodedata
 import io
 import wave
 import tempfile
@@ -887,6 +888,20 @@ async def sonex_clone_voice(
         raise HTTPException(status_code=503, detail=f"Sonex cloning service is unavailable: {type(exc).__name__}.") from exc
 
 
+def prepare_voiceclone_text(source_text: str) -> str:
+    """Normalize pasted Hindi/Sanskrit text before TTS without rewriting its words."""
+    normalized = unicodedata.normalize("NFC", source_text or "")
+    # Remove invisible formatting characters that can split Devanagari graphemes
+    # or be interpreted as unexpected token boundaries by speech providers.
+    normalized = re.sub(r"[\\u200b-\\u200f\\u202a-\\u202e\\u2060\\ufeff]", "", normalized)
+    normalized = normalized.replace("\\r\\n", "\\n").replace("\\r", "\\n")
+    # Newlines are layout, not spoken content. Keep punctuation as the pause cue
+    # and send a single clean text stream to the clone provider.
+    normalized = re.sub(r"\\s+", " ", normalized)
+    normalized = re.sub(r"\\s+([,;:!?।॥.!?])", r"\\1", normalized)
+    return normalized.strip()
+
+
 def apply_pronunciation_rules(source_text: str, rules_text: str) -> tuple[str, int]:
     """Apply optional, user-approved spoken-form substitutions without changing the saved script."""
     spoken_text = source_text
@@ -925,7 +940,7 @@ def preview_voice_pronunciation(
     _: None = Depends(require_voiceclone_access),
 ) -> dict:
     """Preview written-to-spoken substitutions without calling or billing a TTS provider."""
-    source_text = payload.text.strip()
+    source_text = prepare_voiceclone_text(payload.text)
     if not source_text:
         raise HTTPException(status_code=400, detail="Narration text is empty.")
 
@@ -1082,12 +1097,13 @@ async def sonex_clone_speech(
 ) -> dict:
     require_persistent_voice_storage()
     spoken_text, pronunciation_rules_applied = apply_pronunciation_rules(text.strip(), pronunciation_rules)
-    if not spoken_text.strip():
+    spoken_text = prepare_voiceclone_text(spoken_text)
+    if not spoken_text:
         raise HTTPException(status_code=400, detail="Narration text is empty after pronunciation processing.")
 
-    # Generate the complete narration in one provider request. Sentence-by-sentence
-    # calls require stitching independently encoded streams and have caused audible
-    # artifacts in the resulting narration. One response avoids that conversion path.
+    # Keep the narration in one provider request to preserve the same cloned voice and
+    # avoid audible joins. Text is normalized above: hidden Unicode controls and
+    # formatting-only line breaks are removed before the provider sees the script.
     payload = {
         "text": spoken_text,
         "voice_id": voice_id.strip(),
