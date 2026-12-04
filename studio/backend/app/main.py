@@ -1334,9 +1334,21 @@ class SongGenerationRequest(BaseModel):
 
 
 def _acestep_config() -> tuple[str, str]:
-    base = os.getenv("ACESTEP_API_BASE_URL", "").strip().rstrip("/")
-    key = os.getenv("ACESTEP_API_KEY", "").strip()
-    return base, key
+    return os.getenv("ACESTEP_API_BASE_URL", "").strip().rstrip("/"), os.getenv("ACESTEP_API_KEY", "").strip()
+
+
+def _acestep_headers(key: str) -> dict:
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def _acestep_data(payload: dict) -> dict | list:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=502, detail="ACE-Step returned an invalid response.")
+    if payload.get("error"):
+        raise HTTPException(status_code=502, detail=str(payload["error"])[:400])
+    if payload.get("code", 200) != 200:
+        raise HTTPException(status_code=502, detail=f"ACE-Step returned code {payload.get('code')}.")
+    return payload.get("data", payload)
 
 
 @app.get("/api/songs/status")
@@ -1345,23 +1357,28 @@ async def songs_provider_status() -> dict:
     if not base:
         return {"configured": False, "reachable": False, "provider": "ACE-Step 1.5",
                 "message": "Song engine is not connected. Configure ACESTEP_API_BASE_URL on the backend."}
-    headers = {"X-API-Key": key} if key else {}
     try:
-        async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
-            health = await client.get(base + "/health", headers=headers)
-            if health.status_code >= 400:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            health = await client.get(base + "/health", headers=_acestep_headers(key))
+            health.raise_for_status()
+            health_data = _acestep_data(health.json())
+            if not isinstance(health_data, dict) or health_data.get("status") != "ok":
                 return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5",
-                        "message": f"Provider health check returned HTTP {health.status_code}."}
-            models_response = await client.get(base + "/v1/models", headers=headers)
-            models = []
-            if models_response.is_success:
-                payload = models_response.json()
-                models = payload.get("models", []) if isinstance(payload, dict) else []
+                        "message": "ACE-Step health response did not confirm a ready service."}
+            models_response = await client.get(base + "/v1/models", headers=_acestep_headers(key))
+            models_response.raise_for_status()
+            model_data = _acestep_data(models_response.json())
+            models = model_data.get("models", []) if isinstance(model_data, dict) else []
             return {"configured": True, "reachable": True, "provider": "ACE-Step 1.5",
-                    "models": models, "message": "Provider health check passed. Generate a short test before relying on quality."}
-    except httpx.HTTPError:
+                    "models": models, "message": "ACE-Step API health check passed. Run a short audition to verify output quality."}
+    except HTTPException as exc:
+        return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5", "message": str(exc.detail)}
+    except httpx.HTTPError as exc:
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5",
-                "message": "Provider is configured but could not be reached. Check the private endpoint and network access."}
+                "message": f"Provider could not be reached ({type(exc).__name__}). Check the endpoint and active Colab session."}
+    except (ValueError, TypeError):
+        return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5",
+                "message": "ACE-Step returned an unreadable health response."}
 
 
 @app.post("/api/songs/generate", status_code=202)
@@ -1369,27 +1386,19 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
     base, key = _acestep_config()
     if not base:
         raise HTTPException(status_code=503, detail="ACE-Step is not connected. No music provider was called.")
-    headers = {"X-API-Key": key} if key else {}
-    body = {
-        "caption": payload.caption.strip(),
-        "lyrics": payload.lyrics.strip(),
-        "thinking": True,
-        "vocal_language": payload.language,
-        "audio_format": "mp3",
-        "audio_duration": payload.duration_seconds,
-        "batch_size": 1,
-        "model": payload.model,
-    }
+    body = {"prompt": payload.caption.strip(), "lyrics": payload.lyrics.strip(), "thinking": True,
+            "vocal_language": payload.language, "audio_format": "mp3",
+            "audio_duration": payload.duration_seconds, "batch_size": 1, "model": payload.model}
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
-            response = await client.post(base + "/v1/music/generate", json=body, headers=headers)
+        async with httpx.AsyncClient(timeout=45.0, follow_redirects=False) as client:
+            response = await client.post(base + "/release_task", json=body, headers=_acestep_headers(key))
             response.raise_for_status()
-        result = response.json()
-        job_id = result.get("job_id") if isinstance(result, dict) else None
-        if not job_id:
-            raise HTTPException(status_code=502, detail="ACE-Step returned no job ID.")
-        return {"job_id": str(job_id), "status": result.get("status", "queued"),
-                "queue_position": result.get("queue_position"), "provider": "ACE-Step 1.5"}
+        data = _acestep_data(response.json())
+        task_id = data.get("task_id") if isinstance(data, dict) else None
+        if not task_id:
+            raise HTTPException(status_code=502, detail="ACE-Step returned no task ID.")
+        return {"job_id": str(task_id), "status": "queued", "queue_position": data.get("queue_position"),
+                "provider": "ACE-Step 1.5"}
     except HTTPException:
         raise
     except httpx.HTTPStatusError as exc:
@@ -1408,24 +1417,38 @@ async def get_song_generation(job_id: str) -> dict:
     base, key = _acestep_config()
     if not base:
         raise HTTPException(status_code=503, detail="ACE-Step is not connected.")
-    headers = {"X-API-Key": key} if key else {}
     try:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
-            response = await client.get(base + "/v1/jobs/" + job_id, headers=headers)
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
+            response = await client.post(base + "/query_result", json={"task_id_list": [job_id]},
+                                         headers=_acestep_headers(key))
             response.raise_for_status()
-        data = response.json()
-        result = data.get("result") or {}
-        audio_path = result.get("first_audio_path") or (result.get("audio_paths") or [None])[0]
+        data = _acestep_data(response.json())
+        task = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else {})
+        try:
+            numeric_status = int(task.get("status", 0))
+        except (TypeError, ValueError):
+            numeric_status = 0
+        items = task.get("result") or []
+        if isinstance(items, str):
+            try:
+                items = json.loads(items)
+            except ValueError:
+                items = []
+        if isinstance(items, dict):
+            items = [items]
+        result = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
+        audio_path = result.get("file")
         audio_url = None
-        if audio_path and data.get("status") == "succeeded":
+        if numeric_status == 1 and audio_path:
             parsed = urlsplit(str(audio_path))
             if parsed.scheme or parsed.netloc or parsed.path != "/v1/audio":
                 raise HTTPException(status_code=502, detail="Provider returned an unsupported audio URL.")
             audio_url = "/api/songs/audio?" + urlencode({"path": str(audio_path)})
-        return {"job_id": job_id, "status": data.get("status", "unknown"),
-                "queue_position": data.get("queue_position"), "eta_seconds": data.get("eta_seconds"),
-                "error": str(data.get("error") or "")[:500], "audio_url": audio_url,
-                "duration_seconds": result.get("duration") or (result.get("metas") or {}).get("duration"),
+        status = "succeeded" if numeric_status == 1 else "failed" if numeric_status == 2 else "running"
+        error = (task.get("error") or result.get("error") or result.get("generation_info") or "") if numeric_status == 2 else ""
+        metas = result.get("metas") if isinstance(result.get("metas"), dict) else {}
+        return {"job_id": job_id, "status": status, "queue_position": task.get("queue_position"),
+                "error": str(error)[:500], "audio_url": audio_url, "duration_seconds": metas.get("duration"),
                 "model": result.get("dit_model")}
     except HTTPException:
         raise
@@ -1443,13 +1466,13 @@ async def download_song_audio(path: str) -> Response:
     parsed = urlsplit(path)
     if parsed.scheme or parsed.netloc or parsed.path != "/v1/audio":
         raise HTTPException(status_code=400, detail="Invalid provider audio path.")
-    headers = {"X-API-Key": key} if key else {}
     try:
-        async with httpx.AsyncClient(timeout=90.0, follow_redirects=False) as client:
-            response = await client.get(base + parsed.path, params=parse_qsl(parsed.query), headers=headers)
+        async with httpx.AsyncClient(timeout=120.0, follow_redirects=False) as client:
+            response = await client.get(base + parsed.path, params=parse_qsl(parsed.query),
+                                        headers=_acestep_headers(key))
             response.raise_for_status()
         media_type = response.headers.get("content-type", "audio/mpeg").split(";")[0]
-        if not media_type.startswith("audio/"):
+        if not media_type.startswith("audio/") and media_type != "application/octet-stream":
             raise HTTPException(status_code=502, detail="Provider did not return an audio file.")
         return Response(content=response.content, media_type=media_type,
                         headers={"Content-Disposition": 'inline; filename="sanatan-bhajan.mp3"',
