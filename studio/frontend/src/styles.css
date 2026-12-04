@@ -273,3 +273,37 @@
   .hero-row h1{font-size:clamp(34px,9vw,45px)}
   .hero-copy-block .hero-copy{max-width:100%;font-size:10px}
 }
+
+
+/* Single Mahadev hero: dark premium gold, full meditation pose and divine backlight */
+.divine-hero{position:relative;isolation:isolate;min-height:390px;overflow:hidden;border:1px solid #9b753b55;border-radius:22px;padding:38px 34px 34px;background:radial-gradient(ellipse at 76% 48%,#b57b2722 0%,transparent 44%),linear-gradient(115deg,#090909 0%,#100e0a 54%,#08090b 100%);box-shadow:0 22px 70px #0008}
+.divine-hero:before{content:"";position:absolute;inset:0;z-index:-1;opacity:.2;background-image:radial-gradient(#c89c4e 0.7px,transparent .7px);background-size:25px 25px;mask-image:linear-gradient(90deg,transparent,#000)}
+.divine-hero .hero-copy-block{position:relative;z-index:3;max-width:54%}
+.divine-hero .hero-art.mahadev-single-art{position:absolute;right:0;top:0;bottom:0;width:56%;height:auto;margin:0;z-index:1;overflow:hidden;border:0;border-radius:0;background:transparent;display:block;flex:none}
+.mahadev-single-image{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 28%;filter:saturate(.88) contrast(1.08);animation:mahadev-slow-zoom 26s ease-in-out infinite alternate}
+.mahadev-image-shade{position:absolute;inset:0;background:linear-gradient(90deg,#090909 0%,#090909b8 12%,#0909091c 46%,#09090905 100%),linear-gradient(0deg,#080808d9 0%,transparent 38%,#09090922 100%)}
+.mahadev-backlight{position:absolute;inset:-12% 12% 28% 25%;background:radial-gradient(ellipse at 55% 12%,#ffd16a99 0%,#e5a63a55 20%,#c18b2b1e 42%,transparent 68%);mix-blend-mode:screen;filter:blur(20px);animation:mahadev-divine-pulse 5.5s ease-in-out infinite}
+.mahadev-light-rays{position:absolute;inset:0;opacity:.45;pointer-events:none;background:repeating-conic-gradient(from 0deg at 58% 3%,#f4c46b00 0deg,#f4c46b14 1.2deg,#f4c46b00 3.4deg);mask-image:radial-gradient(ellipse at 58% 5%,#000 0%,transparent 67%);animation:mahadev-ray-breathe 8s ease-in-out infinite}
+.mahadev-image-caption{position:absolute;right:8%;bottom:22px;display:grid;gap:4px;text-align:right;color:#f3d28a;text-shadow:0 2px 12px #000}
+.mahadev-image-caption span{font-size:10px;letter-spacing:2px}
+.mahadev-image-caption strong{font-family:'Playfair Display',serif;font-size:22px;font-weight:500;letter-spacing:2px}
+@keyframes mahadev-slow-zoom{0%{transform:scale(1)}100%{transform:scale(1.07)}}
+@keyframes mahadev-divine-pulse{0%,100%{opacity:.55;transform:scale(.94)}50%{opacity:1;transform:scale(1.08)}}
+@keyframes mahadev-ray-breathe{0%,100%{opacity:.24}50%{opacity:.58}}
+@media(min-width:651px) and (max-width:1024px){
+ .divine-hero{min-height:370px;padding:32px 28px}
+ .divine-hero .hero-copy-block{max-width:52%}
+ .divine-hero .hero-art.mahadev-single-art{width:61%}
+ .mahadev-image-caption{right:7%;bottom:18px}
+}
+@media(max-width:650px){
+ .divine-hero{min-height:330px;padding:25px 20px 24px;align-items:flex-start}
+ .divine-hero .hero-copy-block{max-width:68%;z-index:3}
+ .divine-hero .hero-art.mahadev-single-art{width:76%;height:100%;right:-7%;top:0;bottom:0;opacity:.96}
+ .mahadev-single-image{object-position:center 28%}
+ .mahadev-image-shade{background:linear-gradient(90deg,#090909 0%,#090909a6 25%,#09090912 70%),linear-gradient(0deg,#080808e6 0%,transparent 45%)}
+ .mahadev-image-caption{right:8%;bottom:16px}
+ .mahadev-image-caption strong{font-size:18px}
+ .divine-hero .hero-copy{font-size:10px;line-height:1.6}
+}
+@media(prefers-reduced-motion:reduce){.mahadev-single-image,.mahadev-backlight,.mahadev-light-rays{animation:none!important}}
