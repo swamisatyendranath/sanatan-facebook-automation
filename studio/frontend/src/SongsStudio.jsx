@@ -68,7 +68,7 @@ export default function SongsStudio() {
         <label>Music model<select value={form.model} onChange={e=>setForm({...form,model:e.target.value})}><option value="acestep-v15-turbo">ACE-Step 1.5 Turbo</option><option value="acestep-v15-xl-turbo">ACE-Step 1.5 XL Turbo (if available)</option><option value="acestep-v15-sft">ACE-Step 1.5 SFT (if available)</option></select></label>
       </div>
       <button className="primary-btn voice-generate" type="submit" disabled={busy || !provider.reachable}><Music2 size={16}/>{busy ? "Generating your song…" : "Generate devotional song"}</button>
-      {!provider.reachable && <p className="service-warning">Generation is disabled until a working ACE-Step endpoint is configured and passes its health check. No paid provider or automatic fallback is used.</p>}
+      {!provider.reachable && <div className="service-warning" role="status"><strong>Song engine needs reconnection.</strong><br/>{provider.message || "Reconnect the Colab GPU server, then check the engine again."}<br/><span>No paid provider or automatic fallback is used.</span></div>}
       {busy && <div className="voice-status-row"><div><LoaderCircle className="spin" size={18}/><div><strong>{job?.status || "Submitting job"}</strong><span>{job?.queue_position ? "Queue position: " + job.queue_position : "Please keep this page open while the job runs."}</span></div></div></div>}
       {error && <p className="notice" role="alert">{error}</p>}
       {audioUrl && <div className="plan-block"><label>YOUR GENERATED SONG</label><audio controls src={audioUrl} style={{width:"100%"}}/><a className="secondary-btn" href={audioUrl} download="sanatan-bhajan.mp3"><Download size={14}/> Download MP3</a></div>}
