@@ -122,6 +122,10 @@ The first test should be one scene, not a whole film. A successful result is gen
 
 The Songs Studio interface and backend adapter are available on `premium-upgrade`. The backend now follows the official ACE-Step 1.5 native REST API: `POST /release_task`, `POST /query_result`, `GET /v1/models`, `GET /v1/audio`, and `GET /health`. It adapts the native task response to the Studio's job polling and server-proxied MP3 playback/download contract.
 
+### Persistent GPU server (recommended when you want to stop using Colab)
+
+A deployment kit is available in [`studio/gpu/`](gpu/README.md), including a Dockerfile for a GPU Pod and steps to connect its HTTPS API URL to Render. This avoids the temporary Colab/Cloudflare tunnel, but GPU hosting is paid while the Pod is running. Do not create a paid Pod until you have reviewed and approved the live hourly price. Stop the Pod when idle if you do not want to pay for 24/7 uptime.
+
 ### Start a temporary Colab GPU server
 
 Open the [Sanatan ACE-Step 1.5 Colab notebook](https://colab.research.google.com/github/swamisatyendranath/sanatan-facebook-automation/blob/premium-upgrade/studio/colab/Sanatan_ACE_Step_1_5_GPU_Server.ipynb). It installs the official ACE-Step repository, starts its authenticated REST API, and exposes it through a temporary HTTPS tunnel. A GPU is required; free Colab GPU availability is not guaranteed and runtimes/tunnels are temporary. Keep the notebook running while using Songs Studio.
