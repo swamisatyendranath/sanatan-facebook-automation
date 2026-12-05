@@ -308,7 +308,7 @@ export default function VoiceoverStudio() {
         {cloneProfileLoading&&<div className="clone-disabled"><LoaderCircle className="spin" size={19}/><div><strong>Checking saved voice profile…</strong><span>Loading your existing clone from secure Studio storage.</span></div></div>}
         
         <label className="field-label">NARRATION TO SPEAK IN YOUR VOICE</label>
-        <textarea className="text-input clone-narration-textarea" rows="6" value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना पूरा हिंदी narration यहाँ लिखें…"/>
+        <textarea className="text-input clone-narration-textarea" rows="6" maxLength={5000} value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना पूरा हिंदी narration यहाँ लिखें…"/>
         <div className="clone-text-tools"><span>{cloneText.length.toLocaleString()} characters</span><button className="text-clear-btn" type="button" onClick={()=>{setCloneText("");setPronunciationPreview(null);setCloneAudioUrl("");setCloneAudioBase64("");setCloneMessage("");setCloneError("");}} disabled={!cloneText}><Trash2 size={13}/> Clear full text</button></div>
         <div className="pronunciation-helper">
           <label className="field-label">HINDI PRONUNCIATION FIXER · YOUR VOICE STAYS THE SAME</label>
