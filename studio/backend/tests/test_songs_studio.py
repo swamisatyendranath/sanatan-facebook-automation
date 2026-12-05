@@ -246,16 +246,17 @@ class SongsStudioUnitTests(unittest.TestCase):
             captured_headers.append((req.full_url, dict(req.header_items())))
             return _FakeUrlopenResponse(payload)
 
-        with patch.dict(os.environ, {"HF_TOKEN": ""}, clear=False):
+        with patch.dict(os.environ, {"HF_TOKEN": "", "ACESTEP_SPACE_ID": "", "HF_SONGS_SPACE": ""}, clear=False):
             with patch("app.songs_studio.urllib.request.urlopen", side_effect=fake_urlopen):
                 info = songs_studio.fetch_gradio_api_info()
         self.assertIn("/generation_wrapper", info["named_endpoints"])
-        self.assertEqual(captured_headers[0][0], "https://ace-music-ace-step-v1-5.hf.space/gradio_api/info")
+        self.assertEqual(captured_headers[0][0], "https://blursed-ace-step-v1-5.hf.space/gradio_api/info")
         self.assertNotIn("Authorization", captured_headers[0][1])
 
-        with patch.dict(os.environ, {"HF_TOKEN": "hf_secret_test"}, clear=False):
+        with patch.dict(os.environ, {"HF_TOKEN": "hf_secret_test", "ACESTEP_SPACE_ID": "Kansasfan/Ace-Step-v1.5"}, clear=False):
             with patch("app.songs_studio.urllib.request.urlopen", side_effect=fake_urlopen):
                 songs_studio.fetch_gradio_api_info()
+        self.assertEqual(captured_headers[1][0], "https://kansasfan-ace-step-v1-5.hf.space/gradio_api/info")
         self.assertEqual(captured_headers[1][1].get("Authorization"), "Bearer hf_secret_test")
 
     def test_build_generation_args_maps_hindi_lyrics_vocal_style_duration_and_format(self):
@@ -317,20 +318,20 @@ class SongsStudioUnitTests(unittest.TestCase):
             def __init__(self, src, token=None, verbose=True, max_workers=40):
                 created.append(("modern", src, token, verbose, max_workers))
 
-        with patch.dict(os.environ, {"HF_TOKEN": "hf_abc123"}, clear=False):
+        with patch.dict(os.environ, {"HF_TOKEN": "hf_abc123", "ACESTEP_SPACE_ID": "", "HF_SONGS_SPACE": ""}, clear=False):
             with patch("gradio_client.Client", LegacyClient):
                 songs_studio.create_gradio_client()
             with patch("gradio_client.Client", ModernClient):
                 songs_studio.create_gradio_client()
 
-        self.assertEqual(created[0], ("legacy", "ACE-Music/Ace-Step-v1.5", "hf_abc123", False))
-        self.assertEqual(created[1], ("modern", "ACE-Music/Ace-Step-v1.5", "hf_abc123", False, 4))
+        self.assertEqual(created[0], ("legacy", "Blursed/Ace-Step-v1.5", "hf_abc123", False))
+        self.assertEqual(created[1], ("modern", "Blursed/Ace-Step-v1.5", "hf_abc123", False, 4))
 
         created.clear()
-        with patch.dict(os.environ, {"HF_TOKEN": ""}, clear=False):
+        with patch.dict(os.environ, {"HF_TOKEN": "", "ACESTEP_SPACE_ID": "", "HF_SONGS_SPACE": ""}, clear=False):
             with patch("gradio_client.Client", ModernClient):
                 songs_studio.create_gradio_client()
-        self.assertEqual(created[0], ("modern", "ACE-Music/Ace-Step-v1.5", None, False, 4))
+        self.assertEqual(created[0], ("modern", "Blursed/Ace-Step-v1.5", None, False, 4))
 
     def test_submit_poll_and_read_audio_lifecycle(self):
         info = _sample_gradio_api_info()
@@ -371,18 +372,19 @@ class SongsStudioUnitTests(unittest.TestCase):
                     self.closed = True
 
             with patch.dict(os.environ, {"HF_TOKEN": ""}, clear=False):
-                with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
-                    with patch("gradio_client.Client", FakeClient):
-                        created = songs_studio.submit_hf_song_job(
-                            caption="Devotional bhajan",
-                            lyrics="हर हर महादेव",
-                            duration_seconds=180,
-                            language="hi",
-                            model="acestep-v15-xl-turbo",
-                            vocal_style="Group devotional chorus",
-                            music_style="Traditional temple bhajan with harmonium and tabla",
-                            audio_format="wav",
-                        )
+                with patch("app.songs_studio.is_space_already_initialized", return_value=False):
+                    with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                        with patch("gradio_client.Client", FakeClient):
+                            created = songs_studio.submit_hf_song_job(
+                                caption="Devotional bhajan",
+                                lyrics="हर हर महादेव",
+                                duration_seconds=180,
+                                language="hi",
+                                model="acestep-v15-xl-turbo",
+                                vocal_style="Group devotional chorus",
+                                music_style="Traditional temple bhajan with harmonium and tabla",
+                                audio_format="wav",
+                            )
 
             job_id = created["job_id"]
             self.assertEqual(created["status"], "queued")
@@ -464,15 +466,16 @@ class SongsStudioUnitTests(unittest.TestCase):
                     pass
 
             with patch.dict(os.environ, {"HF_TOKEN": ""}, clear=False):
-                with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
-                    with patch("gradio_client.Client", FakeClient):
-                        created = songs_studio.submit_hf_song_job(
-                            caption="Devotional bhajan",
-                            lyrics="ॐ नमः शिवाय",
-                            duration_seconds=60,
-                        )
-                        first_poll = songs_studio.poll_hf_song_job(created["job_id"])
-                        second_poll = songs_studio.poll_hf_song_job(created["job_id"])
+                with patch("app.songs_studio.is_space_already_initialized", return_value=False):
+                    with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                        with patch("gradio_client.Client", FakeClient):
+                            created = songs_studio.submit_hf_song_job(
+                                caption="Devotional bhajan",
+                                lyrics="ॐ नमः शिवाय",
+                                duration_seconds=60,
+                            )
+                            first_poll = songs_studio.poll_hf_song_job(created["job_id"])
+                            second_poll = songs_studio.poll_hf_song_job(created["job_id"])
 
             self.assertEqual(first_poll["status"], "queued")
             self.assertEqual(second_poll["status"], "succeeded")
@@ -520,21 +523,95 @@ class SongsStudioUnitTests(unittest.TestCase):
                 pass
 
         with patch.dict(os.environ, {"HF_TOKEN": ""}, clear=False):
-            with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
-                with patch("gradio_client.Client", FakeClient):
-                    created = songs_studio.submit_hf_song_job(
-                        caption="Devotional bhajan",
-                        lyrics="ॐ नमः शिवाय",
-                        duration_seconds=60,
-                    )
-                    first_poll = songs_studio.poll_hf_song_job(created["job_id"])
-                    second_poll = songs_studio.poll_hf_song_job(created["job_id"])
+            with patch("app.songs_studio.is_space_already_initialized", return_value=False):
+                with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                    with patch("gradio_client.Client", FakeClient):
+                        created = songs_studio.submit_hf_song_job(
+                            caption="Devotional bhajan",
+                            lyrics="ॐ नमः शिवाय",
+                            duration_seconds=60,
+                        )
+                        first_poll = songs_studio.poll_hf_song_job(created["job_id"])
+                        second_poll = songs_studio.poll_hf_song_job(created["job_id"])
 
         self.assertEqual(first_poll["status"], "queued")
         self.assertEqual(second_poll["status"], "failed")
         self.assertIn("Model not fully initialized", second_poll["error"])
         self.assertIn("401 Client Error", second_poll["error"])
         self.assertEqual(len(calls), 4)
+
+    def test_submit_skips_init_when_config_already_initialized(self):
+        info = _sample_gradio_api_info()
+        cfg = {
+            "components": [
+                {"id": 1, "props": {"label": "Status", "value": "✅ Model initialized successfully on cuda"}},
+            ]
+        }
+        calls = []
+
+        class FakeJob:
+            def status(self):
+                return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+            def done(self):
+                return False
+
+        class FakeClient:
+            def __init__(self, src, **kwargs):
+                pass
+
+            def predict(self, *args, api_name=None):
+                calls.append(("predict", api_name))
+                return ("should not run",)
+
+            def submit(self, *args, api_name=None):
+                calls.append(("submit", api_name))
+                return FakeJob()
+
+            def close(self):
+                pass
+
+        def fake_urlopen(req, timeout=8.0):
+            return _FakeUrlopenResponse(json.dumps(cfg).encode("utf-8"))
+
+        with patch("app.songs_studio.urllib.request.urlopen", side_effect=fake_urlopen):
+            self.assertTrue(songs_studio.is_space_already_initialized())
+            with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                with patch("gradio_client.Client", FakeClient):
+                    songs_studio.submit_hf_song_job(
+                        caption="Devotional bhajan",
+                        lyrics="ॐ नमः शिवाय",
+                        duration_seconds=60,
+                    )
+        self.assertEqual(calls, [("submit", "/generation_wrapper")])
+
+    def test_build_generation_args_supports_v1_call_endpoint(self):
+        v1_info = {
+            "named_endpoints": {
+                "/__call__": {
+                    "parameters": [
+                        {"label": "Audio Duration", "parameter_name": "audio_duration", "parameter_has_default": True, "parameter_default": -1, "python_type": {"type": "float"}, "component": "Slider"},
+                        {"label": "Tags", "parameter_name": "prompt", "parameter_has_default": True, "parameter_default": "pop", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "parameter_has_default": True, "parameter_default": "", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Infer Steps", "parameter_name": "infer_step", "parameter_has_default": True, "parameter_default": 60, "python_type": {"type": "float"}, "component": "Slider"},
+                    ],
+                    "returns": [{"label": "Text2Music Generated Audio 1", "component": "Audio"}],
+                }
+            }
+        }
+        args, meta = songs_studio.build_generation_args(
+            v1_info,
+            caption="Devotional bhajan",
+            lyrics="हर हर महादेव",
+            duration_seconds=90,
+            vocal_style="Warm Indian male lead vocal",
+            music_style="Indian classical devotional bhajan",
+        )
+        self.assertEqual(meta["api_name"], "/__call__")
+        self.assertEqual(args[0], 90.0)
+        self.assertIn("Warm Indian male lead vocal", args[1])
+        self.assertEqual(args[2], "हर हर महादेव")
+        self.assertEqual(args[3], 60)
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")

@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlencode
 from uuid import uuid4
 
-DEFAULT_HF_SONGS_SPACE = "ACE-Music/Ace-Step-v1.5"
+DEFAULT_HF_SONGS_SPACE = "Blursed/Ace-Step-v1.5"
 HF_PROVIDER_NAME = "ACE-Step 1.5 (Hugging Face Space)"
 _JOB_TTL_SECONDS = 7200
 _MAX_TRACKED_JOBS = 50
@@ -33,7 +33,11 @@ def acestep_config() -> tuple[str, str]:
 
 def songs_space_id() -> str:
     """Return the configured Hugging Face Space ID for Songs Studio."""
-    return os.getenv("HF_SONGS_SPACE", DEFAULT_HF_SONGS_SPACE).strip() or DEFAULT_HF_SONGS_SPACE
+    return (
+        os.getenv("ACESTEP_SPACE_ID", "").strip()
+        or os.getenv("HF_SONGS_SPACE", "").strip()
+        or DEFAULT_HF_SONGS_SPACE
+    )
 
 
 def hf_token_value(hf_token: str | None = None) -> str:
@@ -100,21 +104,27 @@ def _param_default_value(param: dict[str, Any]) -> Any:
         return False
     if py_type.startswith("list"):
         return []
-    if py_type in ("int", "float"):
-        return param.get("parameter_default")
+    if py_type in ("int", "float") or component in ("number", "slider"):
+        default = param.get("parameter_default")
+        return 0 if default is None else default
     if py_type == "str":
         return "" if param.get("parameter_default") is None else param["parameter_default"]
     return param.get("parameter_default")
 
 
 def parse_generation_schema(api_info: dict[str, Any]) -> dict[str, Any]:
-    """Extract /generation_wrapper parameters, models, languages, and formats from /gradio_api/info."""
+    """Extract generation parameters, models, languages, and formats from /gradio_api/info."""
     named = api_info.get("named_endpoints")
     if not isinstance(named, dict):
         raise ValueError("Gradio /gradio_api/info is missing named_endpoints.")
-    endpoint = named.get("/generation_wrapper")
-    if not isinstance(endpoint, dict) or not isinstance(endpoint.get("parameters"), list):
-        raise ValueError("ACE-Step Space /generation_wrapper endpoint was not found in /gradio_api/info.")
+    if isinstance(named.get("/generation_wrapper"), dict) and isinstance(named["/generation_wrapper"].get("parameters"), list):
+        api_name = "/generation_wrapper"
+        endpoint = named["/generation_wrapper"]
+    elif isinstance(named.get("/__call__"), dict) and isinstance(named["/__call__"].get("parameters"), list):
+        api_name = "/__call__"
+        endpoint = named["/__call__"]
+    else:
+        raise ValueError("ACE-Step Space generation endpoint (/generation_wrapper or /__call__) was not found in /gradio_api/info.")
 
     parameters: list[dict[str, Any]] = [p for p in endpoint["parameters"] if isinstance(p, dict)]
     models: list[str] = []
@@ -135,7 +145,12 @@ def parse_generation_schema(api_info: dict[str, Any]) -> dict[str, Any]:
         elif label == "Audio Format" and enum_vals:
             audio_formats = enum_vals
 
+    if api_name == "/__call__" and not models:
+        models = ["ace-step-v1"]
+        default_model = "ace-step-v1"
+
     return {
+        "api_name": api_name,
         "parameters": parameters,
         "returns": endpoint.get("returns", []),
         "models": models or ["acestep-v15-xl-turbo", "acestep-v15-turbo"],
@@ -143,6 +158,42 @@ def parse_generation_schema(api_info: dict[str, Any]) -> dict[str, Any]:
         "languages": languages or ["hi", "sa", "en", "unknown"],
         "audio_formats": audio_formats or ["mp3", "flac"],
     }
+
+
+def is_space_already_initialized(
+    space_id: str | None = None,
+    hf_token: str | None = None,
+    timeout: float = 8.0,
+) -> bool:
+    """Return True if the Space's /config Status component reports successful CUDA initialization."""
+    resolved_space = space_id or songs_space_id()
+    base_url = space_id_to_url(resolved_space)
+    token = hf_token_value(hf_token)
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "Sanatan-Studio/1.0",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    try:
+        request = urllib.request.Request(f"{base_url}/config", headers=headers, method="GET")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            cfg = json.loads(response.read().decode("utf-8"))
+        for comp in cfg.get("components", []):
+            if not isinstance(comp, dict):
+                continue
+            props = comp.get("props")
+            if not isinstance(props, dict):
+                continue
+            if (props.get("label") or "").strip() == "Status":
+                val = str(props.get("value") or "")
+                lower = val.lower()
+                if "initialized successfully" in lower and "error" not in lower and "❌" not in val:
+                    return True
+    except Exception:
+        return False
+    return False
 
 
 def parse_init_schema(api_info: dict[str, Any]) -> dict[str, Any] | None:
@@ -341,44 +392,54 @@ def build_generation_args(
     duration_value = float(duration_seconds)
 
     args: list[Any] = []
+    api_name = schema["api_name"]
     for param in schema["parameters"]:
         pname = (param.get("parameter_name") or "").strip()
         label = (param.get("label") or "").strip()
         enum_vals = _param_enum(param)
         value = _param_default_value(param)
 
-        if pname == "selected_model" or label == "models":
-            value = chosen_model
-        elif pname == "generation_mode":
-            value = "custom" if "custom" in enum_vals or not enum_vals else enum_vals[0]
-        elif pname == "simple_query_input" or label == "Song Description":
-            value = ""
-        elif pname == "simple_vocal_language" or label == "Vocal Language (optional)":
-            value = chosen_language
-        elif label == "Prompt":
-            value = full_prompt
-        elif label == "Lyrics":
-            value = clean_lyrics
-        elif label == "Vocal Language":
-            value = chosen_language
-        elif label == "Audio Duration (seconds)":
-            value = duration_value
-        elif label == "batch size":
-            value = 1
-        elif label == "Audio Format":
-            value = chosen_format
-        elif label == "Thinking":
-            value = True
-        elif label == "Random Seed":
-            value = True
-        elif label == "Seed":
-            value = "-1"
-        elif enum_vals == ["text2music", "repaint", "cover"]:
-            value = "text2music"
+        if api_name == "/__call__":
+            if pname == "audio_duration" or label == "Audio Duration":
+                value = duration_value
+            elif pname == "prompt" or label == "Tags":
+                value = full_prompt
+            elif pname == "lyrics" or label == "Lyrics":
+                value = clean_lyrics
+        else:
+            if pname == "selected_model" or label == "models":
+                value = chosen_model
+            elif pname == "generation_mode":
+                value = "custom" if "custom" in enum_vals or not enum_vals else enum_vals[0]
+            elif pname == "simple_query_input" or label == "Song Description":
+                value = ""
+            elif pname == "simple_vocal_language" or label == "Vocal Language (optional)":
+                value = chosen_language
+            elif label == "Prompt":
+                value = full_prompt
+            elif label == "Lyrics":
+                value = clean_lyrics
+            elif label == "Vocal Language":
+                value = chosen_language
+            elif label == "Audio Duration (seconds)" or pname == "param_15":
+                value = duration_value
+            elif label == "batch size" or pname == "param_16":
+                value = 1
+            elif label == "Audio Format" or pname == "param_30":
+                value = chosen_format
+            elif label == "Thinking":
+                value = True
+            elif label == "Random Seed":
+                value = True
+            elif label == "Seed":
+                value = "-1"
+            elif enum_vals == ["text2music", "repaint", "cover"]:
+                value = "text2music"
 
         args.append(value)
 
     metadata = {
+        "api_name": api_name,
         "model": chosen_model,
         "language": chosen_language,
         "audio_format": chosen_format,
@@ -544,7 +605,7 @@ def submit_hf_song_job(
     space_id: str | None = None,
     hf_token: str | None = None,
 ) -> dict[str, Any]:
-    """Submit a non-blocking song generation job to ACE-Music/Ace-Step-v1.5 via gradio_client."""
+    """Submit a non-blocking song generation job to the configured ACE-Step Hugging Face Space via gradio_client."""
     resolved_space = space_id or songs_space_id()
     api_info = fetch_gradio_api_info(space_id=resolved_space, hf_token=hf_token, timeout=20.0)
     args, metadata = build_generation_args(
@@ -558,15 +619,18 @@ def submit_hf_song_job(
         music_style=music_style,
         audio_format=audio_format,
     )
+    api_name = metadata["api_name"]
+    already_initialized = is_space_already_initialized(space_id=resolved_space, hf_token=hf_token)
 
     client = create_gradio_client(space_id=resolved_space, hf_token=hf_token)
     init_status = ""
     try:
-        try:
-            init_status = initialize_hf_space_service(client, api_info, model=metadata["model"]) or ""
-        except Exception as exc:
-            init_status = str(exc).strip()[:300]
-        gradio_job = client.submit(*args, api_name="/generation_wrapper")
+        if not already_initialized:
+            try:
+                init_status = initialize_hf_space_service(client, api_info, model=metadata["model"]) or ""
+            except Exception as exc:
+                init_status = str(exc).strip()[:300]
+        gradio_job = client.submit(*args, api_name=api_name)
     except Exception:
         _close_client_safely(client)
         raise
@@ -589,6 +653,7 @@ def submit_hf_song_job(
             "space_id": resolved_space,
             "hf_token": hf_token_value(hf_token),
             "api_info": api_info,
+            "api_name": api_name,
             "generation_args": args,
             "init_status": init_status,
             "retried_init": False,
@@ -682,6 +747,7 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
         client = record.get("client")
         retried_init = bool(record.get("retried_init"))
         api_info = record.get("api_info")
+        api_name = record.get("api_name") or "/generation_wrapper"
         generation_args = record.get("generation_args")
         model = record.get("model")
         space_id = record.get("space_id")
@@ -716,7 +782,7 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
                     retry_init_status = initialize_hf_space_service(retry_client, api_info, model=model) or retry_init_status
                 except Exception as exc:
                     retry_init_status = str(exc).strip()[:300] or retry_init_status
-                new_gradio_job = retry_client.submit(*generation_args, api_name="/generation_wrapper")
+                new_gradio_job = retry_client.submit(*generation_args, api_name=api_name)
                 queue_position = None
                 try:
                     queue_position = getattr(new_gradio_job.status(), "rank", None)

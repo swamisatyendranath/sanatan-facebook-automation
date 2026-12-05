@@ -1350,8 +1350,8 @@ async def generate_project_voiceover(project_id: str, payload: VoiceoverRequest)
 
 
 # ------------------------------ Songs Studio ------------------------------
-# Calls the public ACE-Music/Ace-Step-v1.5 Hugging Face Space by default via gradio_client.
-# ACESTEP_API_BASE_URL remains an optional explicit override; no paid fallback is used.
+# Calls the public Blursed/Ace-Step-v1.5 Hugging Face Space by default via gradio_client.
+# ACESTEP_SPACE_ID and ACESTEP_API_BASE_URL remain optional explicit overrides; no paid fallback is used.
 import urllib.error
 from urllib.parse import urlsplit, urlencode, parse_qsl
 from fastapi.responses import Response
