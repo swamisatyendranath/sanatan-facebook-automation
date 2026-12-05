@@ -14,7 +14,8 @@ from typing import Any
 from urllib.parse import urlencode
 from uuid import uuid4
 
-DEFAULT_HF_SONGS_SPACE = "Blursed/Ace-Step-v1.5"
+DEFAULT_HF_SONGS_SPACE = "Reubencf/Kiku-ACE-Step-15"
+DEFAULT_HF_FALLBACK_SPACES = ("Sukhjitraja/ACE-Step", "Reubencf/Kiku-ACE-Step")
 HF_PROVIDER_NAME = "ACE-Step 1.5 (Hugging Face Space)"
 _JOB_TTL_SECONDS = 7200
 _MAX_TRACKED_JOBS = 50
@@ -32,12 +33,35 @@ def acestep_config() -> tuple[str, str]:
 
 
 def songs_space_id() -> str:
-    """Return the configured Hugging Face Space ID for Songs Studio."""
+    """Return the configured primary Hugging Face Space ID for Songs Studio."""
     return (
         os.getenv("ACESTEP_SPACE_ID", "").strip()
         or os.getenv("HF_SONGS_SPACE", "").strip()
         or DEFAULT_HF_SONGS_SPACE
     )
+
+
+def songs_space_candidates(space_id: str | None = None) -> list[str]:
+    """Return ordered Hugging Face Space IDs (primary followed by verified fallbacks)."""
+    if space_id:
+        return [space_id.strip()]
+    override = os.getenv("ACESTEP_SPACE_ID", "").strip() or os.getenv("HF_SONGS_SPACE", "").strip()
+    fallback_env = os.getenv("ACESTEP_FALLBACK_SPACES", "").strip()
+    if override:
+        raw_list = [override] + ([s.strip() for s in fallback_env.split(",") if s.strip()] if fallback_env else [])
+    else:
+        fallbacks = (
+            [s.strip() for s in fallback_env.split(",") if s.strip()]
+            if fallback_env
+            else list(DEFAULT_HF_FALLBACK_SPACES)
+        )
+        raw_list = [DEFAULT_HF_SONGS_SPACE, *fallbacks]
+
+    deduped: list[str] = []
+    for item in raw_list:
+        if item and item not in deduped:
+            deduped.append(item)
+    return deduped
 
 
 def hf_token_value(hf_token: str | None = None) -> str:
@@ -112,19 +136,41 @@ def _param_default_value(param: dict[str, Any]) -> Any:
     return param.get("parameter_default")
 
 
-def parse_generation_schema(api_info: dict[str, Any]) -> dict[str, Any]:
+def _is_instrumental_request(vocal_style: str | None, lyrics: str = "") -> bool:
+    vocal = (vocal_style or "").strip().lower()
+    cleaned_lyrics = (lyrics or "").strip().lower()
+    return "instrumental" in vocal or cleaned_lyrics in ("[instrumental]", "instrumental")
+
+
+def parse_generation_schema(
+    api_info: dict[str, Any],
+    *,
+    vocal_style: str | None = None,
+    lyrics: str = "",
+) -> dict[str, Any]:
     """Extract generation parameters, models, languages, and formats from /gradio_api/info."""
     named = api_info.get("named_endpoints")
     if not isinstance(named, dict):
         raise ValueError("Gradio /gradio_api/info is missing named_endpoints.")
-    if isinstance(named.get("/generation_wrapper"), dict) and isinstance(named["/generation_wrapper"].get("parameters"), list):
+
+    prefer_instrumental = _is_instrumental_request(vocal_style, lyrics)
+    if prefer_instrumental and isinstance(named.get("/instrumental"), dict) and isinstance(named["/instrumental"].get("parameters"), list):
+        api_name = "/instrumental"
+        endpoint = named["/instrumental"]
+    elif isinstance(named.get("/song"), dict) and isinstance(named["/song"].get("parameters"), list):
+        api_name = "/song"
+        endpoint = named["/song"]
+    elif isinstance(named.get("/generation_wrapper"), dict) and isinstance(named["/generation_wrapper"].get("parameters"), list):
         api_name = "/generation_wrapper"
         endpoint = named["/generation_wrapper"]
+    elif isinstance(named.get("/generate"), dict) and isinstance(named["/generate"].get("parameters"), list):
+        api_name = "/generate"
+        endpoint = named["/generate"]
     elif isinstance(named.get("/__call__"), dict) and isinstance(named["/__call__"].get("parameters"), list):
         api_name = "/__call__"
         endpoint = named["/__call__"]
     else:
-        raise ValueError("ACE-Step Space generation endpoint (/generation_wrapper or /__call__) was not found in /gradio_api/info.")
+        raise ValueError("ACE-Step Space generation endpoint was not found in /gradio_api/info.")
 
     parameters: list[dict[str, Any]] = [p for p in endpoint["parameters"] if isinstance(p, dict)]
     models: list[str] = []
@@ -145,9 +191,16 @@ def parse_generation_schema(api_info: dict[str, Any]) -> dict[str, Any]:
         elif label == "Audio Format" and enum_vals:
             audio_formats = enum_vals
 
-    if api_name == "/__call__" and not models:
+    if api_name in ("/song", "/instrumental") and not models:
+        models = ["acestep-v15-turbo"]
+        default_model = "acestep-v15-turbo"
+        if not audio_formats:
+            audio_formats = ["wav"]
+    elif api_name in ("/__call__", "/generate") and not models:
         models = ["ace-step-v1"]
         default_model = "ace-step-v1"
+        if not audio_formats:
+            audio_formats = ["wav"] if api_name == "/generate" else ["mp3"]
 
     return {
         "api_name": api_name,
@@ -378,8 +431,8 @@ def build_generation_args(
     music_style: str | None = None,
     audio_format: str = "mp3",
 ) -> tuple[list[Any], dict[str, Any]]:
-    """Build positional arguments for /generation_wrapper from /gradio_api/info."""
-    schema = parse_generation_schema(api_info)
+    """Build positional arguments for the target Space generation endpoint from /gradio_api/info."""
+    schema = parse_generation_schema(api_info, vocal_style=vocal_style, lyrics=lyrics)
     full_prompt = compose_song_prompt(caption, vocal_style=vocal_style, music_style=music_style)
     clean_lyrics = (lyrics or "").strip()
 
@@ -399,7 +452,31 @@ def build_generation_args(
         enum_vals = _param_enum(param)
         value = _param_default_value(param)
 
-        if api_name == "/__call__":
+        if api_name in ("/song", "/instrumental"):
+            if pname in ("style", "prompt") or label == "Style":
+                value = full_prompt[:512]
+            elif pname == "lyrics" or label == "Lyrics":
+                value = clean_lyrics[:4096]
+            elif pname == "duration" or label.startswith("Length"):
+                value = duration_value
+            elif pname == "seed" or label == "Seed":
+                value = -1
+            elif pname == "meta_json":
+                value = ""
+            elif pname == "steps":
+                value = 8
+            elif pname == "guidance":
+                value = 7
+        elif api_name == "/generate":
+            if pname == "prompt" or label == "Style":
+                value = full_prompt
+            elif pname == "lyrics" or label == "Lyrics":
+                value = clean_lyrics
+            elif pname == "duration" or label.startswith("Length"):
+                value = duration_value
+            elif pname == "seed" or label == "Seed":
+                value = -1
+        elif api_name == "/__call__":
             if pname == "audio_duration" or label == "Audio Duration":
                 value = duration_value
             elif pname == "prompt" or label == "Tags":
@@ -511,7 +588,7 @@ def inspect_hf_space_endpoints(space_id: str | None = None, hf_token: str | None
 
 def get_hf_songs_status(space_id: str | None = None, hf_token: str | None = None) -> dict[str, Any]:
     """Check public ACE-Step Space availability and available models via /gradio_api/info."""
-    resolved_space = space_id or songs_space_id()
+    candidates = songs_space_candidates(space_id)
     if importlib.util.find_spec("gradio_client") is None:
         return {
             "configured": False,
@@ -521,38 +598,38 @@ def get_hf_songs_status(space_id: str | None = None, hf_token: str | None = None
             "default_model": None,
             "message": "gradio_client dependency is not installed on the backend.",
         }
-    try:
-        api_info = fetch_gradio_api_info(space_id=resolved_space, hf_token=hf_token, timeout=15.0)
-        schema = parse_generation_schema(api_info)
-        token_active = bool(hf_token_value(hf_token))
-        auth_note = " Authenticated with HF_TOKEN." if token_active else " Public ZeroGPU queue."
-        return {
-            "configured": True,
-            "reachable": True,
-            "provider": HF_PROVIDER_NAME,
-            "space_id": resolved_space,
-            "models": schema["models"],
-            "default_model": schema["default_model"],
-            "message": f"Hugging Face Space {resolved_space} is reachable.{auth_note}",
-        }
-    except urllib.error.HTTPError as exc:
-        return {
-            "configured": True,
-            "reachable": False,
-            "provider": HF_PROVIDER_NAME,
-            "models": [],
-            "default_model": None,
-            "message": f"Hugging Face Space {resolved_space} returned HTTP {exc.code}.",
-        }
-    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
-        return {
-            "configured": True,
-            "reachable": False,
-            "provider": HF_PROVIDER_NAME,
-            "models": [],
-            "default_model": None,
-            "message": f"Hugging Face Space {resolved_space} is temporarily unreachable ({type(exc).__name__}).",
-        }
+
+    token_active = bool(hf_token_value(hf_token))
+    auth_note = " Authenticated with HF_TOKEN." if token_active else " Public ZeroGPU queue."
+    last_message = f"Hugging Face Space {candidates[0]} is temporarily unreachable."
+
+    for candidate in candidates:
+        try:
+            api_info = fetch_gradio_api_info(space_id=candidate, hf_token=hf_token, timeout=15.0)
+            schema = parse_generation_schema(api_info)
+            fallback_note = f" ({len(candidates) - 1} fallback Space(s) configured.)" if len(candidates) > 1 else ""
+            return {
+                "configured": True,
+                "reachable": True,
+                "provider": HF_PROVIDER_NAME,
+                "space_id": candidate,
+                "models": schema["models"],
+                "default_model": schema["default_model"],
+                "message": f"Hugging Face Space {candidate} is reachable.{auth_note}{fallback_note}",
+            }
+        except urllib.error.HTTPError as exc:
+            last_message = f"Hugging Face Space {candidate} returned HTTP {exc.code}."
+        except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+            last_message = f"Hugging Face Space {candidate} is temporarily unreachable ({type(exc).__name__})."
+
+    return {
+        "configured": True,
+        "reachable": False,
+        "provider": HF_PROVIDER_NAME,
+        "models": [],
+        "default_model": None,
+        "message": last_message,
+    }
 
 
 def _close_client_safely(client: Any) -> None:
@@ -592,6 +669,59 @@ def _prune_old_jobs_locked(now: float) -> None:
                 _close_client_safely(record.get("client"))
 
 
+def _submit_on_candidate_list(
+    candidates: list[str],
+    *,
+    start_index: int,
+    request_params: dict[str, Any],
+    hf_token: str | None = None,
+) -> dict[str, Any]:
+    """Submit a generation job to the first working Space from candidates[start_index:]."""
+    last_exc: Exception | None = None
+    for idx in range(start_index, len(candidates)):
+        candidate = candidates[idx]
+        client = None
+        try:
+            api_info = fetch_gradio_api_info(space_id=candidate, hf_token=hf_token, timeout=20.0)
+            args, metadata = build_generation_args(api_info, **request_params)
+            api_name = metadata["api_name"]
+            already_initialized = is_space_already_initialized(space_id=candidate, hf_token=hf_token)
+
+            client = create_gradio_client(space_id=candidate, hf_token=hf_token)
+            init_status = ""
+            if not already_initialized:
+                try:
+                    init_status = initialize_hf_space_service(client, api_info, model=metadata["model"]) or ""
+                except Exception as exc:
+                    init_status = str(exc).strip()[:300]
+            gradio_job = client.submit(*args, api_name=api_name)
+
+            queue_position = None
+            try:
+                queue_position = getattr(gradio_job.status(), "rank", None)
+            except Exception:
+                pass
+
+            return {
+                "candidate_index": idx,
+                "space_id": candidate,
+                "client": client,
+                "gradio_job": gradio_job,
+                "api_info": api_info,
+                "api_name": api_name,
+                "generation_args": args,
+                "metadata": metadata,
+                "init_status": init_status,
+                "queue_position": queue_position,
+            }
+        except Exception as exc:
+            _close_client_safely(client)
+            last_exc = exc
+
+    assert last_exc is not None
+    raise last_exc
+
+
 def submit_hf_song_job(
     *,
     caption: str,
@@ -605,42 +735,25 @@ def submit_hf_song_job(
     space_id: str | None = None,
     hf_token: str | None = None,
 ) -> dict[str, Any]:
-    """Submit a non-blocking song generation job to the configured ACE-Step Hugging Face Space via gradio_client."""
-    resolved_space = space_id or songs_space_id()
-    api_info = fetch_gradio_api_info(space_id=resolved_space, hf_token=hf_token, timeout=20.0)
-    args, metadata = build_generation_args(
-        api_info,
-        caption=caption,
-        lyrics=lyrics,
-        duration_seconds=duration_seconds,
-        language=language,
-        model=model,
-        vocal_style=vocal_style,
-        music_style=music_style,
-        audio_format=audio_format,
+    """Submit a non-blocking song generation job to the primary ACE-Step Space with fallback."""
+    candidates = songs_space_candidates(space_id)
+    request_params = {
+        "caption": caption,
+        "lyrics": lyrics,
+        "duration_seconds": duration_seconds,
+        "language": language,
+        "model": model,
+        "vocal_style": vocal_style,
+        "music_style": music_style,
+        "audio_format": audio_format,
+    }
+    submission = _submit_on_candidate_list(
+        candidates,
+        start_index=0,
+        request_params=request_params,
+        hf_token=hf_token,
     )
-    api_name = metadata["api_name"]
-    already_initialized = is_space_already_initialized(space_id=resolved_space, hf_token=hf_token)
-
-    client = create_gradio_client(space_id=resolved_space, hf_token=hf_token)
-    init_status = ""
-    try:
-        if not already_initialized:
-            try:
-                init_status = initialize_hf_space_service(client, api_info, model=metadata["model"]) or ""
-            except Exception as exc:
-                init_status = str(exc).strip()[:300]
-        gradio_job = client.submit(*args, api_name=api_name)
-    except Exception:
-        _close_client_safely(client)
-        raise
-
-    queue_position = None
-    try:
-        status_update = gradio_job.status()
-        queue_position = getattr(status_update, "rank", None)
-    except Exception:
-        pass
+    metadata = submission["metadata"]
 
     job_id = f"hf-{uuid4().hex}"
     now = time.time()
@@ -648,14 +761,17 @@ def submit_hf_song_job(
         _prune_old_jobs_locked(now)
         _SONGS_JOBS[job_id] = {
             "job_id": job_id,
-            "gradio_job": gradio_job,
-            "client": client,
-            "space_id": resolved_space,
+            "gradio_job": submission["gradio_job"],
+            "client": submission["client"],
+            "space_id": submission["space_id"],
+            "candidate_spaces": candidates,
+            "candidate_index": submission["candidate_index"],
+            "request_params": request_params,
             "hf_token": hf_token_value(hf_token),
-            "api_info": api_info,
-            "api_name": api_name,
-            "generation_args": args,
-            "init_status": init_status,
+            "api_info": submission["api_info"],
+            "api_name": submission["api_name"],
+            "generation_args": submission["generation_args"],
+            "init_status": submission["init_status"],
             "retried_init": False,
             "model": metadata["model"],
             "audio_format": metadata["audio_format"],
@@ -671,7 +787,7 @@ def submit_hf_song_job(
     return {
         "job_id": job_id,
         "status": "queued",
-        "queue_position": queue_position,
+        "queue_position": submission["queue_position"],
         "provider": HF_PROVIDER_NAME,
     }
 
@@ -715,6 +831,9 @@ def extract_generated_audio_path(result: Any) -> tuple[str | None, str]:
         if path and Path(path).is_file() and Path(path).stat().st_size > 0:
             return path, status_text
 
+    if not status_text and len(result) >= 1 and isinstance(result[0], str) and result[0].strip():
+        status_text = result[0].strip()
+
     return None, status_text
 
 
@@ -751,6 +870,9 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
         generation_args = record.get("generation_args")
         model = record.get("model")
         space_id = record.get("space_id")
+        candidate_spaces = record.get("candidate_spaces") or ([space_id] if space_id else [])
+        candidate_index = int(record.get("candidate_index", 0))
+        request_params = record.get("request_params")
         hf_token = record.get("hf_token")
         init_status = record.get("init_status") or ""
 
@@ -774,6 +896,7 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
             and is_uninitialized_model_error(error_msg)
             and api_info
             and generation_args
+            and parse_init_schema(api_info) is not None
         ):
             retry_client = client or create_gradio_client(space_id=space_id, hf_token=hf_token)
             retry_init_status = init_status
@@ -810,6 +933,50 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
             except Exception as retry_exc:
                 error_msg = f"{error_msg} (Retry after init failed: {format_hf_job_error(retry_exc, has_token=bool(hf_token_value(hf_token)))})"
                 client = retry_client
+
+        if (
+            final_status == "failed"
+            and request_params
+            and candidate_index + 1 < len(candidate_spaces)
+        ):
+            _close_client_safely(client)
+            client = None
+            try:
+                fallback = _submit_on_candidate_list(
+                    candidate_spaces,
+                    start_index=candidate_index + 1,
+                    request_params=request_params,
+                    hf_token=hf_token,
+                )
+                fb_meta = fallback["metadata"]
+                with _JOBS_LOCK:
+                    record = _SONGS_JOBS.get(job_id)
+                    if record is not None:
+                        record["gradio_job"] = fallback["gradio_job"]
+                        record["client"] = fallback["client"]
+                        record["space_id"] = fallback["space_id"]
+                        record["candidate_index"] = fallback["candidate_index"]
+                        record["api_info"] = fallback["api_info"]
+                        record["api_name"] = fallback["api_name"]
+                        record["generation_args"] = fallback["generation_args"]
+                        record["init_status"] = fallback["init_status"]
+                        record["retried_init"] = False
+                        record["model"] = fb_meta["model"]
+                        record["audio_format"] = fb_meta["audio_format"]
+                        record["status"] = "queued"
+                        record["error"] = ""
+                        record["updated_at"] = time.time()
+                        return {
+                            "job_id": job_id,
+                            "status": "queued",
+                            "queue_position": fallback["queue_position"],
+                            "error": "",
+                            "audio_url": None,
+                            "duration_seconds": record["duration_seconds"],
+                            "model": record["model"],
+                        }
+            except Exception as fallback_exc:
+                error_msg = f"{error_msg} (Fallback Space failed: {format_hf_job_error(fallback_exc, has_token=bool(hf_token_value(hf_token)))})"
 
         if final_status == "failed" and is_uninitialized_model_error(error_msg) and init_status:
             if any(tok in init_status.lower() for tok in ("error", "not found", "expired", "❌")):

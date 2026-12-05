@@ -250,7 +250,7 @@ class SongsStudioUnitTests(unittest.TestCase):
             with patch("app.songs_studio.urllib.request.urlopen", side_effect=fake_urlopen):
                 info = songs_studio.fetch_gradio_api_info()
         self.assertIn("/generation_wrapper", info["named_endpoints"])
-        self.assertEqual(captured_headers[0][0], "https://blursed-ace-step-v1-5.hf.space/gradio_api/info")
+        self.assertEqual(captured_headers[0][0], "https://reubencf-kiku-ace-step-15.hf.space/gradio_api/info")
         self.assertNotIn("Authorization", captured_headers[0][1])
 
         with patch.dict(os.environ, {"HF_TOKEN": "hf_secret_test", "ACESTEP_SPACE_ID": "Kansasfan/Ace-Step-v1.5"}, clear=False):
@@ -324,14 +324,14 @@ class SongsStudioUnitTests(unittest.TestCase):
             with patch("gradio_client.Client", ModernClient):
                 songs_studio.create_gradio_client()
 
-        self.assertEqual(created[0], ("legacy", "Blursed/Ace-Step-v1.5", "hf_abc123", False))
-        self.assertEqual(created[1], ("modern", "Blursed/Ace-Step-v1.5", "hf_abc123", False, 4))
+        self.assertEqual(created[0], ("legacy", "Reubencf/Kiku-ACE-Step-15", "hf_abc123", False))
+        self.assertEqual(created[1], ("modern", "Reubencf/Kiku-ACE-Step-15", "hf_abc123", False, 4))
 
         created.clear()
         with patch.dict(os.environ, {"HF_TOKEN": "", "ACESTEP_SPACE_ID": "", "HF_SONGS_SPACE": ""}, clear=False):
             with patch("gradio_client.Client", ModernClient):
                 songs_studio.create_gradio_client()
-        self.assertEqual(created[0], ("modern", "Blursed/Ace-Step-v1.5", None, False, 4))
+        self.assertEqual(created[0], ("modern", "Reubencf/Kiku-ACE-Step-15", None, False, 4))
 
     def test_submit_poll_and_read_audio_lifecycle(self):
         info = _sample_gradio_api_info()
@@ -530,6 +530,7 @@ class SongsStudioUnitTests(unittest.TestCase):
                             caption="Devotional bhajan",
                             lyrics="ॐ नमः शिवाय",
                             duration_seconds=60,
+                            space_id="Custom/SingleSpace",
                         )
                         first_poll = songs_studio.poll_hf_song_job(created["job_id"])
                         second_poll = songs_studio.poll_hf_song_job(created["job_id"])
@@ -612,6 +613,149 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertIn("Warm Indian male lead vocal", args[1])
         self.assertEqual(args[2], "हर हर महादेव")
         self.assertEqual(args[3], 60)
+
+    def test_build_generation_args_supports_kiku_v15_song_and_instrumental_endpoints(self):
+        kiku_info = {
+            "named_endpoints": {
+                "/song": {
+                    "parameters": [
+                        {"label": "Style", "parameter_name": "style", "parameter_has_default": False, "parameter_default": None, "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "parameter_has_default": False, "parameter_default": None, "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Length (-1 lets the model choose)", "parameter_name": "duration", "parameter_has_default": True, "parameter_default": -1, "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Seed", "parameter_name": "seed", "parameter_has_default": True, "parameter_default": -1, "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Tempo, key and metre (JSON, optional)", "parameter_name": "meta_json", "parameter_has_default": False, "parameter_default": None, "python_type": {"type": "str"}, "component": "Textbox"},
+                    ],
+                    "returns": [{"label": "Status", "component": "Textbox"}, {"label": "Song", "component": "Audio"}],
+                },
+                "/instrumental": {
+                    "parameters": [
+                        {"label": "Style", "parameter_name": "prompt", "parameter_has_default": False, "parameter_default": None, "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "parameter_has_default": False, "parameter_default": None, "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Length (s)", "parameter_name": "duration", "parameter_has_default": True, "parameter_default": 60, "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Steps (turbo uses 8)", "parameter_name": "steps", "parameter_has_default": True, "parameter_default": 8, "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Guidance (unused by turbo)", "parameter_name": "guidance", "parameter_has_default": True, "parameter_default": 7, "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Seed", "parameter_name": "seed", "parameter_has_default": True, "parameter_default": -1, "python_type": {"type": "float"}, "component": "Number"},
+                    ],
+                    "returns": [{"label": "Status", "component": "Textbox"}, {"label": "Result", "component": "Audio"}],
+                },
+            }
+        }
+        song_args, song_meta = songs_studio.build_generation_args(
+            kiku_info,
+            caption="Devotional bhajan",
+            lyrics="ॐ नमः शिवाय",
+            duration_seconds=180,
+            vocal_style="Warm Indian male lead vocal",
+            music_style="Indian classical devotional bhajan",
+        )
+        self.assertEqual(song_meta["api_name"], "/song")
+        self.assertIn("Warm Indian male lead vocal", song_args[0])
+        self.assertEqual(song_args[1], "ॐ नमः शिवाय")
+        self.assertEqual(song_args[2], 180.0)
+        self.assertEqual(song_args[3], -1)
+        self.assertEqual(song_args[4], "")
+
+        inst_args, inst_meta = songs_studio.build_generation_args(
+            kiku_info,
+            caption="Peaceful temple bansuri",
+            lyrics="[Instrumental]",
+            duration_seconds=90,
+            vocal_style="Instrumental only",
+            music_style="Soft meditation with bansuri and tanpura",
+        )
+        self.assertEqual(inst_meta["api_name"], "/instrumental")
+        self.assertEqual(inst_args[2], 90.0)
+        self.assertEqual(inst_args[3], 8)
+
+    def test_automatic_fallback_on_upstream_cuda_runtime_error(self):
+        kiku_info = {
+            "named_endpoints": {
+                "/song": {
+                    "parameters": [
+                        {"label": "Style", "parameter_name": "style", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Length (-1 lets the model choose)", "parameter_name": "duration", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Seed", "parameter_name": "seed", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Tempo, key and metre (JSON, optional)", "parameter_name": "meta_json", "python_type": {"type": "str"}, "component": "Textbox"},
+                    ],
+                    "returns": [{"label": "Status", "component": "Textbox"}, {"label": "Song", "component": "Audio"}],
+                }
+            }
+        }
+        v1_info = {
+            "named_endpoints": {
+                "/__call__": {
+                    "parameters": [
+                        {"label": "Audio Duration", "parameter_name": "audio_duration", "python_type": {"type": "float"}, "component": "Slider"},
+                        {"label": "Tags", "parameter_name": "prompt", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "python_type": {"type": "str"}, "component": "Textbox"},
+                    ],
+                    "returns": [{"label": "Text2Music Generated Audio 1", "component": "Audio"}],
+                }
+            }
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mp3_file = Path(tmpdir) / "fallback.mp3"
+            mp3_file.write_bytes(b"ID3\x03\x00fallback-mp3-stream")
+
+            class PrimaryFailedJob:
+                def status(self):
+                    return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    raise RuntimeError("Expected all tensors to be on the same device, but got mat2 is on cpu, different from other tensors on cuda:0")
+
+            class FallbackSucceededJob:
+                def status(self):
+                    return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    return (str(mp3_file), {"task": "text2music"})
+
+            visited_spaces = []
+
+            class FakeClient:
+                def __init__(self, src, **kwargs):
+                    self.src = src
+                    visited_spaces.append(src)
+
+                def submit(self, *args, api_name=None):
+                    if self.src == "Reubencf/Kiku-ACE-Step-15":
+                        return PrimaryFailedJob()
+                    return FallbackSucceededJob()
+
+                def close(self):
+                    pass
+
+            def fake_info(space_id=None, hf_token=None, timeout=15.0):
+                return kiku_info if space_id == "Reubencf/Kiku-ACE-Step-15" else v1_info
+
+            with patch.dict(os.environ, {"ACESTEP_SPACE_ID": "", "ACESTEP_FALLBACK_SPACES": ""}, clear=False):
+                with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                    with patch("app.songs_studio.fetch_gradio_api_info", side_effect=fake_info):
+                        with patch("gradio_client.Client", FakeClient):
+                            created = songs_studio.submit_hf_song_job(
+                                caption="Devotional bhajan",
+                                lyrics="ॐ नमः शिवाय",
+                                duration_seconds=60,
+                            )
+                            first_poll = songs_studio.poll_hf_song_job(created["job_id"])
+                            second_poll = songs_studio.poll_hf_song_job(created["job_id"])
+
+            self.assertEqual(visited_spaces, ["Reubencf/Kiku-ACE-Step-15", "Sukhjitraja/ACE-Step"])
+            self.assertEqual(first_poll["status"], "queued")
+            self.assertEqual(second_poll["status"], "succeeded")
+            self.assertEqual(second_poll["audio_url"], f"/api/songs/audio?job_id={created['job_id']}")
+            audio_bytes, media_type = songs_studio.read_hf_song_audio(created["job_id"])
+            self.assertEqual(media_type, "audio/mpeg")
+            self.assertTrue(audio_bytes.startswith(b"ID3"))
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
