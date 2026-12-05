@@ -48,6 +48,29 @@ else:
 
 app = FastAPI(title="Sanatan AI Video Studio API", version="0.3.0")
 
+
+@app.middleware("http")
+async def studio_api_access_guard(request, call_next):
+    # CORS preflight and health checks must remain reachable; all other API routes
+    # require the owner-managed token before any database/provider work can run.
+    if request.url.path.startswith("/api/") and request.url.path != "/api/health" and request.method != "OPTIONS":
+        expected = os.getenv("STUDIO_ACCESS_TOKEN", "").strip()
+        supplied = request.headers.get("X-Studio-Access-Token", "").strip()
+        if len(expected) < 32:
+            from starlette.responses import JSONResponse
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "Studio access is not securely configured. Set STUDIO_ACCESS_TOKEN to a random value of at least 32 characters in Render."},
+            )
+        import hmac
+        if not supplied or not hmac.compare_digest(supplied, expected):
+            from starlette.responses import JSONResponse
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Enter your Sanatan Studio access key to continue."},
+            )
+    return await call_next(request)
+
 configured_origins = os.getenv("STUDIO_CORS_ORIGINS", "")
 allowed_origins = [
     origin.strip().rstrip("/")
