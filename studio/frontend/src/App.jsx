@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import VoiceoverStudio from "./VoiceoverStudio.jsx";
 import SoundEffectsPanel from "./SoundEffectsPanel.jsx";
 import SongsStudio from "./SongsStudio.jsx";
+import { studioFetch } from "./studioApi.js";
 import {
   ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
@@ -166,7 +167,7 @@ function App() {
     setBusy(true);
     setNotice("");
     try {
-      const response = await fetch(`${API}/api/projects`, { method: "DELETE" });
+      const response = await studioFetch(`${API}/api/projects`, { method: "DELETE" });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.detail || "Could not delete saved projects.");
       await clearAllStudioMedia();
@@ -188,12 +189,12 @@ function App() {
 
   async function loadProjects() {
     try {
-      const response = await fetch(`${API}/api/projects`);
+      const response = await studioFetch(`${API}/api/projects`);
       if (!response.ok) throw new Error("API unavailable");
       const data = await response.json();
       setProjects(data.projects || []);
       setApiState("online");
-      try { const statusResponse = await fetch(API + "/api/media/status"); if (statusResponse.ok) { const mediaStatus = await statusResponse.json(); setImageServiceConfigured(mediaStatus.image_generation_configured === true); setReferenceImageServiceConfigured(mediaStatus.reference_image_generation_configured === true); } } catch { setImageServiceConfigured(false); }
+      try { const statusResponse = await studioFetch(API + "/api/media/status"); if (statusResponse.ok) { const mediaStatus = await statusResponse.json(); setImageServiceConfigured(mediaStatus.image_generation_configured === true); setReferenceImageServiceConfigured(mediaStatus.reference_image_generation_configured === true); } } catch { setImageServiceConfigured(false); }
     } catch {
       setApiState("offline");
     }
@@ -209,7 +210,7 @@ function App() {
       setVoiceoverUrl(await loadVoiceover(project.id));
       setSoundEffects(await loadProjectSounds(project.id));
     } catch { setImageError("Saved project media could not be read from this browser. Downloaded copies remain safe."); }
-    try { const response = await fetch(`${API}/api/projects/${project.id}/plan`);
+    try { const response = await studioFetch(`${API}/api/projects/${project.id}/plan`);
       if (!response.ok) throw new Error("Could not load this project plan.");
       const data = await response.json(); setSelectedPlan(data.plan || null);
     } catch (error) { setPlanError(error.message || "Could not load the saved plan."); }
@@ -226,7 +227,7 @@ function App() {
   async function generatePlan() {
     if (!selectedProject) return;
     setPlanBusy(true); setPlanError("");
-    try { const response = await fetch(`${API}/api/projects/${selectedProject.id}/plan`, { method: "POST" });
+    try { const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/plan`, { method: "POST" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Script generation failed.");
       setSelectedPlan(data.plan);
@@ -270,7 +271,7 @@ function App() {
         if (sceneImages[key]) continue;
         const identity = characterIdentityText(character);
         const prompt = `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. Identity bible: ${identity.slice(0, 700)}. Tradition: ${(character.tradition_note || "").slice(0, 100)}. The actor wears physically real handcrafted costume, real antique gold metal crown and jewellery, detailed fabric, practical prosthetic makeup and realistic skin pores. Photographed on a real cinematic set with a dark atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
-        const response = await fetch(`${API}/api/projects/${selectedProject.id}/scenes/0/image`, {
+        const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/0/image`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ prompt, aspect_ratio: "16:9" })
         });
@@ -313,7 +314,7 @@ function App() {
       const referenceImages = referenceImageServiceConfigured
         ? characters.map(character => availableImages[`character-reference:${character.character_id}`]).filter(Boolean).slice(0, 4)
         : [];
-      const response = await fetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
+      const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -366,7 +367,7 @@ function App() {
     const sceneNumber = String(scene.scene_number);
     setAnimationBusy(sceneNumber); setAnimationError("");
     try {
-      const response = await fetch(`${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`, {
+      const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -400,7 +401,7 @@ function App() {
     if (!selectedProject || !selectedPlan?.full_narration?.trim()) return;
     setVoiceBusy(true); setVoiceError("");
     try {
-      const response = await fetch(API + "/api/projects/" + selectedProject.id + "/voiceover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: selectedPlan.full_narration, language: selectedProject.language, voice: "Gacrux" }) });
+      const response = await studioFetch(API + "/api/projects/" + selectedProject.id + "/voiceover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: selectedPlan.full_narration, language: selectedProject.language, voice: "Gacrux" }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Voiceover generation failed.");
       const url = "data:" + data.mime_type + ";base64," + data.audio_data;
@@ -630,7 +631,7 @@ function App() {
     setBusy(true);
     setNotice("");
     try {
-      const response = await fetch(`${API}/api/projects`, {
+      const response = await studioFetch(`${API}/api/projects`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
