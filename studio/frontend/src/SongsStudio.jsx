@@ -3,6 +3,13 @@ import { AudioLines, Download, LoaderCircle, Music2, RefreshCw, ShieldCheck } fr
 import { studioFetch } from "./studioApi.js";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+function fileSlug(value, fallback = "sanatan-bhajan") {
+  return String(value || "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 64) || fallback;
+}
+function fileStamp() {
+  const d=new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}-${String(d.getMinutes()).padStart(2,"0")}-${String(d.getSeconds()).padStart(2,"0")}`;
+}
 const initial = { caption: "A premium devotional bhajan for Lord Shiva, soulful Indian classical melody, warm male lead vocal, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.", lyrics: "", duration_seconds: 180, language: "hi", model: "acestep-v15-turbo" };
 
 export default function SongsStudio() {
@@ -90,7 +97,7 @@ export default function SongsStudio() {
       {!provider.reachable && <div className="service-warning" role="status"><strong>Song engine needs reconnection.</strong><br/>{provider.message || "The in-app ACE-Step provider is not connected yet. External browser generation is not used by this Studio."}<br/><span>No paid provider or automatic fallback is used.</span></div>}
       {busy && <div className="voice-status-row"><div><LoaderCircle className="spin" size={18}/><div><strong>{job?.status || "Submitting job"}</strong><span>{job?.queue_position ? "Queue position: " + job.queue_position : "The Studio is tracking your generation job."}</span></div></div></div>}
       {error && <p className="notice" role="alert">{error}</p>}
-      {audioUrl && <div className="plan-block"><label>YOUR GENERATED SONG</label><audio controls src={audioUrl} style={{width:"100%"}}/><a className="secondary-btn" href={audioUrl} download="sanatan-bhajan.mp3"><Download size={14}/> Download MP3</a></div>}
+      {audioUrl && <div className="plan-block"><label>YOUR GENERATED SONG</label><audio controls src={audioUrl} style={{width:"100%"}}/><a className="secondary-btn" href={audioUrl} download={`${fileSlug(form.caption || form.lyrics)}_${form.language || "audio"}_${fileStamp()}.mp3`}><Download size={14}/> Download MP3</a></div>}
       <p className="service-warning"><ShieldCheck size={13}/> Free-first provider connection. Hindi/Sanskrit pronunciation and musical quality must be auditioned; language selection is not a quality guarantee.</p>
     </form>
   </section>;
