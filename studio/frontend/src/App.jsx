@@ -532,7 +532,7 @@ function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `${downloadSlug(selectedProject.title)}_cinematic-draft_${downloadStamp()}.webm`";
+      link.download = `${downloadSlug(selectedProject.title)}_cinematic-draft_${downloadStamp()}.webm`;
       document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       setRenderProgress(100);
@@ -589,7 +589,7 @@ function App() {
       const url = URL.createObjectURL(mp4);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `${downloadSlug(selectedProject.title)}_${downloadStamp()}.mp4`";
+      link.download = `${downloadSlug(selectedProject.title)}_${downloadStamp()}.mp4`;
       document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       setMp4Progress(100); setMp4Status("MP4 ready — download started.");
