@@ -1423,9 +1423,9 @@ async def songs_provider_status() -> dict:
     base, key = _acestep_config()
     if not base:
         return {"configured": False, "reachable": False, "provider": "ACE-Step 1.5",
-                "message": "Song engine is not connected. Configure ACESTEP_API_BASE_URL on the backend."}
+                "message": "Music engine endpoint is not configured. The permanent GPU service must be deployed first."}
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
             health = await client.get(base + "/health", headers=_acestep_headers(key))
             health.raise_for_status()
             health_data = _acestep_data(health.json())
@@ -1439,36 +1439,15 @@ async def songs_provider_status() -> dict:
             return {"configured": True, "reachable": True, "provider": "ACE-Step 1.5",
                     "models": models,
                     "default_model": model_data.get("default_model") if isinstance(model_data, dict) else None,
-                    "message": "ACE-Step API health check passed. Available models are loaded on the connected GPU server."}
+                    "message": "Permanent ACE-Step API is healthy. GPU service is reachable."}
     except HTTPException as exc:
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5", "message": str(exc.detail)}
     except httpx.HTTPStatusError as exc:
-        # Surface the upstream status safely (never echo request headers or API keys).
-        try:
-            upstream_body = exc.response.text[:300].strip()
-        except Exception:
-            upstream_body = ""
-        if exc.response.status_code == 530:
-            message = (
-                "Colab/Cloudflare tunnel is offline (HTTP 530). Reconnect the Colab runtime, "
-                "rerun the API and tunnel cells, then replace ACESTEP_API_BASE_URL in Render "
-                "with the new trycloudflare URL and redeploy."
-            )
-        elif exc.response.status_code in (401, 403):
-            message = (
-                "ACE-Step authentication failed. The API key in Render does not match the "
-                "key used by the currently running Colab server. Copy the current notebook "
-                "API_KEY into ACESTEP_API_KEY in Render, save, and redeploy."
-            )
-        else:
-            message = f"ACE-Step endpoint returned HTTP {exc.response.status_code}."
-            if upstream_body and "cloudflare" not in upstream_body.lower():
-                message += f" Provider response: {upstream_body}"
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5",
-                "message": message[:500]}
+                "message": f"ACE-Step endpoint returned HTTP {exc.response.status_code}."}
     except httpx.HTTPError as exc:
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5",
-                "message": f"Provider connection failed ({type(exc).__name__}). Check that Colab API and Cloudflare tunnel are still running."}
+                "message": f"ACE-Step endpoint is temporarily unreachable ({type(exc).__name__})."}
     except (ValueError, TypeError):
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5",
                 "message": "ACE-Step returned an unreadable health response."}
@@ -1478,13 +1457,13 @@ async def songs_provider_status() -> dict:
 async def create_song_generation(payload: SongGenerationRequest) -> dict:
     base, key = _acestep_config()
     if not base:
-        raise HTTPException(status_code=503, detail="ACE-Step is not connected. No music provider was called.")
+        raise HTTPException(status_code=503, detail="ACE-Step GPU service is not configured yet.")
     body = {"prompt": payload.caption.strip(), "lyrics": payload.lyrics.strip(), "thinking": True,
             "vocal_language": payload.language, "audio_format": payload.audio_format,
             "audio_duration": payload.duration_seconds, "batch_size": 1, "model": payload.model}
     try:
-        async with httpx.AsyncClient(timeout=45.0, follow_redirects=False) as client:
-            response = await client.post(base + "/v1/music/generate", json=body, headers=_acestep_headers(key))
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
+            response = await client.post(base + "/release_task", json=body, headers=_acestep_headers(key))
             response.raise_for_status()
         data = _acestep_data(response.json())
         task_id = data.get("task_id") if isinstance(data, dict) else None
@@ -1509,26 +1488,20 @@ async def get_song_generation(job_id: str) -> dict:
         raise HTTPException(status_code=400, detail="Invalid song job ID.")
     base, key = _acestep_config()
     if not base:
-        raise HTTPException(status_code=503, detail="ACE-Step is not connected.")
+        raise HTTPException(status_code=503, detail="ACE-Step GPU service is not configured yet.")
     try:
-        async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
-            response = await client.get(base + "/v1/jobs/" + job_id, 
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+            response = await client.post(base + "/query_result", json={"task_id_list": [job_id]},
                                          headers=_acestep_headers(key))
             response.raise_for_status()
         data = _acestep_data(response.json())
-        task = data if isinstance(data, dict) else {}
+        task = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
         raw_status = task.get("status", 0)
-        status_text = str(raw_status).strip().lower()
-        if status_text in ("succeeded", "success", "completed"):
-            numeric_status = 1
-        elif status_text in ("failed", "error", "cancelled", "canceled"):
-            numeric_status = 2
-        else:
-            try:
-                numeric_status = int(raw_status)
-            except (TypeError, ValueError):
-                numeric_status = 0
-        items = task.get("result") or {}
+        try:
+            numeric_status = int(raw_status)
+        except (TypeError, ValueError):
+            numeric_status = 0
+        items = task.get("result") or []
         if isinstance(items, str):
             try:
                 items = json.loads(items)
@@ -1541,9 +1514,8 @@ async def get_song_generation(job_id: str) -> dict:
             try:
                 numeric_status = int(result.get("status"))
             except (TypeError, ValueError):
-                result_status = str(result.get("status")).strip().lower()
-                numeric_status = 1 if result_status in ("succeeded", "success", "completed") else 2 if result_status in ("failed", "error") else 0
-        audio_path = result.get("first_audio_path") or (result.get("audio_paths") or [None])[0] or result.get("file")
+                numeric_status = 0
+        audio_path = result.get("file") or result.get("first_audio_path") or (result.get("audio_paths") or [None])[0]
         audio_url = None
         if numeric_status == 1 and audio_path:
             parsed = urlsplit(str(audio_path))
@@ -1559,16 +1531,7 @@ async def get_song_generation(job_id: str) -> dict:
     except HTTPException:
         raise
     except httpx.HTTPStatusError as exc:
-        # Preserve the upstream error message for diagnosis (for example 401 auth,
-        # 404 task route, 429 queue saturation, or 500 generation failure).
-        try:
-            upstream_body = exc.response.text[:500].strip()
-        except Exception:
-            upstream_body = ""
-        detail = f"ACE-Step status check failed (HTTP {exc.response.status_code})."
-        if upstream_body:
-            detail += f" Provider response: {upstream_body}"
-        raise HTTPException(status_code=502, detail=detail[:800]) from exc
+        raise HTTPException(status_code=502, detail=f"ACE-Step status check failed (HTTP {exc.response.status_code}).") from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(status_code=503, detail=f"Could not check song job: {type(exc).__name__}.") from exc
 
