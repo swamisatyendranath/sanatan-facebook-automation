@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AudioLines, Download, LoaderCircle, Music2, RefreshCw, ShieldCheck } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
-const initial = { caption: "A premium devotional bhajan for Lord Shiva, soulful Indian classical melody, warm male lead vocal, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.", lyrics: "", duration_seconds: 180, language: "hi", model: "acestep-v15-xl-turbo" };
+const initial = { caption: "A premium devotional bhajan for Lord Shiva, soulful Indian classical melody, warm male lead vocal, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.", lyrics: "", duration_seconds: 180, language: "hi", model: "acestep-v15-turbo" };
 
 export default function SongsStudio() {
   const [form, setForm] = useState(initial);
