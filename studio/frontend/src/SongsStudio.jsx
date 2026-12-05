@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioLines, Download, LoaderCircle, Music2, RefreshCw, ShieldCheck } from "lucide-react";
-import { studioFetch } from "./studioApi.js";
+import { studioFetch, studioFetchBlobUrl } from "./studioApi.js";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+function formatFromMime(mimeType, fallback = "mp3") {
+  if (mimeType === "audio/wav" || mimeType === "audio/x-wav") return "wav";
+  if (mimeType === "audio/flac" || mimeType === "audio/x-flac") return "flac";
+  if (mimeType === "audio/mpeg" || mimeType === "audio/mp3") return "mp3";
+  if (mimeType === "audio/ogg") return "ogg";
+  return fallback;
+}
 function fileSlug(value, fallback = "sanatan-bhajan") {
   return String(value || "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 64) || fallback;
 }
@@ -21,6 +28,15 @@ export default function SongsStudio() {
   const [audioUrl, setAudioUrl] = useState("");
   const [resultFormat, setResultFormat] = useState("mp3");
   const pollRef = useRef(false);
+  const audioObjectUrlRef = useRef("");
+
+  function replaceAudioUrl(nextUrl = "") {
+    if (audioObjectUrlRef.current && audioObjectUrlRef.current.startsWith("blob:")) {
+      URL.revokeObjectURL(audioObjectUrlRef.current);
+    }
+    audioObjectUrlRef.current = nextUrl;
+    setAudioUrl(nextUrl);
+  }
 
   async function checkProvider() {
     setProvider(current => ({ ...current, checking: true }));
@@ -50,13 +66,14 @@ export default function SongsStudio() {
       window.clearInterval(retry);
       document.removeEventListener("visibilitychange", onVisible);
       pollRef.current = false;
+      replaceAudioUrl("");
     };
   }, []);
 
   async function generate(event) {
     event.preventDefault();
     if (!form.lyrics.trim()) { setError("Please add your bhajan lyrics first."); return; }
-    setBusy(true); setError(""); setJob(null); setAudioUrl(""); setResultFormat(form.audio_format || "mp3"); pollRef.current = true;
+    setBusy(true); setError(""); setJob(null); replaceAudioUrl(""); setResultFormat(form.audio_format || "mp3"); pollRef.current = true;
     try {
       const response = await studioFetch(API + "/api/songs/generate", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -73,7 +90,16 @@ export default function SongsStudio() {
         const status = await statusResponse.json();
         if (!statusResponse.ok) throw new Error(status.detail || "Could not check generation progress.");
         setJob(current => ({ ...current, ...status }));
-        if (status.status === "succeeded" && status.audio_url) { setAudioUrl(API + status.audio_url); break; }
+        if (status.status === "succeeded" && status.audio_url) {
+          const { url, mimeType } = await studioFetchBlobUrl(API + status.audio_url);
+          if (!pollRef.current) {
+            URL.revokeObjectURL(url);
+            break;
+          }
+          setResultFormat(formatFromMime(mimeType, form.audio_format || "mp3"));
+          replaceAudioUrl(url);
+          break;
+        }
         if (status.status === "failed") throw new Error(status.error || "The music model could not complete this song.");
         attempts += 1;
       }

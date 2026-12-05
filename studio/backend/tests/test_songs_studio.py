@@ -811,3 +811,36 @@ class SongsStudioFastAPITests(unittest.TestCase):
                 self.assertTrue(override_result["reachable"])
                 self.assertEqual(override_result["provider"], "ACE-Step 1.5")
                 self.assertEqual(override_result["models"], ["acestep-v15-turbo"])
+
+    def test_songs_audio_accepts_header_or_key_query_param_fallback(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+
+        token = "a" * 32
+        client = TestClient(app)
+
+        with patch.dict(os.environ, {"STUDIO_ACCESS_TOKEN": token}, clear=False):
+            with patch("app.main.read_hf_song_audio", return_value=(b"ID3\x03\x00test-mp3", "audio/mpeg")):
+                missing = client.get("/api/songs/audio", params={"job_id": "hf-test123"})
+                self.assertEqual(missing.status_code, 401)
+
+                wrong = client.get("/api/songs/audio", params={"job_id": "hf-test123", "key": "wrong"})
+                self.assertEqual(wrong.status_code, 401)
+
+                by_header = client.get(
+                    "/api/songs/audio",
+                    params={"job_id": "hf-test123"},
+                    headers={"X-Studio-Access-Token": token},
+                )
+                self.assertEqual(by_header.status_code, 200)
+                self.assertEqual(by_header.headers["content-type"], "audio/mpeg")
+
+                by_key = client.get("/api/songs/audio", params={"job_id": "hf-test123", "key": token})
+                self.assertEqual(by_key.status_code, 200)
+                self.assertTrue(by_key.content.startswith(b"ID3"))
+
+                by_access_key = client.get("/api/songs/audio", params={"job_id": "hf-test123", "access_key": token})
+                self.assertEqual(by_access_key.status_code, 200)
+
+                other_route = client.get("/api/songs/status", params={"key": token})
+                self.assertEqual(other_route.status_code, 401)

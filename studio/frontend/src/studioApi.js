@@ -18,6 +18,10 @@ async function saveToken(token) {
   else localStorage.setItem(TOKEN_KEY, token);
 }
 
+export async function getStudioAccessToken() {
+  return readToken();
+}
+
 export async function studioFetch(input, options = {}) {
   let token = await readToken();
   if (!token && typeof window !== "undefined") {
@@ -30,4 +34,26 @@ export async function studioFetch(input, options = {}) {
   const headers = new Headers(options.headers || {});
   if (token) headers.set("X-Studio-Access-Token", token);
   return fetch(input, { ...options, headers });
+}
+
+export async function studioFetchBlobUrl(input, options = {}) {
+  const response = await studioFetch(input, options);
+  if (!response.ok) {
+    let detail = `Could not download audio (HTTP ${response.status}).`;
+    try {
+      const data = await response.json();
+      if (data?.detail) detail = data.detail;
+    } catch {
+      // Ignore non-JSON error responses.
+    }
+    throw new Error(detail);
+  }
+  const blob = await response.blob();
+  if (!blob || !blob.size) {
+    throw new Error("The downloaded audio file was empty.");
+  }
+  return {
+    url: URL.createObjectURL(blob),
+    mimeType: (blob.type || response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase(),
+  };
 }

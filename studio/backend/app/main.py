@@ -57,6 +57,12 @@ async def studio_api_access_guard(request, call_next):
     if request.url.path.startswith("/api/") and request.url.path != "/api/health" and request.method != "OPTIONS":
         expected = os.getenv("STUDIO_ACCESS_TOKEN", "").strip()
         supplied = request.headers.get("X-Studio-Access-Token", "").strip()
+        if not supplied and request.url.path == "/api/songs/audio":
+            supplied = (
+                request.query_params.get("key")
+                or request.query_params.get("access_key")
+                or ""
+            ).strip()
         if len(expected) < 32:
             from starlette.responses import JSONResponse
             return JSONResponse(
