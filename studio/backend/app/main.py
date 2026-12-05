@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import audioop
 import binascii
@@ -1349,22 +1350,33 @@ async def generate_project_voiceover(project_id: str, payload: VoiceoverRequest)
 
 
 # ------------------------------ Songs Studio ------------------------------
-# ACE-Step is an optional, explicitly configured provider. No paid fallback is used.
-from urllib.parse import urlsplit, urlunsplit, urlencode, parse_qsl
+# Calls the public ACE-Music/Ace-Step-v1.5 Hugging Face Space by default via gradio_client.
+# ACESTEP_API_BASE_URL remains an optional explicit override; no paid fallback is used.
+import urllib.error
+from urllib.parse import urlsplit, urlencode, parse_qsl
 from fastapi.responses import Response
+from .songs_studio import (
+    acestep_config as _acestep_config,
+    compose_song_prompt,
+    get_hf_songs_status,
+    inspect_hf_space_endpoints,
+    is_hf_song_job,
+    poll_hf_song_job,
+    read_hf_song_audio,
+    submit_hf_song_job,
+)
 
 
 class SongGenerationRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=160)
     caption: str = Field(min_length=8, max_length=2000)
     lyrics: str = Field(min_length=1, max_length=12000)
     duration_seconds: int = Field(default=180, ge=10, le=600)
     language: Literal["hi", "sa", "en"] = "hi"
     model: str = Field(default="acestep-v15-turbo", max_length=80)
-    audio_format: Literal["mp3", "wav"] = "mp3"
-
-
-def _acestep_config() -> tuple[str, str]:
-    return (os.getenv("ACESTEP_API_BASE_URL", "").strip().rstrip("/"), os.getenv("ACESTEP_API_KEY", "").strip())
+    vocal_style: str | None = Field(default=None, max_length=200)
+    music_style: str | None = Field(default=None, max_length=200)
+    audio_format: Literal["mp3", "wav", "flac"] = "mp3"
 
 
 def _acestep_headers(key: str) -> dict:
@@ -1382,48 +1394,23 @@ def _acestep_data(payload: dict) -> dict | list:
 
 
 @app.get("/api/songs/provider-info")
-def songs_provider_info() -> dict:
+async def songs_provider_info() -> dict:
     """Inspect the public ACE-Step Gradio API without starting a paid service."""
     try:
-        from gradio_client import Client
-        client = Client("ACE-Music/Ace-Step-v1.5", verbose=False)
-        info = client.view_api(all_endpoints=True, print_info=False, return_format="dict") or {}
-        endpoints = []
-        for group_name in ("named_endpoints", "unnamed_endpoints"):
-            group = info.get(group_name, {})
-            if not isinstance(group, dict):
-                continue
-            for endpoint_name, details in group.items():
-                if not isinstance(details, dict):
-                    continue
-                params = []
-                for parameter in details.get("parameters", []):
-                    if isinstance(parameter, dict):
-                        params.append({
-                            "label": parameter.get("label"),
-                            "parameter_name": parameter.get("parameter_name"),
-                            "component": parameter.get("component"),
-                            "type": parameter.get("python_type"),
-                            "example": parameter.get("example_input"),
-                        })
-                endpoints.append({
-                    "name": str(endpoint_name),
-                    "parameters": params,
-                    "returns": details.get("returns", []),
-                })
-        return {"provider": "ACE-Step v1.5 Hugging Face ZeroGPU", "reachable": True,
-                "endpoints": endpoints}
+        return await asyncio.to_thread(inspect_hf_space_endpoints)
     except Exception as exc:
-        return {"provider": "ACE-Step v1.5 Hugging Face ZeroGPU", "reachable": False,
-                "message": f"Could not inspect public Gradio API ({type(exc).__name__})."}
+        return {
+            "provider": "ACE-Step v1.5 Hugging Face ZeroGPU",
+            "reachable": False,
+            "message": f"Could not inspect public Gradio API ({type(exc).__name__}).",
+        }
 
 
 @app.get("/api/songs/status")
 async def songs_provider_status() -> dict:
     base, key = _acestep_config()
     if not base:
-        return {"configured": False, "reachable": False, "provider": "ACE-Step 1.5",
-                "message": "Music engine endpoint is not configured. The permanent GPU service must be deployed first."}
+        return await asyncio.to_thread(get_hf_songs_status)
     try:
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
             health = await client.get(base + "/health", headers=_acestep_headers(key))
@@ -1439,7 +1426,7 @@ async def songs_provider_status() -> dict:
             return {"configured": True, "reachable": True, "provider": "ACE-Step 1.5",
                     "models": models,
                     "default_model": model_data.get("default_model") if isinstance(model_data, dict) else None,
-                    "message": "Permanent ACE-Step API is healthy. GPU service is reachable."}
+                    "message": "Custom ACE-Step API override is healthy. GPU service is reachable."}
     except HTTPException as exc:
         return {"configured": True, "reachable": False, "provider": "ACE-Step 1.5", "message": str(exc.detail)}
     except httpx.HTTPStatusError as exc:
@@ -1456,9 +1443,43 @@ async def songs_provider_status() -> dict:
 @app.post("/api/songs/generate", status_code=202)
 async def create_song_generation(payload: SongGenerationRequest) -> dict:
     base, key = _acestep_config()
+    prompt = compose_song_prompt(
+        payload.caption,
+        vocal_style=payload.vocal_style,
+        music_style=payload.music_style,
+    )
     if not base:
-        raise HTTPException(status_code=503, detail="ACE-Step GPU service is not configured yet.")
-    body = {"prompt": payload.caption.strip(), "lyrics": payload.lyrics.strip(), "thinking": True,
+        try:
+            return await asyncio.to_thread(
+                submit_hf_song_job,
+                caption=payload.caption,
+                lyrics=payload.lyrics,
+                duration_seconds=payload.duration_seconds,
+                language=payload.language,
+                model=payload.model,
+                vocal_style=payload.vocal_style,
+                music_style=payload.music_style,
+                audio_format=payload.audio_format,
+            )
+        except urllib.error.HTTPError as exc:
+            detail = "ACE-Step Space queue is full. Please try again later." if exc.code == 429 else (
+                f"ACE-Step Space rejected the schema check (HTTP {exc.code})."
+            )
+            raise HTTPException(status_code=502, detail=detail) from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"ACE-Step Hugging Face Space is temporarily unreachable ({type(exc).__name__}).",
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)[:400]) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"ACE-Step Space job submission failed: {str(exc)[:300] or type(exc).__name__}",
+            ) from exc
+
+    body = {"prompt": prompt, "lyrics": payload.lyrics.strip(), "thinking": True,
             "vocal_language": payload.language, "audio_format": payload.audio_format,
             "audio_duration": payload.duration_seconds, "batch_size": 1, "model": payload.model}
     try:
@@ -1487,8 +1508,12 @@ async def get_song_generation(job_id: str) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9._:-]{1,120}", job_id):
         raise HTTPException(status_code=400, detail="Invalid song job ID.")
     base, key = _acestep_config()
-    if not base:
-        raise HTTPException(status_code=503, detail="ACE-Step GPU service is not configured yet.")
+    if is_hf_song_job(job_id) or not base:
+        job_state = await asyncio.to_thread(poll_hf_song_job, job_id)
+        if job_state is None:
+            raise HTTPException(status_code=404, detail="Song job not found. Please submit the song again.")
+        return job_state
+
     try:
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
             response = await client.post(base + "/query_result", json={"task_id_list": [job_id]},
@@ -1537,10 +1562,22 @@ async def get_song_generation(job_id: str) -> dict:
 
 
 @app.get("/api/songs/audio")
-async def download_song_audio(path: str) -> Response:
+async def download_song_audio(job_id: str | None = None, path: str | None = None) -> Response:
+    if job_id is not None:
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,120}", job_id):
+            raise HTTPException(status_code=400, detail="Invalid song job ID.")
+        audio_result = await asyncio.to_thread(read_hf_song_audio, job_id)
+        if audio_result is None:
+            raise HTTPException(status_code=404, detail="Generated song audio was not found.")
+        audio_bytes, media_type = audio_result
+        return Response(content=audio_bytes, media_type=media_type,
+                        headers={"Content-Disposition": "inline", "Cache-Control": "no-store"})
+
+    if not path:
+        raise HTTPException(status_code=400, detail="Provide either a song job_id or provider audio path.")
     base, key = _acestep_config()
     if not base:
-        raise HTTPException(status_code=503, detail="ACE-Step is not connected.")
+        raise HTTPException(status_code=503, detail="ACE-Step override endpoint is not configured.")
     parsed = urlsplit(path)
     if parsed.scheme or parsed.netloc or parsed.path != "/v1/audio":
         raise HTTPException(status_code=400, detail="Invalid provider audio path.")
