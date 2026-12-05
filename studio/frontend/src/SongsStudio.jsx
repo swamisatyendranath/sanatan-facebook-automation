@@ -19,6 +19,7 @@ export default function SongsStudio() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [audioUrl, setAudioUrl] = useState("");
+  const [resultFormat, setResultFormat] = useState("mp3");
   const pollRef = useRef(false);
 
   async function checkProvider() {
@@ -55,7 +56,7 @@ export default function SongsStudio() {
   async function generate(event) {
     event.preventDefault();
     if (!form.lyrics.trim()) { setError("Please add your bhajan lyrics first."); return; }
-    setBusy(true); setError(""); setJob(null); setAudioUrl(""); pollRef.current = true;
+    setBusy(true); setError(""); setJob(null); setAudioUrl(""); setResultFormat(form.audio_format || "mp3"); pollRef.current = true;
     try {
       const response = await studioFetch(API + "/api/songs/generate", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -86,7 +87,7 @@ export default function SongsStudio() {
     <div className="voice-status-row"><div><Music2 size={20}/><div><strong>{provider.reachable ? "ACE-Step music engine reachable" : provider.configured ? "Music engine configured, offline" : "Music engine not connected"}</strong><span>{provider.message}</span></div></div><button className="secondary-btn" type="button" onClick={checkProvider} disabled={provider.checking}><RefreshCw size={14}/>{provider.checking ? "Checking…" : "Check engine"}</button></div>
     <form className="form-panel" onSubmit={generate}>
       <div className="voice-section-title"><AudioLines size={18}/><strong>Song brief</strong></div>
-      <div className="song-fields"><div className="song-field"><label htmlFor="song-title">Song title (for your download)</label><input id="song-title" className="voice-input" value={form.title} onChange={e=>setForm({...form,title:e.target.value})} placeholder="e.g. Mahadev Shambhu"/><label htmlFor="song-direction">Music direction</label><textarea id="song-direction" className="voice-textarea song-direction-input" value={form.caption} onChange={e=>setForm({...form,caption:e.target.value})} maxLength={2000} required/></div>
+      <div className="song-fields"><div className="song-field"><label htmlFor="song-title">Song title (for your download)</label><input id="song-title" className="voice-textarea song-title-input" value={form.title} onChange={e=>setForm({...form,title:e.target.value})} placeholder="e.g. Mahadev Shambhu"/><label htmlFor="song-direction">Music direction</label><textarea id="song-direction" className="voice-textarea song-direction-input" value={form.caption} onChange={e=>setForm({...form,caption:e.target.value})} maxLength={2000} required/></div>
       <div className="song-field"><label htmlFor="song-lyrics">Bhajan lyrics</label><textarea id="song-lyrics" className="voice-textarea song-lyrics-input" value={form.lyrics} onChange={e=>setForm({...form,lyrics:e.target.value})} placeholder={"[Mukhda]\nयहाँ अपने भजन के बोल लिखें…\n\n[Antara 1]\n…"} maxLength={12000} required/></div></div>
       <div className="voice-controls">
         <label>Vocal direction<select value={form.vocal_style} onChange={e=>setForm({...form,vocal_style:e.target.value})}><option>Warm Indian male lead vocal</option><option>Soft Indian female lead vocal</option><option>Male and female devotional duet</option><option>Powerful classical male vocal</option><option>Gentle female classical vocal</option><option>Group devotional chorus</option><option>Instrumental only</option></select></label>
@@ -100,8 +101,8 @@ export default function SongsStudio() {
       {!provider.reachable && <div className="service-warning" role="status"><strong>Song engine needs reconnection.</strong><br/>{provider.message || "The in-app ACE-Step provider is not connected yet. External browser generation is not used by this Studio."}<br/><span>No paid provider or automatic fallback is used.</span></div>}
       {busy && <div className="voice-status-row"><div><LoaderCircle className="spin" size={18}/><div><strong>{job?.status || "Submitting job"}</strong><span>{job?.queue_position ? "Queue position: " + job.queue_position : "The Studio is tracking your generation job."}</span></div></div></div>}
       {error && <p className="notice" role="alert">{error}</p>}
-      {audioUrl && <div className="plan-block"><label>YOUR GENERATED SONG</label><audio controls src={audioUrl} style={{width:"100%"}}/><a className="secondary-btn" href={audioUrl} download={`${fileSlug(form.title || form.caption || form.lyrics)}_${form.language || "audio"}_${fileStamp()}.${form.audio_format || "mp3"}`}><Download size={14}/> Download MP3</a></div>}
-      <p className="service-warning"><ShieldCheck size={13}/> Free-first provider connection. Hindi/Sanskrit pronunciation and musical quality must be auditioned; language selection is not a quality guarantee.</p>
+      {audioUrl && <div className="plan-block"><label>YOUR GENERATED SONG</label><audio controls src={audioUrl} style={{width:"100%"}}/><a className="secondary-btn" href={audioUrl} download={`${fileSlug(form.title || form.caption || form.lyrics)}_${form.language || "audio"}_${fileStamp()}.${resultFormat}`}><Download size={14}/> Download {resultFormat.toUpperCase()}</a></div>}
+      <p className="service-warning"><ShieldCheck size={13}/> Vocal direction is a prompt to the model, not a guaranteed singer identity. Listen to each result before publishing. Free-first provider connection; no paid fallback is used.</p>
     </form>
   </section>;
 }
