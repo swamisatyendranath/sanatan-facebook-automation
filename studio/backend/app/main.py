@@ -1334,7 +1334,7 @@ class SongGenerationRequest(BaseModel):
 
 
 def _acestep_config() -> tuple[str, str]:
-    return (os.getenv("ACESTEP_API_BASE_URL", "https://ace-music-ace-step-v1-5.hf.space").strip().rstrip("/"), os.getenv("ACESTEP_API_KEY", "").strip())
+    return (os.getenv("ACESTEP_API_BASE_URL", "").strip().rstrip("/"), os.getenv("ACESTEP_API_KEY", "").strip())
 
 
 def _acestep_headers(key: str) -> dict:
