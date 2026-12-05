@@ -25,6 +25,13 @@ const IMAGE_STORE = "scene-images";
 const AUDIO_STORE = "voiceovers";
 const VIDEO_STORE = "scene-videos";
 const SOUND_STORE = "sound-effects";
+function downloadSlug(value, fallback = "sanatan-content") {
+  return String(value || "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 64) || fallback;
+}
+function downloadStamp() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}-${String(d.getMinutes()).padStart(2,"0")}-${String(d.getSeconds()).padStart(2,"0")}`;
+}
 function openMediaDB() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(IMAGE_DB, 4);
@@ -358,7 +365,7 @@ function App() {
     if (!imageUrl) return;
     const link = document.createElement("a");
     link.href = imageUrl;
-    link.download = `sanatan-scene-${scene.scene_number}.png`;
+    link.download = `${downloadSlug(selectedProject?.title)}_scene-${String(scene.scene_number).padStart(2,"0")}_${downloadStamp()}.png`;
     document.body.appendChild(link); link.click(); link.remove();
   }
 
@@ -393,7 +400,7 @@ function App() {
     if (!clip?.dataUrl) return;
     const link = document.createElement("a");
     link.href = clip.dataUrl;
-    link.download = `sanatan-scene-${sceneNumber}-ai.mp4`;
+    link.download = `${downloadSlug(selectedProject?.title)}_scene-${String(sceneNumber).padStart(2,"0")}_ai-motion_${downloadStamp()}.mp4`;
     document.body.appendChild(link); link.click(); link.remove();
   }
 
@@ -410,7 +417,7 @@ function App() {
     } catch (error) { setVoiceError(error.message || "Could not generate the voiceover."); }
     finally { setVoiceBusy(false); }
   }
-  function downloadVoiceover() { if (!voiceoverUrl) return; const link = document.createElement("a"); link.href = voiceoverUrl; link.download = "sanatan-narration.wav"; document.body.appendChild(link); link.click(); link.remove(); }
+  function downloadVoiceover() { if (!voiceoverUrl) return; const link = document.createElement("a"); link.href = voiceoverUrl; link.download = `${downloadSlug(selectedProject?.title, "sanatan-narration")}_narration_${downloadStamp()}.wav`; document.body.appendChild(link); link.click(); link.remove(); }
   async function renderCinematicDraft() {
     const scenes = (selectedPlan?.scenes || []).filter(scene => sceneImages[String(scene.scene_number)]);
     if (!scenes.length) { setRenderError("Generate at least one scene image before rendering."); return; }
@@ -525,7 +532,7 @@ function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = (selectedProject.title || "sanatan-video").replace(/[^a-z0-9-]/gi, "-").toLowerCase() + "-cinematic-draft.webm";
+      link.download = `${downloadSlug(selectedProject.title)}_cinematic-draft_${downloadStamp()}.webm`";
       document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       setRenderProgress(100);
@@ -582,7 +589,7 @@ function App() {
       const url = URL.createObjectURL(mp4);
       const link = document.createElement("a");
       link.href = url;
-      link.download = (selectedProject.title || "sanatan-video").replace(/[^a-z0-9-]/gi, "-").toLowerCase() + ".mp4";
+      link.download = `${downloadSlug(selectedProject.title)}_${downloadStamp()}.mp4`";
       document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       setMp4Progress(100); setMp4Status("MP4 ready — download started.");
@@ -615,7 +622,7 @@ function App() {
     const url = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "sanatan-scene-prompts.txt";
+    link.download = `${downloadSlug(selectedPlan.title || selectedProject?.title)}_visual-prompts_${downloadStamp()}.txt`;
     document.body.appendChild(link);
     link.click();
     link.remove();
