@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioLines, Download, LoaderCircle, Music2, RefreshCw, ShieldCheck } from "lucide-react";
+import { studioFetch } from "./studioApi.js";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 const initial = { caption: "A premium devotional bhajan for Lord Shiva, soulful Indian classical melody, warm male lead vocal, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.", lyrics: "", duration_seconds: 180, language: "hi", model: "acestep-v15-turbo" };
@@ -16,7 +17,7 @@ export default function SongsStudio() {
   async function checkProvider() {
     setProvider(current => ({ ...current, checking: true }));
     try {
-      const response = await fetch(API + "/api/songs/status");
+      const response = await studioFetch(API + "/api/songs/status");
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not check music engine.");
       setProvider({ ...data, checking: false });
@@ -49,7 +50,7 @@ export default function SongsStudio() {
     if (!form.lyrics.trim()) { setError("Please add your bhajan lyrics first."); return; }
     setBusy(true); setError(""); setJob(null); setAudioUrl(""); pollRef.current = true;
     try {
-      const response = await fetch(API + "/api/songs/generate", {
+      const response = await studioFetch(API + "/api/songs/generate", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...form, duration_seconds: Number(form.duration_seconds) })
       });
@@ -60,7 +61,7 @@ export default function SongsStudio() {
       while (pollRef.current && attempts < 180) {
         await new Promise(resolve => window.setTimeout(resolve, 2000));
         if (!pollRef.current) break;
-        const statusResponse = await fetch(API + "/api/songs/jobs/" + encodeURIComponent(data.job_id));
+        const statusResponse = await studioFetch(API + "/api/songs/jobs/" + encodeURIComponent(data.job_id));
         const status = await statusResponse.json();
         if (!statusResponse.ok) throw new Error(status.detail || "Could not check generation progress.");
         setJob(current => ({ ...current, ...status }));
