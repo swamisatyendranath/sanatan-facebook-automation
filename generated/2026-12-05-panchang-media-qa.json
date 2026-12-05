@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-05",
+  "slot": "panchang",
+  "poster": "generated/2026-12-05-panchang.jpg",
+  "voice": "generated/2026-12-05-panchang-voice.wav",
+  "video": "generated/2026-12-05-panchang-reel.mp4",
+  "width": 1080,
+  "height": 1920,
+  "fps": 30,
+  "duration_seconds": 63.41,
+  "bytes": 26186314,
+  "verified": true
+}

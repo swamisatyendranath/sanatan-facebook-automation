@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-04",
+  "date": "2026-12-05",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Friday",
-    "name_hi": "शुक्रवार",
-    "name_sa": "Śukravāra",
-    "name": "Friday",
-    "name_local": "शुक्रवार"
+    "name_en": "Saturday",
+    "name_hi": "शनिवार",
+    "name_sa": "Śanivāra",
+    "name": "Saturday",
+    "name_local": "शनिवार"
   },
   "tithi": {
-    "number": 11,
-    "name": "Ekadashi",
+    "number": 12,
+    "name": "Dwadashi",
     "paksha": "Krishna",
-    "full_name": "Krishna Ekadashi",
+    "full_name": "Krishna Dwadashi",
     "period": {
-      "start": "2026-12-03 23:04",
-      "end": "2026-12-04 23:45"
+      "start": "2026-12-04 23:45",
+      "end": "2026-12-06 00:52"
     },
-    "name_local": "एकादशी",
+    "name_local": "द्वादशी",
     "paksha_local": "कृष्ण",
-    "full_name_local": "कृष्ण एकादशी"
+    "full_name_local": "कृष्ण द्वादशी"
   },
   "nakshatra": {
-    "number": 13,
-    "name": "Hasta",
-    "deity": "Savitar",
-    "full_name": "Hasta",
+    "number": 14,
+    "name": "Chitra",
+    "deity": "Tvashtar",
+    "full_name": "Chitra",
     "period": {
-      "start": "2026-12-03 09:23",
-      "end": "2026-12-04 10:23"
+      "start": "2026-12-04 10:23",
+      "end": "2026-12-05 11:49"
     },
-    "name_local": "हस्त",
-    "deity_local": "सविता",
-    "full_name_local": "हस्त"
+    "name_local": "चित्रा",
+    "deity_local": "त्वष्टा",
+    "full_name_local": "चित्रा"
   },
   "yoga": {
-    "number": 3,
-    "name": "Ayushman",
-    "full_name": "Ayushman",
+    "number": 4,
+    "name": "Saubhagya",
+    "full_name": "Saubhagya",
     "period": {
-      "start": "2026-12-03 09:15",
-      "end": "2026-12-04 08:23"
+      "start": "2026-12-04 08:23",
+      "end": "2026-12-05 07:53"
     },
-    "name_local": "आयुष्मान",
-    "full_name_local": "आयुष्मान"
+    "name_local": "सौभाग्य",
+    "full_name_local": "सौभाग्य"
   },
   "karana": {
-    "number": 51,
-    "type_num": 1,
-    "name": "Bava",
-    "full_name": "Bava",
+    "number": 53,
+    "type_num": 3,
+    "name": "Kaulava",
+    "full_name": "Kaulava",
     "auspicious": true,
     "period": {
-      "start": "2026-12-03 23:04",
-      "end": "2026-12-04 11:21"
+      "start": "2026-12-04 23:45",
+      "end": "2026-12-05 12:15"
     },
-    "name_local": "बव",
-    "full_name_local": "बव"
+    "name_local": "कौलव",
+    "full_name_local": "कौलव"
   },
   "hindu_calendar": {
     "amanta": "Kartik",
@@ -92,7 +92,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Vrischika",
     "saura_maasa_num": 8,
-    "sun_longitude_sidereal": 227.87,
+    "sun_longitude_sidereal": 228.89,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -111,34 +111,34 @@
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 26,
-    "illumination": 20.4
+    "phase_index": 27,
+    "illumination": 12.9
   },
   "special_day_flags": {
-    "is_ekadashi": true,
+    "is_ekadashi": false,
     "is_purnima": false,
     "is_amavasya": false,
     "is_panchak": false,
     "is_bhadra": false,
-    "observance_level": "MAJOR",
-    "observance_level_local": "प्रमुख"
+    "observance_level": "NORMAL",
+    "observance_level_local": "सामान्य"
   },
   "next_transitions": {
     "tithi": {
-      "current": "Ekadashi",
-      "next": "Dwadashi",
-      "transition_at": "2026-12-04 23:45",
+      "current": "Dwadashi",
+      "next": "Trayodashi",
+      "transition_at": "2026-12-06 00:52",
       "source": "Astronomical",
-      "current_local": "एकादशी",
-      "next_local": "द्वादशी"
+      "current_local": "द्वादशी",
+      "next_local": "त्रयोदशी"
     },
     "nakshatra": {
-      "current": "Hasta",
-      "next": "Chitra",
-      "transition_at": "2026-12-04 10:23",
+      "current": "Chitra",
+      "next": "Swati",
+      "transition_at": "2026-12-05 11:49",
       "source": "Astronomical",
-      "current_local": "हस्त",
-      "next_local": "चित्रा"
+      "current_local": "चित्रा",
+      "next_local": "स्वाति"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",
