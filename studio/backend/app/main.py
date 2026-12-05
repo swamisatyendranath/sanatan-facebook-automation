@@ -1210,15 +1210,21 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
                 "joyful": "joyful and uplifting", "dramatic": "dramatic and intense", "gentle": "gentle and soothing",
                 "neutral": "neutral and balanced"}
     language_direction = (
-        f"Speak in fluent {payload.accent} with authentic Indian pronunciation, clear Devanagari diction, natural Hindi sentence melody, and correctly articulated matras and conjunct consonants."
+        f"Speak fluent {payload.accent} in a connected, natural Indian Hindi flow. "
+        "Pronounce every Devanagari word clearly and completely, with accurate matras, "
+        "anusvara, visarga, and conjunct consonants. Keep words joined into natural phrases; "
+        "do not insert pauses between ordinary words or break a word into syllables. "
+        "For Sanskrit mantras, use a reverent, careful, traditional pronunciation."
         if payload.language in ("Hindi", "Hinglish")
-        else "Speak in clear natural English with authentic pronunciation."
+        else "Speak in clear natural English with authentic pronunciation and connected phrasing."
     )
     style = (
         f"{language_direction} Use a human-sounding voice performance: {styles[payload.delivery_style]}, "
-        f"{paces[payload.pace]}, {emotions[payload.emotion]}. Vary intonation naturally across sentences; "
-        "use short thoughtful pauses at commas and longer pauses at full stops. Avoid a flat monotone, "
-        "robotic cadence, exaggerated theatricality, and rushed syllables. Do not sing."
+        f"{paces[payload.pace]}, {emotions[payload.emotion]}. Keep the narration smooth and continuous, "
+        "with brief pauses only at commas and clear sentence endings; avoid repeated stop-start delivery, "
+        "unnatural gaps, clipped word endings, breathy fragments, flat monotone, robotic cadence, "
+        "exaggerated theatricality, and rushed syllables. Maintain consistent volume and speaking distance. "
+        "Do not sing. Read only the supplied script; do not add, omit, or repeat words."
     )
     request_body = {
         "model": model,
