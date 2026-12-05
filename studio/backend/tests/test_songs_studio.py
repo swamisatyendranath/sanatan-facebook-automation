@@ -144,12 +144,82 @@ def _sample_gradio_api_info() -> dict:
             "component": "Checkbox",
         },
     ]
+    init_params = [
+        {
+            "label": "Checkpoint File",
+            "parameter_name": "param_0",
+            "parameter_has_default": False,
+            "parameter_default": None,
+            "type": {"type": "string", "enum": ["/app/data/checkpoints"]},
+            "python_type": {"type": "Literal['/app/data/checkpoints']"},
+            "component": "Dropdown",
+            "example_input": "/app/data/checkpoints",
+        },
+        {
+            "label": "Main Model Path",
+            "parameter_name": "param_1",
+            "parameter_has_default": True,
+            "parameter_default": "acestep-v15-xl-turbo",
+            "type": {"type": "string", "enum": ["acestep-v15-xl-turbo"]},
+            "python_type": {"type": "Literal['acestep-v15-xl-turbo']"},
+            "component": "Dropdown",
+        },
+        {
+            "label": "Device",
+            "parameter_name": "param_2",
+            "parameter_has_default": True,
+            "parameter_default": "auto",
+            "type": {"type": "string", "enum": ["auto", "cuda", "cpu"]},
+            "python_type": {"type": "Literal['auto', 'cuda', 'cpu']"},
+            "component": "Dropdown",
+        },
+        {
+            "label": "Initialize 5Hz LM",
+            "parameter_name": "param_3",
+            "parameter_has_default": True,
+            "parameter_default": True,
+            "type": {"type": "boolean"},
+            "python_type": {"type": "bool"},
+            "component": "Checkbox",
+        },
+        {
+            "label": "5Hz LM Model Path",
+            "parameter_name": "param_4",
+            "parameter_has_default": True,
+            "parameter_default": "acestep-5Hz-lm-1.7B",
+            "type": {"type": "string", "enum": []},
+            "python_type": {"type": "Literal[]"},
+            "component": "Dropdown",
+        },
+        {
+            "label": "5Hz LM Backend",
+            "parameter_name": "param_5",
+            "parameter_has_default": True,
+            "parameter_default": "pt",
+            "type": {"type": "string", "enum": ["vllm", "pt"]},
+            "python_type": {"type": "Literal['vllm', 'pt']"},
+            "component": "Dropdown",
+        },
+        {
+            "label": "Use Flash Attention",
+            "parameter_name": "param_6",
+            "parameter_has_default": True,
+            "parameter_default": False,
+            "type": {"type": "boolean"},
+            "python_type": {"type": "bool"},
+            "component": "Checkbox",
+        },
+    ]
     return {
         "named_endpoints": {
+            "/lambda_1": {
+                "parameters": init_params,
+                "returns": [{"label": "Status", "component": "Textbox"}],
+            },
             "/generation_wrapper": {
                 "parameters": params,
                 "returns": [{"label": "Generated Music (Sample 1)", "component": "Audio"}],
-            }
+            },
         }
     }
 
@@ -289,8 +359,12 @@ class SongsStudioUnitTests(unittest.TestCase):
                 def __init__(self, src, **kwargs):
                     self.closed = False
 
+                def predict(self, *args, api_name=None):
+                    submitted_calls.append(("predict", api_name, args))
+                    return ("✅ Model initialized",)
+
                 def submit(self, *args, api_name=None):
-                    submitted_calls.append((api_name, args))
+                    submitted_calls.append(("submit", api_name, args))
                     return FakeJob()
 
                 def close(self):
@@ -313,7 +387,8 @@ class SongsStudioUnitTests(unittest.TestCase):
             job_id = created["job_id"]
             self.assertEqual(created["status"], "queued")
             self.assertEqual(created["queue_position"], 2)
-            self.assertEqual(submitted_calls[0][0], "/generation_wrapper")
+            self.assertEqual(submitted_calls[0][:2], ("predict", "/lambda_1"))
+            self.assertEqual(submitted_calls[1][:2], ("submit", "/generation_wrapper"))
 
             queued = songs_studio.poll_hf_song_job(job_id)
             self.assertEqual(queued["status"], "queued")
@@ -328,6 +403,138 @@ class SongsStudioUnitTests(unittest.TestCase):
             audio_bytes, media_type = audio_payload
             self.assertEqual(media_type, "audio/flac")
             self.assertTrue(audio_bytes.startswith(b"fLaC"))
+
+    def test_parse_init_schema_and_build_init_args_handles_empty_lm_choices(self):
+        info = _sample_gradio_api_info()
+        init_schema = songs_studio.parse_init_schema(info)
+        self.assertIsNotNone(init_schema)
+        self.assertEqual(init_schema["api_name"], "/lambda_1")
+
+        init_args = songs_studio.build_init_args(init_schema, model="acestep-v15-turbo")
+        self.assertEqual(init_args[0], "/app/data/checkpoints")
+        self.assertEqual(init_args[1], "acestep-v15-xl-turbo")
+        self.assertEqual(init_args[2], "auto")
+        self.assertFalse(init_args[3])
+        self.assertIsNone(init_args[4])
+        self.assertEqual(init_args[5], "pt")
+        self.assertFalse(init_args[6])
+
+    def test_submit_and_poll_retries_once_on_uninitialized_model_error(self):
+        info = _sample_gradio_api_info()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            audio_file = Path(tmpdir) / "bhajan.mp3"
+            audio_file.write_bytes(b"ID3\x03\x00fake-mp3-stream")
+
+            class UninitThenReadyJob:
+                def __init__(self, should_fail: bool):
+                    self.should_fail = should_fail
+
+                def status(self):
+                    return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    if self.should_fail:
+                        return (
+                            None, None, None, None, None, None, None, None,
+                            [], "",
+                            "Model not fully initialized. Missing components: ['model', 'vae', 'text_tokenizer', 'text_encoder']",
+                        )
+                    return (str(audio_file), None, None, None, None, None, None, None, [str(audio_file)], "ok", "Done")
+
+            calls = []
+
+            class FakeClient:
+                def __init__(self, src, **kwargs):
+                    self.submit_count = 0
+
+                def predict(self, *args, api_name=None):
+                    calls.append(("predict", api_name))
+                    return ("✅ Model initialized",)
+
+                def submit(self, *args, api_name=None):
+                    self.submit_count += 1
+                    calls.append(("submit", api_name, self.submit_count))
+                    return UninitThenReadyJob(should_fail=(self.submit_count == 1))
+
+                def close(self):
+                    pass
+
+            with patch.dict(os.environ, {"HF_TOKEN": ""}, clear=False):
+                with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                    with patch("gradio_client.Client", FakeClient):
+                        created = songs_studio.submit_hf_song_job(
+                            caption="Devotional bhajan",
+                            lyrics="ॐ नमः शिवाय",
+                            duration_seconds=60,
+                        )
+                        first_poll = songs_studio.poll_hf_song_job(created["job_id"])
+                        second_poll = songs_studio.poll_hf_song_job(created["job_id"])
+
+            self.assertEqual(first_poll["status"], "queued")
+            self.assertEqual(second_poll["status"], "succeeded")
+            self.assertEqual(second_poll["audio_url"], f"/api/songs/audio?job_id={created['job_id']}")
+            self.assertEqual(
+                calls,
+                [
+                    ("predict", "/lambda_1"),
+                    ("submit", "/generation_wrapper", 1),
+                    ("predict", "/lambda_1"),
+                    ("submit", "/generation_wrapper", 2),
+                ],
+            )
+
+    def test_uninitialized_retry_stops_after_one_retry_and_surfaces_init_error(self):
+        info = _sample_gradio_api_info()
+
+        class AlwaysUninitJob:
+            def status(self):
+                return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+            def done(self):
+                return True
+
+            def result(self, timeout=None):
+                raise RuntimeError(
+                    "Model not fully initialized. Missing components: ['model', 'vae', 'text_tokenizer', 'text_encoder']"
+                )
+
+        calls = []
+
+        class FakeClient:
+            def __init__(self, src, **kwargs):
+                pass
+
+            def predict(self, *args, api_name=None):
+                calls.append(("predict", api_name))
+                return ("❌ Error initializing model: 401 Client Error",)
+
+            def submit(self, *args, api_name=None):
+                calls.append(("submit", api_name))
+                return AlwaysUninitJob()
+
+            def close(self):
+                pass
+
+        with patch.dict(os.environ, {"HF_TOKEN": ""}, clear=False):
+            with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                with patch("gradio_client.Client", FakeClient):
+                    created = songs_studio.submit_hf_song_job(
+                        caption="Devotional bhajan",
+                        lyrics="ॐ नमः शिवाय",
+                        duration_seconds=60,
+                    )
+                    first_poll = songs_studio.poll_hf_song_job(created["job_id"])
+                    second_poll = songs_studio.poll_hf_song_job(created["job_id"])
+
+        self.assertEqual(first_poll["status"], "queued")
+        self.assertEqual(second_poll["status"], "failed")
+        self.assertIn("Model not fully initialized", second_poll["error"])
+        self.assertIn("401 Client Error", second_poll["error"])
+        self.assertEqual(len(calls), 4)
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")

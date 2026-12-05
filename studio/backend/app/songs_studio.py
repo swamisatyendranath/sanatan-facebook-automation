@@ -145,6 +145,123 @@ def parse_generation_schema(api_info: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def parse_init_schema(api_info: dict[str, Any]) -> dict[str, Any] | None:
+    """Discover the Space's model-initialization endpoint (e.g. /lambda_1) from /gradio_api/info."""
+    named = api_info.get("named_endpoints")
+    if not isinstance(named, dict):
+        return None
+
+    for endpoint_name, details in named.items():
+        if not isinstance(details, dict):
+            continue
+        raw_params = details.get("parameters")
+        if not isinstance(raw_params, list):
+            continue
+        parameters = [p for p in raw_params if isinstance(p, dict)]
+        labels = {(p.get("label") or "").strip() for p in parameters}
+        name_lower = str(endpoint_name).lower()
+        is_init_by_labels = {"Checkpoint File", "Main Model Path"}.issubset(labels)
+        is_init_by_name = (
+            any(k in name_lower for k in ("init", "initialize", "load_service", "load_model"))
+            and ("Main Model Path" in labels or "Checkpoint File" in labels)
+        )
+        if is_init_by_labels or is_init_by_name:
+            return {
+                "api_name": str(endpoint_name),
+                "parameters": parameters,
+                "returns": details.get("returns", []),
+            }
+    return None
+
+
+def build_init_args(init_schema: dict[str, Any], *, model: str | None = None) -> list[Any]:
+    """Build positional arguments for the Space's model-initialization endpoint."""
+    parameters: list[dict[str, Any]] = init_schema.get("parameters", [])
+    has_empty_lm_choices = any(
+        (p.get("label") or "").strip() == "5Hz LM Model Path"
+        and isinstance(p.get("type"), dict)
+        and isinstance(p["type"].get("enum"), list)
+        and len(p["type"]["enum"]) == 0
+        for p in parameters
+    )
+
+    args: list[Any] = []
+    for param in parameters:
+        label = (param.get("label") or "").strip()
+        schema_type = param.get("type") if isinstance(param.get("type"), dict) else {}
+        has_enum_key = isinstance(schema_type.get("enum"), list)
+        enum_vals = _param_enum(param)
+        value = _param_default_value(param)
+
+        if label == "Checkpoint File":
+            value = enum_vals[0] if enum_vals else (param.get("example_input") or "/app/data/checkpoints")
+        elif label == "Main Model Path":
+            requested = (model or "").strip()
+            if requested and (not has_enum_key or requested in enum_vals):
+                value = requested
+            elif value and (not has_enum_key or value in enum_vals):
+                pass
+            elif enum_vals:
+                value = enum_vals[0]
+            else:
+                value = "acestep-v15-xl-turbo"
+        elif label == "Device":
+            value = "auto" if ("auto" in enum_vals or not has_enum_key) else (enum_vals[0] if enum_vals else "auto")
+        elif label == "Initialize 5Hz LM":
+            value = False if has_empty_lm_choices else bool(param.get("parameter_default", True))
+        elif label == "5Hz LM Model Path":
+            if has_enum_key and not enum_vals:
+                value = None
+            elif value and (not has_enum_key or value in enum_vals):
+                pass
+            elif enum_vals:
+                value = enum_vals[0]
+        elif label == "5Hz LM Backend":
+            if value and (not has_enum_key or value in enum_vals):
+                pass
+            elif enum_vals:
+                value = enum_vals[0]
+        elif (param.get("component") or "").lower() == "dropdown" and has_enum_key:
+            if not enum_vals:
+                value = None
+            elif value not in enum_vals:
+                value = enum_vals[0]
+
+        args.append(value)
+    return args
+
+
+def initialize_hf_space_service(
+    client: Any,
+    api_info: dict[str, Any],
+    *,
+    model: str | None = None,
+) -> str | None:
+    """Invoke the discovered Space initialization endpoint if present in /gradio_api/info."""
+    init_schema = parse_init_schema(api_info)
+    if init_schema is None:
+        return None
+    init_args = build_init_args(init_schema, model=model)
+    result = client.predict(*init_args, api_name=init_schema["api_name"])
+    if isinstance(result, (list, tuple)):
+        return str(result[0]).strip() if result and result[0] is not None else ""
+    return str(result).strip() if result is not None else ""
+
+
+def is_uninitialized_model_error(message: str) -> bool:
+    """Return True if an error/status message indicates ACE-Step model components are not loaded."""
+    lower = (message or "").lower()
+    return any(
+        needle in lower
+        for needle in (
+            "not fully initialized",
+            "missing components",
+            "handler not initialized",
+            "initialize service",
+        )
+    )
+
+
 def compose_song_prompt(
     caption: str,
     vocal_style: str | None = None,
@@ -443,7 +560,12 @@ def submit_hf_song_job(
     )
 
     client = create_gradio_client(space_id=resolved_space, hf_token=hf_token)
+    init_status = ""
     try:
+        try:
+            init_status = initialize_hf_space_service(client, api_info, model=metadata["model"]) or ""
+        except Exception as exc:
+            init_status = str(exc).strip()[:300]
         gradio_job = client.submit(*args, api_name="/generation_wrapper")
     except Exception:
         _close_client_safely(client)
@@ -464,6 +586,12 @@ def submit_hf_song_job(
             "job_id": job_id,
             "gradio_job": gradio_job,
             "client": client,
+            "space_id": resolved_space,
+            "hf_token": hf_token_value(hf_token),
+            "api_info": api_info,
+            "generation_args": args,
+            "init_status": init_status,
+            "retried_init": False,
             "model": metadata["model"],
             "audio_format": metadata["audio_format"],
             "duration_seconds": metadata["duration_seconds"],
@@ -506,8 +634,10 @@ def extract_generated_audio_path(result: Any) -> tuple[str | None, str]:
         return None, ""
 
     status_text = ""
-    if len(result) > 10 and isinstance(result[10], str):
+    if len(result) > 10 and isinstance(result[10], str) and result[10].strip():
         status_text = result[10].strip()
+    elif len(result) > 9 and isinstance(result[9], str) and result[9].strip():
+        status_text = result[9].strip()
 
     candidates: list[Any] = []
     # Outputs 0..7 are Sample 1..8 Audio components; output 8 is All Generated Files list.
@@ -550,6 +680,13 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
             }
         gradio_job = record["gradio_job"]
         client = record.get("client")
+        retried_init = bool(record.get("retried_init"))
+        api_info = record.get("api_info")
+        generation_args = record.get("generation_args")
+        model = record.get("model")
+        space_id = record.get("space_id")
+        hf_token = record.get("hf_token")
+        init_status = record.get("init_status") or ""
 
     if gradio_job.done():
         error_msg = ""
@@ -563,7 +700,54 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
             else:
                 error_msg = status_text or "ACE-Step completed without returning an audio file."
         except Exception as exc:
-            error_msg = format_hf_job_error(exc, has_token=bool(hf_token_value()))
+            error_msg = format_hf_job_error(exc, has_token=bool(hf_token_value(hf_token)))
+
+        if (
+            final_status == "failed"
+            and not retried_init
+            and is_uninitialized_model_error(error_msg)
+            and api_info
+            and generation_args
+        ):
+            retry_client = client or create_gradio_client(space_id=space_id, hf_token=hf_token)
+            retry_init_status = init_status
+            try:
+                try:
+                    retry_init_status = initialize_hf_space_service(retry_client, api_info, model=model) or retry_init_status
+                except Exception as exc:
+                    retry_init_status = str(exc).strip()[:300] or retry_init_status
+                new_gradio_job = retry_client.submit(*generation_args, api_name="/generation_wrapper")
+                queue_position = None
+                try:
+                    queue_position = getattr(new_gradio_job.status(), "rank", None)
+                except Exception:
+                    pass
+                with _JOBS_LOCK:
+                    record = _SONGS_JOBS.get(job_id)
+                    if record is not None:
+                        record["gradio_job"] = new_gradio_job
+                        record["client"] = retry_client
+                        record["retried_init"] = True
+                        record["init_status"] = retry_init_status
+                        record["status"] = "queued"
+                        record["error"] = ""
+                        record["updated_at"] = time.time()
+                        return {
+                            "job_id": job_id,
+                            "status": "queued",
+                            "queue_position": queue_position,
+                            "error": "",
+                            "audio_url": None,
+                            "duration_seconds": record["duration_seconds"],
+                            "model": record["model"],
+                        }
+            except Exception as retry_exc:
+                error_msg = f"{error_msg} (Retry after init failed: {format_hf_job_error(retry_exc, has_token=bool(hf_token_value(hf_token)))})"
+                client = retry_client
+
+        if final_status == "failed" and is_uninitialized_model_error(error_msg) and init_status:
+            if any(tok in init_status.lower() for tok in ("error", "not found", "expired", "❌")):
+                error_msg = f"{error_msg} (Space init: {init_status})"
 
         _close_client_safely(client)
         audio_url = "/api/songs/audio?" + urlencode({"job_id": job_id}) if final_status == "succeeded" else None
