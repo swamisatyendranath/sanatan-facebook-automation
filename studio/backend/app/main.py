@@ -1360,6 +1360,7 @@ class SongGenerationRequest(BaseModel):
     duration_seconds: int = Field(default=180, ge=10, le=600)
     language: Literal["hi", "sa", "en"] = "hi"
     model: str = Field(default="acestep-v15-turbo", max_length=80)
+    audio_format: Literal["mp3", "wav"] = "mp3"
 
 
 def _acestep_config() -> tuple[str, str]:
@@ -1479,7 +1480,7 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
     if not base:
         raise HTTPException(status_code=503, detail="ACE-Step is not connected. No music provider was called.")
     body = {"prompt": payload.caption.strip(), "lyrics": payload.lyrics.strip(), "thinking": True,
-            "vocal_language": payload.language, "audio_format": "mp3",
+            "vocal_language": payload.language, "audio_format": payload.audio_format,
             "audio_duration": payload.duration_seconds, "batch_size": 1, "model": payload.model}
     try:
         async with httpx.AsyncClient(timeout=45.0, follow_redirects=False) as client:
@@ -1516,10 +1517,17 @@ async def get_song_generation(job_id: str) -> dict:
             response.raise_for_status()
         data = _acestep_data(response.json())
         task = data if isinstance(data, dict) else {}
-        try:
-            numeric_status = 1 if str(task.get("status", "")).lower() == "succeeded" else 2 if str(task.get("status", "")).lower() == "failed" else 0
-        except (TypeError, ValueError):
-            numeric_status = 0
+        raw_status = task.get("status", 0)
+        status_text = str(raw_status).strip().lower()
+        if status_text in ("succeeded", "success", "completed"):
+            numeric_status = 1
+        elif status_text in ("failed", "error", "cancelled", "canceled"):
+            numeric_status = 2
+        else:
+            try:
+                numeric_status = int(raw_status)
+            except (TypeError, ValueError):
+                numeric_status = 0
         items = task.get("result") or {}
         if isinstance(items, str):
             try:
@@ -1528,7 +1536,13 @@ async def get_song_generation(job_id: str) -> dict:
                 items = []
         if isinstance(items, dict):
             items = [items]
-        result = items if isinstance(items, dict) else (items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {})
+        result = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
+        if numeric_status == 0 and result.get("status") is not None:
+            try:
+                numeric_status = int(result.get("status"))
+            except (TypeError, ValueError):
+                result_status = str(result.get("status")).strip().lower()
+                numeric_status = 1 if result_status in ("succeeded", "success", "completed") else 2 if result_status in ("failed", "error") else 0
         audio_path = result.get("first_audio_path") or (result.get("audio_paths") or [None])[0] or result.get("file")
         audio_url = None
         if numeric_status == 1 and audio_path:
@@ -1576,8 +1590,7 @@ async def download_song_audio(path: str) -> Response:
         if not media_type.startswith("audio/") and media_type != "application/octet-stream":
             raise HTTPException(status_code=502, detail="Provider did not return an audio file.")
         return Response(content=response.content, media_type=media_type,
-                        headers={"Content-Disposition": 'inline; filename="sanatan-bhajan.mp3"',
-                                 "Cache-Control": "no-store"})
+                        headers={"Content-Disposition": "inline", "Cache-Control": "no-store"})
     except HTTPException:
         raise
     except httpx.HTTPStatusError as exc:
