@@ -300,7 +300,7 @@ function App() {
       const characters = (selectedPlan?.character_bibles || []).filter(character =>
         (scene.character_ids || []).includes(character.character_id)
       );
-      const continuity = characters.map(characterIdentityText).join("\\n");
+      const continuity = characters.map(characterIdentityText).join("\n");
       // Keep both the scene's specific visual direction and the character bible inside the
       // provider's prompt limit; do not let a long scene description silently delete identity traits.
       const sceneDirection = String(scene.visual_prompt).trim().slice(0, 900);
@@ -309,7 +309,7 @@ function App() {
         : "";
       const prompt = [sceneDirection, identityDirection,
         "Photorealistic live-action Indian mythological feature-film still; one clear cinematic frame, physically real costume and set, accurate traditional iconography, no illustration or cartoon, no text."
-      ].filter(Boolean).join("\\n\\n").slice(0, 1500);
+      ].filter(Boolean).join("\n\n").slice(0, 1500);
       const referenceImages = referenceImageServiceConfigured
         ? characters.map(character => availableImages[`character-reference:${character.character_id}`]).filter(Boolean).slice(0, 4)
         : [];
@@ -502,7 +502,7 @@ function App() {
           if (sceneText) {
             ctx.font = "600 30px 'Noto Sans Devanagari', sans-serif";
             ctx.fillStyle = "#fff4df";
-            const words = sceneText.split(/\\s+/);
+            const words = sceneText.split(/\s+/);
             const lines = []; let line = "";
             for (const word of words) {
               const candidate = line ? line + " " + word : word;
@@ -608,9 +608,9 @@ function App() {
   function downloadPromptPack() {
     if (!selectedPlan?.scenes?.length) return;
     const pack = selectedPlan.scenes.map(scene =>
-      `SCENE ${scene.scene_number}\\nIMAGE PROMPT\\n${scene.visual_prompt || ""}\\n\\nANIMATION PROMPT\\n${scene.animation_prompt || ""}`
-    ).join("\\n\\n========================================\\n\\n");
-    const file = new Blob([`SANATAN AI VIDEO STUDIO — VISUAL PROMPT PACK\\n${selectedPlan.title || selectedProject?.title || ""}\\n\\n${pack}`], { type: "text/plain;charset=utf-8" });
+      `SCENE ${scene.scene_number}\nIMAGE PROMPT\n${scene.visual_prompt || ""}\n\nANIMATION PROMPT\n${scene.animation_prompt || ""}`
+    ).join("\n\n========================================\n\n");
+    const file = new Blob([`SANATAN AI VIDEO STUDIO — VISUAL PROMPT PACK\n${selectedPlan.title || selectedProject?.title || ""}\n\n${pack}`], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.href = url;
@@ -782,7 +782,7 @@ function App() {
               <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
               {(mp4Busy || mp4Status) && <div className="mp4-progress-panel" role="status" aria-live="polite"><div className="mp4-progress-copy"><span>{mp4Status}</span><strong>{mp4Progress}%</strong></div><div className="mp4-progress-track"><div className="mp4-progress-fill" style={{width: mp4Progress + "%"}}/></div></div>}
               <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
-              <button className="secondary-btn" type="button" onClick={() => copyPrompt((selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\\n${scene.visual_prompt || ""}`).join("\\n\\n"), "all")}>
+              <button className="secondary-btn" type="button" onClick={() => copyPrompt((selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\n${scene.visual_prompt || ""}`).join("\n\n"), "all")}>
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
               </button>
             </div>
