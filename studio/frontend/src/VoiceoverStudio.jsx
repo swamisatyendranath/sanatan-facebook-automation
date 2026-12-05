@@ -7,6 +7,13 @@ import { Share } from "@capacitor/share";
 import { AudioLines, Download, LoaderCircle, Mic2, ShieldCheck, Sparkles, Trash2, Volume2, Play, Square } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+function audioFileSlug(value, fallback = "sanatan-voiceover") {
+  return String(value || "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 64) || fallback;
+}
+function audioFileStamp() {
+  const d=new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}-${String(d.getMinutes()).padStart(2,"0")}-${String(d.getSeconds()).padStart(2,"0")}`;
+}
 const voices = [
   ["Zephyr","Bright · clear"],["Puck","Upbeat · lively"],["Charon","Informative · deep"],["Kore","Firm · confident"],
   ["Fenrir","Excitable · energetic"],["Leda","Youthful · warm"],["Orus","Firm · steady"],["Aoede","Breezy · expressive"],
@@ -190,7 +197,7 @@ export default function VoiceoverStudio() {
     if(!cloneAudioBase64)return;
     try{
       const extension=cloneAudioMime.includes("mpeg")?"mp3":cloneAudioMime.includes("ogg")?"ogg":"wav";
-      const fileName=`my-voice-clone-${new Date().toISOString().replace(/[:.]/g,"-")}.${extension}`;
+      const fileName=`${audioFileSlug(cloneVoiceName || cloneText.slice(0,70), "my-cloned-voice")}_narration_${audioFileStamp()}.${extension}`;
       if(Capacitor.isNativePlatform()){
         const file=await Filesystem.writeFile({path:fileName,data:cloneAudioBase64,directory:Directory.Cache});
         await Share.share({title:"My cloned voice narration",text:"Sanatan AI Studio cloned narration",url:file.uri,dialogTitle:"Save or share your narration"});
@@ -235,7 +242,7 @@ export default function VoiceoverStudio() {
   }
   function download(){
     if(!audioUrl)return;
-    const a=document.createElement("a");a.href=audioUrl;a.download="voiceover.wav";document.body.appendChild(a);a.click();a.remove();
+    const a=document.createElement("a");a.href=audioUrl;a.download=`${audioFileSlug(textValue.slice(0,70))}_${language.toLowerCase()}_${audioFileStamp()}.wav`;document.body.appendChild(a);a.click();a.remove();
   }
   return <section className="content voice-studio">
     <div className="page-heading"><div className="voice-heading-copy"><div className="eyebrow"><span/> AUDIO PRODUCTION WORKSPACE</div><h1>Your words.<br/><em>Your voice-over.</em></h1><p>Choose male-sounding or female-sounding voice characters, narration mood, pace and Hindi pronunciation. Voice gender labels are approximate voice impressions, not guaranteed speaker identity.</p><div className="voice-divine-caption"><span>ॐ</span> DIVINE VOICE STUDIO <i/></div></div></div>
