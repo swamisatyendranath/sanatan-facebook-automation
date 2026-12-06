@@ -1455,6 +1455,8 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
         payload.caption,
         vocal_style=payload.vocal_style,
         music_style=payload.music_style,
+        language=payload.language,
+        lyrics=payload.lyrics,
     )
     if not base:
         try:

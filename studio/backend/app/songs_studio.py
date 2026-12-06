@@ -27,9 +27,15 @@ DEFAULT_HF_SONGS_SPACE = "Reubencf/Kiku-ACE-Step-15"
 DEFAULT_HF_FALLBACK_SPACES = ("Sukhjitraja/ACE-Step", "Reubencf/Kiku-ACE-Step", "ASLP-lab/DiffRhythm2")
 HF_PROVIDER_NAME = "Sanatan Multi-Engine Music Studio (Hugging Face Spaces)"
 
-DEFAULT_CHUNK_TARGET_SECONDS = 105
-MAX_SINGLE_CHUNK_SECONDS = 120
-CROSSFADE_SECONDS = 1.5
+DEFAULT_CHUNK_TARGET_SECONDS = 60
+MAX_SINGLE_CHUNK_SECONDS = 65
+MAX_LINES_PER_CHUNK = 8
+MAX_CHARS_PER_CHUNK = 320
+CROSSFADE_SECONDS = 3.0
+HINDI_VOCAL_TIMBRE_PREFIX = (
+    "Authentic Indian Hindi devotional singer, pure Hindustani bhajan pronunciation, "
+    "Indian classical vocal timbre, "
+)
 _JOB_TTL_SECONDS = 7200
 _MAX_TRACKED_JOBS = 50
 
@@ -40,7 +46,7 @@ ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "spaces": ("Reubencf/Kiku-ACE-Step-15", "Reubencf/Kiku-ACE-Step"),
         "default_model": "acestep-v15-turbo",
         "supports_vocals": True,
-        "max_chunk_seconds": 120,
+        "max_chunk_seconds": 65,
     },
     "acestep-v1": {
         "id": "acestep-v1",
@@ -48,7 +54,7 @@ ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "spaces": ("Sukhjitraja/ACE-Step", "Reubencf/Kiku-ACE-Step"),
         "default_model": "ace-step-v1",
         "supports_vocals": True,
-        "max_chunk_seconds": 120,
+        "max_chunk_seconds": 65,
     },
     "diffrhythm": {
         "id": "diffrhythm",
@@ -56,7 +62,7 @@ ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "spaces": ("ASLP-lab/DiffRhythm2", "Reubencf/Kiku-ACE-Step-15"),
         "default_model": "diffrhythm-2",
         "supports_vocals": True,
-        "max_chunk_seconds": 120,
+        "max_chunk_seconds": 65,
     },
     "musicgen-instrumental": {
         "id": "musicgen-instrumental",
@@ -500,15 +506,162 @@ def is_quota_error_message(message: str) -> bool:
     return any(needle in lower for needle in ("zerogpu", "quota", "exceeded", "rate limit", "too many requests", "429"))
 
 
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_DEVANAGARI_INDEP_VOWELS: dict[str, str] = {
+    "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo",
+    "ऋ": "ri", "ॠ": "ree", "ऌ": "li", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+    "ऍ": "e", "ऑ": "o", "ऎ": "e", "ऒ": "o", "ॐ": "om",
+}
+_DEVANAGARI_MATRAS: dict[str, str] = {
+    "ा": "aa", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo",
+    "ृ": "ri", "ॄ": "ree", "े": "e", "ै": "ai", "ो": "o", "ौ": "au",
+    "ॅ": "e", "ॉ": "o",
+}
+_DEVANAGARI_CONSONANTS: dict[str, str] = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ng",
+    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "ny",
+    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+    "य": "y", "र": "r", "ल": "l", "व": "v",
+    "श": "sh", "ष": "sh", "स": "s", "ह": "h",
+    "ळ": "l", "ऩ": "n", "ऱ": "r", "ऴ": "zh",
+}
+_DEVANAGARI_NUKTA_CONSONANTS: dict[str, str] = {
+    "क": "q", "ख": "kh", "ग": "gh", "ज": "z", "ड": "r", "ढ": "rh", "फ": "f", "य": "y",
+}
+_DEVANAGARI_LABIALS = {"प", "फ", "ब", "भ", "म"}
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+_DEVANAGARI_HALANT = "्"
+_DEVANAGARI_NUKTA = "़"
+_SANATAN_STYLE_KEYWORDS = (
+    "bhajan", "chalisa", "tandav", "aarti", "bansuri", "mantra",
+    "sanatan", "hanuman", "shiv", "krishna", "vedic", "hindustani", "temple",
+)
+
+
+def _transliterate_devanagari_word(word: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(word)
+    prev_was_halant = False
+
+    while i < n:
+        ch = word[i]
+        if ch in _DEVANAGARI_INDEP_VOWELS:
+            out.append(_DEVANAGARI_INDEP_VOWELS[ch])
+            prev_was_halant = False
+            i += 1
+            continue
+
+        if ch in _DEVANAGARI_CONSONANTS:
+            base: str | None = None
+            if i + 2 < n and word[i + 1] == _DEVANAGARI_HALANT:
+                pair = ch + word[i + 2]
+                if pair == "कष":
+                    base = "ksh"
+                elif pair == "तर":
+                    base = "tr"
+                elif pair == "जञ":
+                    base = "gy"
+                elif pair == "शर":
+                    base = "shr"
+
+            if base is not None:
+                i += 3
+                prev_was_halant = True
+            elif i + 1 < n and word[i + 1] == _DEVANAGARI_NUKTA:
+                base = _DEVANAGARI_NUKTA_CONSONANTS.get(ch, _DEVANAGARI_CONSONANTS[ch])
+                i += 2
+            else:
+                base = _DEVANAGARI_CONSONANTS[ch]
+                i += 1
+
+            if i < n and word[i] == _DEVANAGARI_HALANT:
+                out.append(base)
+                prev_was_halant = True
+                i += 1
+            elif i < n and word[i] in _DEVANAGARI_MATRAS:
+                out.append(base + _DEVANAGARI_MATRAS[word[i]])
+                prev_was_halant = False
+                i += 1
+            else:
+                # Retain inherent 'a' before medial chars, nasal/visarga marks, or conjuncts.
+                has_more = any(
+                    c in _DEVANAGARI_CONSONANTS
+                    or c in _DEVANAGARI_INDEP_VOWELS
+                    or c in _DEVANAGARI_MATRAS
+                    or c in ("ं", "ँ", "ः")
+                    for c in word[i:]
+                )
+                if has_more or prev_was_halant or not out:
+                    out.append(base + "a")
+                else:
+                    out.append(base)
+                prev_was_halant = False
+            continue
+
+        if ch == "ं":
+            next_ch = word[i + 1] if i + 1 < n else ""
+            out.append("m" if next_ch in _DEVANAGARI_LABIALS else "n")
+        elif ch == "ँ":
+            out.append("n")
+        elif ch == "ः":
+            out.append("h")
+        elif ch == "ऽ":
+            out.append("a")
+        elif ch in ("।", "॥"):
+            out.append(".")
+        else:
+            out.append(ch.translate(_DEVANAGARI_DIGITS))
+        prev_was_halant = False
+        i += 1
+
+    return "".join(out)
+
+
+def devanagari_to_hinglish(text: str) -> str:
+    """Convert Devanagari Hindi/Sanskrit text into crisp phonetic Roman Hinglish."""
+    if not text or not _DEVANAGARI_RE.search(text):
+        return text
+    return re.sub(r"[\u0900-\u097F]+", lambda m: _transliterate_devanagari_word(m.group(0)), text)
+
+
+def _is_hindi_or_sanatan_context(
+    caption: str,
+    lyrics: str = "",
+    music_style: str | None = None,
+    language: str | None = None,
+) -> bool:
+    lang = (language or "").strip().lower()
+    if lang in ("hi", "sa", "hindi", "sanskrit"):
+        return True
+    if _DEVANAGARI_RE.search(caption or "") or _DEVANAGARI_RE.search(lyrics or ""):
+        return True
+    combined = f"{caption or ''} {music_style or ''}".lower()
+    return any(keyword in combined for keyword in _SANATAN_STYLE_KEYWORDS)
+
+
 def compose_song_prompt(
     caption: str,
     vocal_style: str | None = None,
     music_style: str | None = None,
+    *,
+    language: str | None = None,
+    lyrics: str = "",
 ) -> str:
-    """Combine music caption with vocal direction and style without duplicating existing clauses."""
-    prompt = (caption or "").strip()
+    """Combine caption, vocal direction, and style with authentic Hindi devotional conditioning."""
+    prompt = devanagari_to_hinglish((caption or "").strip())
     vocal = (vocal_style or "").strip()
     style = (music_style or "").strip()
+    instrumental = _is_instrumental_request(vocal_style, lyrics)
+
+    if style and style.lower() in prompt.lower():
+        style = ""
+
+    if not instrumental and _is_hindi_or_sanatan_context(caption, lyrics, music_style, language):
+        if "authentic indian hindi devotional singer" not in prompt.lower() and "authentic indian hindi devotional singer" not in style.lower():
+            style = f"{HINDI_VOCAL_TIMBRE_PREFIX}{style}" if style else HINDI_VOCAL_TIMBRE_PREFIX.rstrip(", ")
 
     if vocal:
         if vocal.lower() not in prompt.lower():
@@ -516,9 +669,9 @@ def compose_song_prompt(
         if "instrumental" in vocal.lower() and "no vocals" not in prompt.lower():
             prompt = f"{prompt.rstrip('.')}. Purely instrumental, no vocals."
 
-    if style and style.lower() not in prompt.lower():
-        prompt = f"{prompt.rstrip('.')}. Style: {style}." if prompt else f"Style: {style}."
-
+    if style:
+        if style.lower() not in prompt.lower():
+            prompt = f"{prompt.rstrip('.')}. Style: {style}." if prompt else f"Style: {style}."
     return prompt
 
 
@@ -554,12 +707,41 @@ def resolve_space_vocal_language(
 ) -> str:
     """Validate vocal language ('hi', 'sa', 'en', etc.) against the Space schema."""
     lang = (language or "hi").strip().lower()
-    supported = [item.lower() for item in (supported_languages or []) if item]
-    if not supported or lang in supported:
+    raw_supported = [str(item).strip() for item in (supported_languages or []) if str(item).strip()]
+    if not raw_supported:
         return lang
-    if "unknown" in supported:
-        return "unknown"
-    return supported[0]
+
+    lower_map = {item.lower(): item for item in raw_supported}
+    if lang in lower_map:
+        return lower_map[lang]
+    if lang == "hi" and "hindi" in lower_map:
+        return lower_map["hindi"]
+    if lang == "sa" and "sanskrit" in lower_map:
+        return lower_map["sanskrit"]
+    if lang == "sa" and "hi" in lower_map:
+        return lower_map["hi"]
+    if "unknown" in lower_map:
+        return lower_map["unknown"]
+    return raw_supported[0]
+
+
+def _split_oversized_line(line: str, max_chars: int) -> list[str]:
+    if len(line) <= max_chars:
+        return [line]
+    words = line.split()
+    pieces: list[str] = []
+    current = ""
+    for word in words:
+        candidate = f"{current} {word}".strip() if current else word
+        if len(candidate) <= max_chars:
+            current = candidate
+        else:
+            if current:
+                pieces.append(current)
+            current = word
+    if current:
+        pieces.append(current)
+    return pieces or [line[:max_chars]]
 
 
 def split_lyrics_into_chunks(
@@ -569,19 +751,25 @@ def split_lyrics_into_chunks(
     max_chunk_seconds: int = MAX_SINGLE_CHUNK_SECONDS,
     target_chunk_seconds: int = DEFAULT_CHUNK_TARGET_SECONDS,
     crossfade_seconds: float = CROSSFADE_SECONDS,
+    max_lines_per_chunk: int = MAX_LINES_PER_CHUNK,
+    max_chars_per_chunk: int = MAX_CHARS_PER_CHUNK,
 ) -> list[dict[str, Any]]:
-    """Split long song requests at stanza/line boundaries into balanced ~90-120s chunks."""
+    """Split long song requests at stanza/line boundaries into 50-65s, <=8-line, <=320-char chunks."""
     total_duration = max(10.0, float(duration_seconds))
     cleaned_lyrics = (lyrics or "").strip()
     if total_duration <= max_chunk_seconds:
         return [{"part": 1, "total_parts": 1, "lyrics": cleaned_lyrics, "duration_seconds": total_duration}]
 
     effective_target = min(max_chunk_seconds, max(20, target_chunk_seconds))
-    num_chunks = max(2, math.ceil(total_duration / effective_target))
-    raw_per_chunk = (total_duration + (num_chunks - 1) * crossfade_seconds) / num_chunks
-    per_chunk_duration = round(min(float(max_chunk_seconds), max(15.0, raw_per_chunk)), 1)
+    raw_lines = [ln.strip() for ln in cleaned_lyrics.splitlines() if ln.strip()]
+    units: list[str] = []
+    for ln in raw_lines:
+        units.extend(_split_oversized_line(ln, max_chars_per_chunk))
 
     if _is_instrumental_request(None, cleaned_lyrics):
+        num_chunks = max(2, math.ceil(total_duration / effective_target))
+        raw_per_chunk = (total_duration + (num_chunks - 1) * crossfade_seconds) / num_chunks
+        per_chunk_duration = round(min(float(max_chunk_seconds), max(15.0, raw_per_chunk)), 1)
         return [
             {
                 "part": idx + 1,
@@ -592,38 +780,87 @@ def split_lyrics_into_chunks(
             for idx in range(num_chunks)
         ]
 
-    # Split first by blank lines or section headers like [Mukhda], [Antara 1], [Verse], [Chorus].
+    # Build stanza/line groups while strictly keeping each group <= max_lines and <= max_chars.
     blocks = [
         blk.strip()
-        for blk in re.split(r"\n\s*\n+|(?=\[(?:verse|chorus|bridge|mukhda|antara|chaupai|doha|intro|outro|stanza)[^\]]*\])", cleaned_lyrics, flags=re.IGNORECASE)
+        for blk in re.split(
+            r"\n\s*\n+|(?=\[(?:verse|chorus|bridge|mukhda|antara|chaupai|doha|intro|outro|stanza)[^\]]*\])",
+            cleaned_lyrics,
+            flags=re.IGNORECASE,
+        )
         if blk and blk.strip()
     ]
-    if len(blocks) < num_chunks:
-        lines = [ln.strip() for ln in cleaned_lyrics.splitlines() if ln.strip()]
-        units = lines if len(lines) >= num_chunks else blocks
-    else:
-        units = blocks
+    num_by_duration = max(2, math.ceil(total_duration / effective_target))
+    num_by_lines = max(1, math.ceil(len(units) / max(1, max_lines_per_chunk)))
+    num_by_chars = max(1, math.ceil(len(cleaned_lyrics) / max(1, max_chars_per_chunk)))
+    desired_chunks = max(num_by_duration, num_by_lines, num_by_chars)
 
-    if not units:
-        units = [cleaned_lyrics]
+    # Prefer stanza boundaries when blocks already fit line/char budgets; otherwise pack line units.
+    stanza_fits = (
+        len(blocks) >= desired_chunks
+        and all(
+            len([ln for ln in blk.splitlines() if ln.strip()]) <= max_lines_per_chunk
+            and len(blk) <= max_chars_per_chunk
+            for blk in blocks
+        )
+    )
+    items_to_pack = blocks if stanza_fits else units
 
-    if len(units) < num_chunks:
-        # Very short lyrics (e.g. a single mantra): reuse across chunks cleanly.
-        buckets = [[cleaned_lyrics] for _ in range(num_chunks)]
+    if not items_to_pack:
+        items_to_pack = [cleaned_lyrics]
+
+    if len(items_to_pack) < desired_chunks:
+        buckets = [[cleaned_lyrics[:max_chars_per_chunk]] for _ in range(desired_chunks)]
     else:
         buckets: list[list[str]] = []
-        total_units = len(units)
-        for idx in range(num_chunks):
-            start = (idx * total_units) // num_chunks
-            end = ((idx + 1) * total_units) // num_chunks
-            segment = units[start:end] or [units[min(start, total_units - 1)]]
-            buckets.append(segment)
+        current_bucket: list[str] = []
+        current_lines = 0
+        current_chars = 0
+        total_lines = sum(max(1, len([ln for ln in blk.splitlines() if ln.strip()])) for blk in items_to_pack)
+        total_chars = sum(len(blk) for blk in items_to_pack)
+        target_chars = max(1, min(max_chars_per_chunk, total_chars // desired_chunks))
+        target_lines = max(1, min(max_lines_per_chunk, total_lines // desired_chunks))
+
+        for idx, item in enumerate(items_to_pack):
+            item_lines = max(1, len([ln for ln in item.splitlines() if ln.strip()]))
+            item_chars = len(item)
+            would_exceed_hard = (
+                current_bucket
+                and (
+                    current_lines + item_lines > max_lines_per_chunk
+                    or current_chars + 1 + item_chars > max_chars_per_chunk
+                )
+            )
+            remaining_items = len(items_to_pack) - idx
+            remaining_buckets_needed = max(0, desired_chunks - len(buckets) - 1)
+            can_flush = remaining_items >= remaining_buckets_needed and len(buckets) + 1 < desired_chunks
+            reached_soft_target = (
+                current_bucket
+                and can_flush
+                and (current_chars >= target_chars or current_lines >= target_lines)
+            )
+            if would_exceed_hard or reached_soft_target:
+                buckets.append(current_bucket)
+                current_bucket = [item]
+                current_lines = item_lines
+                current_chars = item_chars
+            else:
+                had_items = bool(current_bucket)
+                current_bucket.append(item)
+                current_lines += item_lines
+                current_chars += item_chars + (1 if had_items else 0)
+        if current_bucket:
+            buckets.append(current_bucket)
+
+    num_chunks = len(buckets)
+    raw_per_chunk = (total_duration + (num_chunks - 1) * crossfade_seconds) / num_chunks
+    per_chunk_duration = round(min(float(max_chunk_seconds), max(20.0, raw_per_chunk)), 1)
 
     return [
         {
             "part": idx + 1,
             "total_parts": num_chunks,
-            "lyrics": "\n".join(bucket).strip() or cleaned_lyrics,
+            "lyrics": "\n".join(bucket).strip() or cleaned_lyrics[:max_chars_per_chunk],
             "duration_seconds": per_chunk_duration,
         }
         for idx, bucket in enumerate(buckets)
@@ -645,8 +882,14 @@ def build_generation_args(
 ) -> tuple[list[Any], dict[str, Any]]:
     """Build positional arguments for the target Space generation endpoint from /gradio_api/info."""
     schema = parse_generation_schema(api_info, vocal_style=vocal_style, lyrics=lyrics)
-    full_prompt = compose_song_prompt(caption, vocal_style=vocal_style, music_style=music_style)
-    clean_lyrics = (lyrics or "").strip()
+    full_prompt = compose_song_prompt(
+        caption,
+        vocal_style=vocal_style,
+        music_style=music_style,
+        language=language,
+        lyrics=lyrics,
+    )
+    clean_lyrics = devanagari_to_hinglish((lyrics or "").strip())
 
     chosen_model = (model or "").strip()
     if chosen_model not in schema["models"]:
@@ -1062,13 +1305,31 @@ def _normalize_pcm_frames(
     return resampled
 
 
+def _trim_wav_silence_samples(
+    samples: list[tuple[int, int]],
+    threshold: int = 184,
+) -> list[tuple[int, int]]:
+    """Strip leading and trailing near-silent PCM frames (approx -45dB)."""
+    if not samples:
+        return samples
+    start = 0
+    end = len(samples) - 1
+    while start < len(samples) and abs(samples[start][0]) <= threshold and abs(samples[start][1]) <= threshold:
+        start += 1
+    if start >= len(samples):
+        return samples
+    while end > start and abs(samples[end][0]) <= threshold and abs(samples[end][1]) <= threshold:
+        end -= 1
+    return samples[start : end + 1]
+
+
 def _stitch_wav_chunks_pure_python(
     chunk_paths: list[Path],
     output_path: Path,
     crossfade_seconds: float = CROSSFADE_SECONDS,
 ) -> Path:
-    """Stitch WAV chunks with linear crossfade using Python's built-in wave module."""
-    decoded: list[tuple[int, list[tuple[int, int]]]] = []
+    """Trim silence and stitch WAV chunks with linear crossfade using Python's wave module."""
+    decoded: list[list[tuple[int, int]]] = []
     target_rate = 44100
     for idx, path in enumerate(chunk_paths):
         with wave.open(str(path), "rb") as wf:
@@ -1078,12 +1339,13 @@ def _stitch_wav_chunks_pure_python(
             raw = wf.readframes(wf.getnframes())
         if idx == 0 and rate >= 8000:
             target_rate = rate
-        decoded.append((rate, _normalize_pcm_frames(raw, src_rate=rate, src_channels=channels, src_width=width, dst_rate=target_rate)))
+        norm = _normalize_pcm_frames(raw, src_rate=rate, src_channels=channels, src_width=width, dst_rate=target_rate)
+        decoded.append(_trim_wav_silence_samples(norm))
 
-    merged: list[tuple[int, int]] = list(decoded[0][1])
+    merged: list[tuple[int, int]] = list(decoded[0])
     fade_frames = max(0, int(target_rate * crossfade_seconds))
 
-    for _, next_samples in decoded[1:]:
+    for next_samples in decoded[1:]:
         if not next_samples:
             continue
         overlap = min(fade_frames, len(merged) // 3, len(next_samples) // 3)
@@ -1114,6 +1376,12 @@ def _stitch_wav_chunks_pure_python(
     return output_path
 
 
+_SILENCE_REMOVE_FILTER = (
+    "silenceremove=start_periods=1:start_duration=0.1:start_threshold=-45dB:"
+    "stop_periods=1:stop_duration=0.2:stop_threshold=-45dB"
+)
+
+
 def _stitch_with_ffmpeg(
     ffmpeg_exe: str,
     chunk_paths: list[Path],
@@ -1127,13 +1395,13 @@ def _stitch_with_ffmpeg(
         cmd.extend(["-i", str(p)])
 
     if len(chunk_paths) == 1:
-        filter_args: list[str] = []
+        filter_args = ["-af", _SILENCE_REMOVE_FILTER]
     else:
-        filters: list[str] = []
-        prev = "[0:a]"
+        filters: list[str] = [f"[{idx}:a]{_SILENCE_REMOVE_FILTER}[s{idx}]" for idx in range(len(chunk_paths))]
+        prev = "[s0]"
         for idx in range(1, len(chunk_paths)):
             out_label = f"[a{idx}]" if idx < len(chunk_paths) - 1 else "[aout]"
-            filters.append(f"{prev}[{idx}:a]acrossfade=d={crossfade_seconds:.2f}:c1=tri:c2=tri{out_label}")
+            filters.append(f"{prev}[s{idx}]acrossfade=d={crossfade_seconds:.2f}:c1=tri:c2=tri{out_label}")
             prev = out_label
         filter_args = ["-filter_complex", ";".join(filters), "-map", "[aout]"]
 

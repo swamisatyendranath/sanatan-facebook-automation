@@ -280,9 +280,11 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertEqual(len(args), len(info["named_endpoints"]["/generation_wrapper"]["parameters"]))
         self.assertEqual(args[0], "acestep-v15-turbo")
         self.assertEqual(args[1], "custom")
+        self.assertIn("Authentic Indian Hindi devotional singer", args[4])
         self.assertIn("Warm Indian male lead vocal", args[4])
         self.assertIn("Traditional temple bhajan with harmonium and tabla", args[4])
-        self.assertEqual(args[5], hindi_lyrics)
+        self.assertEqual(args[5], songs_studio.devanagari_to_hinglish(hindi_lyrics))
+        self.assertNotRegex(args[5], r"[\u0900-\u097F]")
         self.assertEqual(args[7], "hi")
         self.assertIsNone(args[8])
         self.assertEqual(args[9], 240.0)
@@ -381,7 +383,7 @@ class SongsStudioUnitTests(unittest.TestCase):
                             created = songs_studio.submit_hf_song_job(
                                 caption="Devotional bhajan",
                                 lyrics="हर हर महादेव",
-                                duration_seconds=90,
+                                duration_seconds=60,
                                 language="hi",
                                 model="acestep-v15-xl-turbo",
                                 vocal_style="Group devotional chorus",
@@ -614,7 +616,7 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertEqual(meta["api_name"], "/__call__")
         self.assertEqual(args[0], 90.0)
         self.assertIn("Warm Indian male lead vocal", args[1])
-        self.assertEqual(args[2], "हर हर महादेव")
+        self.assertEqual(args[2], "har har mahaadev")
         self.assertEqual(args[3], 60)
 
     def test_build_generation_args_supports_kiku_v15_song_and_instrumental_endpoints(self):
@@ -652,8 +654,9 @@ class SongsStudioUnitTests(unittest.TestCase):
             music_style="Indian classical devotional bhajan",
         )
         self.assertEqual(song_meta["api_name"], "/song")
+        self.assertIn("Authentic Indian Hindi devotional singer", song_args[0])
         self.assertIn("Warm Indian male lead vocal", song_args[0])
-        self.assertEqual(song_args[1], "ॐ नमः शिवाय")
+        self.assertEqual(song_args[1], "om namah shivaay")
         self.assertEqual(song_args[2], 180.0)
         self.assertEqual(song_args[3], -1)
         self.assertEqual(song_args[4], "")
@@ -761,21 +764,51 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertTrue(audio_bytes.startswith(b"ID3"))
 
     def test_split_lyrics_into_chunks_for_600s_hanuman_chalisa(self):
-        short_chunks = songs_studio.split_lyrics_into_chunks("ॐ नमः शिवाय", 90)
+        short_chunks = songs_studio.split_lyrics_into_chunks("ॐ नमः शिवाय", 60)
         self.assertEqual(len(short_chunks), 1)
-        self.assertEqual(short_chunks[0]["duration_seconds"], 90.0)
+        self.assertEqual(short_chunks[0]["duration_seconds"], 60.0)
 
-        stanzas = [f"[Chaupai {i}]\nजय हनुमान ज्ञान गुन सागर {i}\nजय कपीस तिहुँ लोक उजागर {i}" for i in range(1, 13)]
+        stanzas = [f"[Chaupai {i}]\nजय हनुमान ज्ञान गुन सागर {i}\nजय कपीस तिहुँ लोक उजागर {i}" for i in range(1, 21)]
         full_lyrics = "\n\n".join(stanzas)
         long_chunks = songs_studio.split_lyrics_into_chunks(full_lyrics, 600)
-        self.assertGreaterEqual(len(long_chunks), 5)
+        self.assertGreaterEqual(len(long_chunks), 10)
         for chunk in long_chunks:
-            self.assertGreaterEqual(chunk["duration_seconds"], 90.0)
-            self.assertLessEqual(chunk["duration_seconds"], 120.0)
-            self.assertTrue(chunk["lyrics"].strip())
+            self.assertGreaterEqual(chunk["duration_seconds"], 50.0)
+            self.assertLessEqual(chunk["duration_seconds"], 65.0)
+            lines_in_chunk = [ln for ln in chunk["lyrics"].splitlines() if ln.strip()]
+            self.assertLessEqual(len(lines_in_chunk), 8)
+            self.assertLessEqual(len(chunk["lyrics"]), 320)
         combined = "\n".join(chunk["lyrics"] for chunk in long_chunks)
-        for i in range(1, 13):
+        for i in range(1, 21):
             self.assertIn(f"[Chaupai {i}]", combined)
+
+    def test_devanagari_to_hinglish_and_hindi_timbre_conditioning(self):
+        converted = songs_studio.devanagari_to_hinglish(
+            "ॐ नमः शिवाय, श्रीगुरु चरन सरोज रज, ज़िंदगी के सफ़र में ज्ञान व श्रद्धा"
+        )
+        self.assertNotRegex(converted, r"[\u0900-\u097F]")
+        self.assertIn("om namah shivaay", converted)
+        self.assertIn("shreeguru charan saroj raj", converted)
+        self.assertIn("zindagee ke safar men gyaan", converted)
+        self.assertIn("shraddha", converted)
+
+        prompt = songs_studio.compose_song_prompt(
+            "Evening temple aarti",
+            vocal_style="Warm Indian male lead vocal",
+            music_style="Traditional temple bhajan with harmonium and tabla",
+            language="hi",
+            lyrics="ओम जय जगदीश हरे",
+        )
+        self.assertIn("Authentic Indian Hindi devotional singer, pure Hindustani bhajan pronunciation, Indian classical vocal timbre", prompt)
+
+        inst_prompt = songs_studio.compose_song_prompt(
+            "Serene Vrindavan bansuri meditation",
+            vocal_style="Instrumental only",
+            music_style="Soft meditation with bansuri and tanpura",
+            language="hi",
+            lyrics="[Instrumental]",
+        )
+        self.assertNotIn("singer", inst_prompt.lower())
 
     def test_hf_tokens_list_and_quota_rotation(self):
         with patch.dict(os.environ, {"HF_TOKENS": "hf_one, hf_two , hf_one", "HF_TOKEN": "hf_three"}, clear=False):
@@ -914,7 +947,10 @@ class SongsStudioUnitTests(unittest.TestCase):
                     wf.setnchannels(2)
                     wf.setsampwidth(2)
                     wf.setframerate(sample_rate)
-                    wf.writeframes(struct.pack("<hh", val, val) * frames_per_chunk)
+                    # Include 0.25s leading & trailing silence around 2.0s audio body
+                    silence = struct.pack("<hh", 0, 0) * (sample_rate // 4)
+                    body = struct.pack("<hh", val, val) * frames_per_chunk
+                    wf.writeframes(silence + body + silence)
                 chunks.append(p)
 
             with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
@@ -923,7 +959,7 @@ class SongsStudioUnitTests(unittest.TestCase):
             with wave.open(str(stitched), "rb") as out_wf:
                 self.assertEqual(out_wf.getnchannels(), 2)
                 self.assertEqual(out_wf.getframerate(), sample_rate)
-                # 2s + 2s - 0.5s overlap = 3.5s
+                # Leading/trailing silence trimmed: 2s + 2s - 0.5s overlap = 3.5s
                 self.assertEqual(out_wf.getnframes(), int(sample_rate * 3.5))
 
             captured_cmds = []
@@ -935,9 +971,11 @@ class SongsStudioUnitTests(unittest.TestCase):
 
             with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
                 with patch("app.songs_studio.subprocess.run", side_effect=fake_run):
-                    mp3_out = songs_studio.stitch_audio_chunks(chunks, output_dir=tmp, target_format="mp3", crossfade_seconds=1.5)
+                    mp3_out = songs_studio.stitch_audio_chunks(chunks, output_dir=tmp, target_format="mp3")
             self.assertTrue(mp3_out.is_file())
-            self.assertIn("acrossfade=d=1.50:c1=tri:c2=tri", " ".join(captured_cmds[0]))
+            cmd_str = " ".join(captured_cmds[0])
+            self.assertIn("silenceremove=start_periods=1:start_duration=0.1:start_threshold=-45dB:stop_periods=1:stop_duration=0.2:stop_threshold=-45dB", cmd_str)
+            self.assertIn("acrossfade=d=3.00:c1=tri:c2=tri", cmd_str)
 
     def test_multichunk_job_worker_generates_consistent_seed_parts_and_stitches(self):
         kiku_info = {
@@ -999,7 +1037,7 @@ class SongsStudioUnitTests(unittest.TestCase):
                                     seed=999,
                                     audio_format="wav",
                                 )
-                                self.assertEqual(created["total_parts"], 3)
+                                self.assertEqual(created["total_parts"], 5)
                                 final_state = None
                                 for _ in range(50):
                                     final_state = songs_studio.poll_hf_song_job(created["job_id"])
@@ -1009,8 +1047,8 @@ class SongsStudioUnitTests(unittest.TestCase):
 
             self.assertIsNotNone(final_state)
             self.assertEqual(final_state["status"], "succeeded")
-            self.assertEqual(final_state["total_parts"], 3)
-            self.assertEqual(submitted_seeds, [999, 999, 999])
+            self.assertEqual(final_state["total_parts"], 5)
+            self.assertEqual(submitted_seeds, [999, 999, 999, 999, 999])
             audio_bytes, media_type = songs_studio.read_hf_song_audio(created["job_id"])
             self.assertEqual(media_type, "audio/wav")
             self.assertTrue(audio_bytes.startswith(b"RIFF"))
