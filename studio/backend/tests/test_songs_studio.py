@@ -2304,6 +2304,8 @@ class SongsStudioUnitTests(unittest.TestCase):
             def fake_ffmpeg(cmd, capture_output=True, text=True, timeout=240):
                 ffmpeg_calls.append(cmd)
                 joined = " ".join(cmd)
+                if "-filters" in cmd:
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
                 if "-i" in cmd and len(cmd) == 3:
                     return SimpleNamespace(returncode=1, stdout="", stderr="Duration: 00:00:14.00,")
                 out_file = Path(cmd[-1])
@@ -2484,6 +2486,8 @@ class SongsStudioUnitTests(unittest.TestCase):
             def fake_ffmpeg(cmd, capture_output=True, text=True, timeout=240):
                 ffmpeg_calls.append(cmd)
                 joined = " ".join(cmd)
+                if "-filters" in cmd:
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
                 if "volumedetect" in joined:
                     src = Path(cmd[cmd.index("-i") + 1])
                     if "silent" in src.name:
