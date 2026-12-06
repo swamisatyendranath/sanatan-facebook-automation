@@ -361,18 +361,28 @@
 
 
 /* Songs Studio responsive form */
-.song-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin:2px 0 18px}
-.song-field{min-width:0}
-.song-field>label{display:block;margin:0 0 9px;color:#c9bda9;font-size:11px;font-weight:600;letter-spacing:.2px}
-.song-field .voice-textarea{display:block;width:100%;min-width:0;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:9px;outline:none;font:12px/1.7 'DM Sans',sans-serif;padding:13px;resize:vertical}
+.song-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin:2px 0 18px;align-items:start}
+.song-field{min-width:0;display:flex;flex-direction:column}
+.song-field-stack{gap:14px}
+.song-input-group{display:flex;flex-direction:column}
+.song-label-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px;margin:0 0 8px}
+.song-label-row label,.song-field>label{margin:0;color:#c9bda9;font-size:12px;font-weight:600;letter-spacing:.2px}
+.song-label-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.song-clear-btn,.song-template-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;padding:4px 10px;border:1px solid #6d5735;border-radius:7px;background:#211c15;color:#e1c17e;font:inherit;font-size:10px;font-weight:600;line-height:1;white-space:nowrap;touch-action:manipulation}
+.song-template-btn{border-color:#534530;background:#191612;color:#c8b07b}
+.song-clear-btn:hover,.song-template-btn:hover{border-color:#d7b56a;background:#302516;color:#f3d896}
+.song-clear-btn:disabled,.song-template-btn:disabled{opacity:.45;cursor:not-allowed}
+.song-field .voice-textarea{display:block;width:100%;min-width:0;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:9px;outline:none;font:13px/1.6 'DM Sans',sans-serif;padding:13px;resize:vertical}
 .song-field .voice-textarea:focus{border-color:#a17d43;box-shadow:0 0 0 2px #c9a45c18}
 .song-field .voice-textarea::placeholder{color:#77717a}
-.song-direction-input{height:180px!important}
-.song-lyrics-input{height:180px!important}
+.song-field .song-title-input{height:44px;min-height:44px;max-height:44px;padding:0 13px;resize:none;line-height:normal}
+.song-field .song-direction-input{min-height:120px;height:148px;line-height:1.55}
+.song-field .song-lyrics-input{min-height:240px;height:280px;max-height:420px;overflow-y:auto;resize:vertical;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;line-height:1.6}
 .song-studio .voice-controls label{display:flex;flex-direction:column;gap:8px;min-width:0}
 .song-studio .voice-controls select{width:100%;min-width:0;height:40px;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:8px;padding:0 10px}
 .song-presets{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px}
-.song-preset-btn{padding:7px 12px;font-size:11px;border-radius:999px}
+.song-preset-btn{padding:7px 12px;font-size:11px;border-radius:999px;touch-action:manipulation}
+.song-preset-btn.active{border-color:#c9a45c;background:#302516;color:#f4d896;box-shadow:0 0 0 1px #c9a45c44}
 .song-progress-card>div{width:100%}
 .song-progress-bar{margin-top:8px;height:6px;width:100%;border-radius:999px;background:#232026;overflow:hidden}
 .song-progress-fill{height:100%;background:linear-gradient(90deg,#c9a45c,#e8ca8b);transition:width .35s ease}

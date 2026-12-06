@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Download, History, LoaderCircle, Music2, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
+import { AudioLines, Download, History, LoaderCircle, Music2, RefreshCw, ShieldCheck, Sparkles, X } from "lucide-react";
 import { studioFetch, studioFetchBlobUrl } from "./studioApi.js";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -85,7 +85,7 @@ const SANATAN_PRESETS = [
   },
 ];
 
-const PRESET_LYRICS_SET = new Set(SANATAN_PRESETS.map(item => item.sampleLyrics.trim()));
+const PRESET_TITLES_SET = new Set(SANATAN_PRESETS.map(item => item.title.trim()));
 
 function formatFromMime(mimeType, fallback = "mp3") {
   if (mimeType === "audio/wav" || mimeType === "audio/x-wav") return "wav";
@@ -111,7 +111,7 @@ function formatDurationLabel(seconds) {
 
 const initial = {
   title: "",
-  caption: "A premium devotional bhajan with a soulful Indian classical melody, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.",
+  caption: "",
   lyrics: "",
   duration_seconds: 180,
   language: "hi",
@@ -124,6 +124,7 @@ const initial = {
 
 export default function SongsStudio() {
   const [form, setForm] = useState(initial);
+  const [activePresetId, setActivePresetId] = useState("");
   const [provider, setProvider] = useState({
     checking: true,
     configured: false,
@@ -194,12 +195,13 @@ export default function SongsStudio() {
   }, []);
 
   function applyPreset(preset) {
+    setActivePresetId(preset.id);
     setForm(current => {
-      const currentTrimmed = current.lyrics.trim();
-      const shouldReplaceLyrics = !currentTrimmed || PRESET_LYRICS_SET.has(currentTrimmed);
+      const currentTitleTrimmed = current.title.trim();
+      const shouldFillTitle = !currentTitleTrimmed || PRESET_TITLES_SET.has(currentTitleTrimmed);
       return {
         ...current,
-        title: preset.title,
+        title: shouldFillTitle ? preset.title : current.title,
         caption: preset.caption,
         vocal_style: preset.vocal_style,
         music_style: preset.music_style,
@@ -207,9 +209,15 @@ export default function SongsStudio() {
         duration_seconds: preset.duration_seconds,
         engine: preset.engine,
         model: preset.engine,
-        lyrics: shouldReplaceLyrics ? preset.sampleLyrics : current.lyrics,
       };
     });
+    setError("");
+  }
+
+  function applyPresetLyricsTemplate() {
+    const preset = SANATAN_PRESETS.find(item => item.id === activePresetId);
+    if (!preset?.sampleLyrics) return;
+    setForm(current => ({ ...current, lyrics: preset.sampleLyrics }));
     setError("");
   }
 
@@ -218,6 +226,10 @@ export default function SongsStudio() {
     if (!form.lyrics.trim()) { setError("Please add your bhajan lyrics first."); return; }
     setBusy(true); setError(""); setJob(null); setAudioUrl(""); setResultFormat(form.audio_format || "mp3"); pollRef.current = true;
     try {
+      const trimmedStyle = form.caption.trim();
+      const fullCaption = trimmedStyle
+        ? `${trimmedStyle}. Vocal character: ${form.vocal_style}. Arrangement: ${form.music_style}.`
+        : `Vocal character: ${form.vocal_style}. Arrangement: ${form.music_style}.`;
       const response = await studioFetch(API + "/api/songs/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -225,7 +237,7 @@ export default function SongsStudio() {
           ...form,
           engine: form.engine,
           model: form.engine,
-          caption: `${form.caption.trim()}. Vocal character: ${form.vocal_style}. Arrangement: ${form.music_style}.`,
+          caption: fullCaption,
           duration_seconds: Number(form.duration_seconds),
         }),
       });
@@ -280,6 +292,7 @@ export default function SongsStudio() {
   }
 
   const engines = Array.isArray(provider.engines) && provider.engines.length ? provider.engines : DEFAULT_ENGINES;
+  const activePreset = SANATAN_PRESETS.find(item => item.id === activePresetId) || null;
   const totalParts = Number(job?.total_parts || 1);
   const currentPart = Math.min(totalParts, Math.max(1, Number(job?.current_part || 1)));
   const progressPercent = totalParts > 1 ? Math.round((currentPart / totalParts) * 100) : 0;
@@ -308,7 +321,13 @@ export default function SongsStudio() {
       <div className="voice-section-title"><Sparkles size={18} /><strong>Sanatan style presets</strong></div>
       <div className="song-presets">
         {SANATAN_PRESETS.map(preset => (
-          <button key={preset.id} type="button" className="secondary-btn song-preset-btn" onClick={() => applyPreset(preset)} disabled={busy}>
+          <button
+            key={preset.id}
+            type="button"
+            className={`secondary-btn song-preset-btn${activePresetId === preset.id ? " active" : ""}`}
+            onClick={() => applyPreset(preset)}
+            disabled={busy}
+          >
             {preset.label}
           </button>
         ))}
@@ -316,15 +335,94 @@ export default function SongsStudio() {
 
       <div className="voice-section-title"><AudioLines size={18} /><strong>Song brief</strong></div>
       <div className="song-fields">
-        <div className="song-field">
-          <label htmlFor="song-title">Song title (for your download)</label>
-          <input id="song-title" className="voice-textarea song-title-input" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} placeholder="e.g. Mahadev Shambhu" />
-          <label htmlFor="song-direction">Music direction</label>
-          <textarea id="song-direction" className="voice-textarea song-direction-input" value={form.caption} onChange={e => setForm({ ...form, caption: e.target.value })} maxLength={2000} required />
+        <div className="song-field song-field-stack">
+          <div className="song-input-group">
+            <div className="song-label-row">
+              <label htmlFor="song-title">Title</label>
+              {form.title && (
+                <button
+                  type="button"
+                  className="song-clear-btn"
+                  onClick={() => setForm(current => ({ ...current, title: "" }))}
+                  aria-label="Clear title"
+                >
+                  <X size={12} /> Clear
+                </button>
+              )}
+            </div>
+            <input
+              id="song-title"
+              className="voice-textarea song-title-input"
+              value={form.title}
+              onChange={e => setForm({ ...form, title: e.target.value })}
+              placeholder="e.g. Shri Hanuman Chalisa (optional download name)"
+            />
+          </div>
+          <div className="song-input-group">
+            <div className="song-label-row">
+              <label htmlFor="song-direction">Style</label>
+              {form.caption && (
+                <button
+                  type="button"
+                  className="song-clear-btn"
+                  onClick={() => {
+                    setActivePresetId("");
+                    setForm(current => ({ ...current, caption: "" }));
+                  }}
+                  aria-label="Clear style"
+                >
+                  <X size={12} /> Clear
+                </button>
+              )}
+            </div>
+            <textarea
+              id="song-direction"
+              className="voice-textarea song-direction-input"
+              value={form.caption}
+              onChange={e => setForm({ ...form, caption: e.target.value })}
+              placeholder="Describe instruments, mood, tempo, and vocal feel — or tap a Sanatan preset above…"
+              maxLength={2000}
+            />
+          </div>
         </div>
         <div className="song-field">
-          <label htmlFor="song-lyrics">Bhajan lyrics</label>
-          <textarea id="song-lyrics" className="voice-textarea song-lyrics-input" value={form.lyrics} onChange={e => setForm({ ...form, lyrics: e.target.value })} placeholder={"[Mukhda]\nयहाँ अपने भजन के बोल लिखें…\n\n[Antara 1]\n…"} maxLength={12000} required />
+          <div className="song-label-row">
+            <label htmlFor="song-lyrics">Lyrics</label>
+            <div className="song-label-actions">
+              {activePreset?.sampleLyrics && (
+                <button
+                  type="button"
+                  className="song-template-btn"
+                  onClick={applyPresetLyricsTemplate}
+                  disabled={busy}
+                >
+                  Use {activePreset.label} template
+                </button>
+              )}
+              {form.lyrics && (
+                <button
+                  type="button"
+                  className="song-clear-btn"
+                  onClick={() => {
+                    setForm(current => ({ ...current, lyrics: "" }));
+                    setError("");
+                  }}
+                  aria-label="Clear lyrics"
+                >
+                  <X size={12} /> Clear
+                </button>
+              )}
+            </div>
+          </div>
+          <textarea
+            id="song-lyrics"
+            className="voice-textarea song-lyrics-input"
+            value={form.lyrics}
+            onChange={e => setForm({ ...form, lyrics: e.target.value })}
+            placeholder={"[Mukhda]\nयहाँ अपने भजन के बोल लिखें या paste करें…\n\n[Antara 1]\n…"}
+            maxLength={12000}
+            required
+          />
         </div>
       </div>
 
