@@ -81,6 +81,16 @@ VOICE_CONTINUATION_PREFIX = (
     "from the reference vocal track while generating fresh accompaniment"
 )
 SEED_VC_SPACES = ("Plachta/Seed-VC", "mmwmm/Seed-VC")
+INDIC_VOICE_SPACES = ("ai4bharat/IndicF5", "ai4bharat/indic-parler-tts")
+INDIC_PARLER_MALE_DESCRIPTION = (
+    "Rohit speaks in a warm, slow, resonant North Indian devotional bhajan cadence with clear Hindi pronunciation. "
+    "The recording is very high quality with no background noise."
+)
+INDIC_PARLER_FEMALE_DESCRIPTION = (
+    "Divya speaks in a sweet, calm, devotional North Indian bhajan cadence. "
+    "The recording is very high quality with no background noise."
+)
+DEFAULT_INDICF5_REF_TEXT = "श्री गुरु चरन सरोज रज निज मनु मुकुरु सुधारि"
 _MAX_SPACE_ATTEMPTS = 2
 VOCAL_SEPARATION_SPACES = (
     "r3gm/Audio_separator",
@@ -189,6 +199,14 @@ ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "supports_vocals": True,
         "max_chunk_seconds": 240,
     },
+    "ai4bharat-indic": {
+        "id": "ai4bharat-indic",
+        "label": "Indian AI4Bharat (IndicF5 + Indic-Parler-TTS)",
+        "spaces": ("ai4bharat/IndicF5", "ai4bharat/indic-parler-tts"),
+        "default_model": "ai4bharat-indic",
+        "supports_vocals": True,
+        "max_chunk_seconds": 240,
+    },
 }
 
 _ENGINE_ALIASES: dict[str, str] = {
@@ -215,6 +233,10 @@ _ENGINE_ALIASES: dict[str, str] = {
     "native-hindi-ai": "native-hindi-ai",
     "native-hindi": "native-hindi-ai",
     "hindi-first": "native-hindi-ai",
+    "ai4bharat-indic": "ai4bharat-indic",
+    "indicf5": "ai4bharat-indic",
+    "indic-parler-tts": "ai4bharat-indic",
+    "ai4bharat": "ai4bharat-indic",
 }
 
 _JOBS_LOCK = threading.Lock()
@@ -222,6 +244,7 @@ _SONGS_JOBS: dict[str, dict[str, Any]] = {}
 _SONG_CACHE_LOCK = threading.Lock()
 _SONG_CACHE: dict[str, dict[str, Any]] = {}
 _MAX_SONG_CACHE_ENTRIES = 24
+_INDICF5_CLONED_PATHS: set[str] = set()
 _TOKEN_LOCK = threading.Lock()
 _TOKEN_CURSOR = 0
 _TOKEN_STATS_LOCK = threading.Lock()
@@ -390,6 +413,19 @@ def _effective_space_attempt_limit(candidates: list[str]) -> int:
     return _MAX_SPACE_ATTEMPTS
 
 
+def _indic_voice_spaces() -> list[str]:
+    """Return ordered AI4Bharat / Indian Hindi TTS Spaces from INDIC_VOICE_SPACES env or defaults."""
+    override = os.getenv("INDIC_VOICE_SPACES", "").strip()
+    if override:
+        custom = [s.strip() for s in override.split(",") if s.strip()]
+        deduped: list[str] = []
+        for item in [*custom, *INDIC_VOICE_SPACES]:
+            if item and item not in deduped:
+                deduped.append(item)
+        return deduped
+    return list(INDIC_VOICE_SPACES)
+
+
 def songs_space_candidates(
     space_id: str | None = None,
     *,
@@ -402,6 +438,8 @@ def songs_space_candidates(
     resolved_engine = resolve_engine_id(engine)
     if resolved_engine == "local-bhajan-synth":
         return []
+    if resolved_engine == "ai4bharat-indic":
+        return _indic_voice_spaces()
 
     acestep_pool = os.getenv("ACESTEP_SPACES", "").strip()
     override = os.getenv("ACESTEP_SPACE_ID", "").strip() or os.getenv("HF_SONGS_SPACE", "").strip()
@@ -2467,16 +2505,313 @@ async def _synthesize_edge_tts_lead_chunks_async(
     return clips
 
 
+def _pad_audio_with_intro_silence(
+    audio_path: Path,
+    *,
+    output_dir: Path,
+    opening_silence_sec: float = NATIVE_HINDI_OPENING_SILENCE_SEC,
+) -> Path:
+    """Prepend a crisp 6-second opening silence offset so the musical intro plays before vocals enter."""
+    opening_ms = max(0, int(round(opening_silence_sec * 1000)))
+    if opening_ms <= 0:
+        return audio_path
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if not ffmpeg_exe or not audio_path.is_file():
+        return audio_path
+    out_wav = output_dir / f"hindi-lead-vocal-{uuid4().hex}.wav"
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-i",
+        str(audio_path),
+        "-af",
+        f"aformat=sample_rates=44100:channel_layouts=mono,adelay={opening_ms}|{opening_ms}",
+        "-ar",
+        "44100",
+        "-ac",
+        "1",
+        str(out_wav),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode == 0 and out_wav.is_file() and out_wav.stat().st_size > 0:
+            return out_wav
+    except Exception:
+        pass
+    return audio_path
+
+
+def _join_clean_hindi_tts_text(lyrics: str, *, vocal_mode: str = "male") -> str:
+    sections = _parse_lead_vocal_sections(lyrics, vocal_mode=vocal_mode)
+    return ", ".join(text for _, text, _ in sections if text).strip()
+
+
+def _build_indicf5_call(
+    api_info: dict[str, Any] | None,
+    *,
+    synth_text: str,
+    ref_audio: str,
+    ref_text: str = "",
+) -> tuple[str, list[Any]] | None:
+    """Match ai4bharat/IndicF5 /synthesize_speech or compatible cloning Space schema dynamically."""
+    if not ref_audio or not synth_text:
+        return None
+    if not isinstance(api_info, dict) or not isinstance(api_info.get("named_endpoints"), dict):
+        return "/synthesize_speech", [synth_text, _to_gradio_file_arg(ref_audio), ref_text.strip() or DEFAULT_INDICF5_REF_TEXT]
+
+    named = api_info["named_endpoints"]
+    ep_name: str | None = None
+    ep_details: dict[str, Any] | None = None
+    for candidate_ep in ("/synthesize_speech", "/predict", "/generate"):
+        cand = named.get(candidate_ep)
+        if isinstance(cand, dict) and isinstance(cand.get("parameters"), list):
+            pnames = " ".join(str(p.get("parameter_name") or p.get("label") or "").lower() for p in cand["parameters"] if isinstance(p, dict))
+            if "ref_audio" in pnames or "reference" in pnames or candidate_ep == "/synthesize_speech":
+                ep_name = candidate_ep
+                ep_details = cand
+                break
+    if ep_name is None or ep_details is None:
+        return None
+
+    ref_arg = _to_gradio_file_arg(ref_audio)
+    resolved_ref_text = ref_text.strip() or DEFAULT_INDICF5_REF_TEXT
+    args: list[Any] = []
+    for param in ep_details["parameters"]:
+        if not isinstance(param, dict):
+            continue
+        pname = (param.get("parameter_name") or "").strip().lower()
+        label = (param.get("label") or "").strip().lower()
+        comp = (param.get("component") or "").strip().lower()
+        val = _param_default_value(param)
+        if pname == "ref_text" or "reference" in label and comp in ("textbox", "textarea", ""):
+            val = resolved_ref_text
+        elif pname in ("ref_audio", "reference_audio") or comp == "audio" or "reference" in label:
+            val = ref_arg
+        elif pname in ("text", "input_text") or "synthesize" in label or "text" in label:
+            val = synth_text
+        args.append(val)
+    return ep_name, args
+
+
+def _build_indic_parler_call(
+    api_info: dict[str, Any] | None,
+    *,
+    synth_text: str,
+    description: str,
+) -> tuple[str, list[Any]] | None:
+    """Match ai4bharat/indic-parler-tts /generate_finetuned or compatible endpoint dynamically."""
+    if not synth_text:
+        return None
+    if not isinstance(api_info, dict) or not isinstance(api_info.get("named_endpoints"), dict):
+        return "/generate_finetuned", [synth_text, description]
+
+    named = api_info["named_endpoints"]
+    ep_name: str | None = None
+    ep_details: dict[str, Any] | None = None
+    for candidate_ep in ("/generate_finetuned", "/generate_base", "/generate", "/predict", "/synthesize"):
+        cand = named.get(candidate_ep)
+        if isinstance(cand, dict) and isinstance(cand.get("parameters"), list):
+            pnames = " ".join(str(p.get("parameter_name") or p.get("label") or "").lower() for p in cand["parameters"] if isinstance(p, dict))
+            if "description" in pnames or "prompt" in pnames or candidate_ep.startswith("/generate_"):
+                ep_name = candidate_ep
+                ep_details = cand
+                break
+    if ep_name is None or ep_details is None:
+        return None
+
+    args: list[Any] = []
+    for param in ep_details["parameters"]:
+        if not isinstance(param, dict):
+            continue
+        pname = (param.get("parameter_name") or "").strip().lower()
+        label = (param.get("label") or "").strip().lower()
+        val = _param_default_value(param)
+        if "description" in pname or "description" in label or "style" in pname:
+            val = description
+        elif "text" in pname or "text" in label or "input" in pname:
+            val = synth_text
+        args.append(val)
+    return ep_name, args
+
+
+def _call_indic_tts_space(
+    space_ids: list[str],
+    *,
+    build_fn: Any,
+    output_dir: Path,
+    file_prefix: str,
+    hf_token: str | None = None,
+    timeout_seconds: float = 75.0,
+) -> Path | None:
+    """Call an AI4Bharat HF TTS Space with view_api schema inspection and HF_TOKENS rotation."""
+    deadline = time.monotonic() + max(8.0, float(timeout_seconds))
+    tokens = hf_tokens_list(hf_token)
+    ordered_tokens = _ordered_indexed_tokens(tokens)
+
+    for space_id in space_ids:
+        if time.monotonic() >= deadline:
+            break
+        for _, tok in ordered_tokens:
+            if time.monotonic() >= deadline:
+                break
+            client = None
+            try:
+                client = create_gradio_client(space_id=space_id, hf_token=tok)
+                api_info = _inspect_live_client_api_info(client, None)
+                if not api_info:
+                    try:
+                        remaining = max(3.0, deadline - time.monotonic())
+                        api_info = fetch_gradio_api_info(space_id=space_id, hf_token=tok, timeout=min(8.0, remaining))
+                    except Exception:
+                        api_info = None
+                built = build_fn(api_info)
+                if built is None:
+                    break
+                ep_name, args = built
+                job = client.submit(*args, api_name=ep_name)
+                while not job.done():
+                    if time.monotonic() >= deadline:
+                        try:
+                            job.cancel()
+                        except Exception:
+                            pass
+                        raise TimeoutError(f"{space_id} timed out.")
+                    time.sleep(0.5)
+                result = job.result(timeout=0)
+                item = result[0] if isinstance(result, (list, tuple)) and result else result
+                raw_path = _extract_filepath_from_item(item)
+                if raw_path and Path(raw_path).is_file() and Path(raw_path).stat().st_size > 0:
+                    src = Path(raw_path)
+                    _record_token_event(tok, ok=True, space_id=space_id)
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                    dest = output_dir / f"{file_prefix}-{uuid4().hex}{src.suffix or '.wav'}"
+                    shutil.copy2(src, dest)
+                    if dest.is_file() and dest.stat().st_size > 0:
+                        return dest
+                break
+            except Exception as exc:
+                err_str = str(exc)
+                if _is_quota_or_rate_limit_error(err_str):
+                    _record_token_event(tok, quota_error=err_str, space_id=space_id)
+                    continue
+                break
+            finally:
+                _close_client_safely(client)
+    return None
+
+
+def synthesize_indicf5_vocal(
+    lyrics: str,
+    *,
+    ref_audio: str,
+    ref_text: str = "",
+    vocal_mode: str = "male",
+    output_dir: Path,
+    hf_token: str | None = None,
+    timeout_seconds: float = 75.0,
+) -> Path | None:
+    """Step A: Zero-shot Indian voice cloning via ai4bharat/IndicF5 with view_api inspection."""
+    synth_text = _join_clean_hindi_tts_text(lyrics, vocal_mode=vocal_mode)
+    if not synth_text or not (ref_audio or "").strip():
+        return None
+    spaces = [s for s in _indic_voice_spaces() if "parler" not in s.lower()]
+    if not spaces:
+        return None
+    return _call_indic_tts_space(
+        spaces,
+        build_fn=lambda info: _build_indicf5_call(info, synth_text=synth_text, ref_audio=ref_audio, ref_text=ref_text),
+        output_dir=output_dir,
+        file_prefix="indicf5-vocal",
+        hf_token=hf_token,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def synthesize_indic_parler_vocal(
+    lyrics: str,
+    *,
+    vocal_mode: str = "male",
+    output_dir: Path,
+    hf_token: str | None = None,
+    timeout_seconds: float = 75.0,
+) -> Path | None:
+    """Step B: Authentic North Indian devotional speaker synthesis via ai4bharat/indic-parler-tts."""
+    synth_text = _join_clean_hindi_tts_text(lyrics, vocal_mode=vocal_mode)
+    if not synth_text:
+        return None
+    spaces = [s for s in _indic_voice_spaces() if "indicf5" not in s.lower()]
+    if not spaces:
+        return None
+    description = (
+        INDIC_PARLER_FEMALE_DESCRIPTION
+        if vocal_mode == "female"
+        else INDIC_PARLER_MALE_DESCRIPTION
+    )
+    return _call_indic_tts_space(
+        spaces,
+        build_fn=lambda info: _build_indic_parler_call(info, synth_text=synth_text, description=description),
+        output_dir=output_dir,
+        file_prefix="indic-parler-vocal",
+        hf_token=hf_token,
+        timeout_seconds=timeout_seconds,
+    )
+
+
 def synthesize_hindi_lead_vocal_track(
     lyrics: str,
     *,
     vocal_mode: str = "male",
     output_dir: Path | None = None,
     opening_silence_sec: float = NATIVE_HINDI_OPENING_SILENCE_SEC,
+    ref_audio: str | None = None,
+    ref_text: str = "",
+    hf_token: str | None = None,
 ) -> tuple[Path, float] | None:
-    """Synthesize pure North Indian Hindi lead vocals with section pauses and 6s intro silence offset."""
+    """Synthesize pure North Indian Hindi lead vocals: Step A IndicF5 -> Step B Indic-Parler-TTS -> Step C edge-tts."""
     if vocal_mode == "instrumental" or _is_instrumental_request(vocal_mode, lyrics):
         return None
+
+    dest_dir = output_dir or Path(tempfile.gettempdir())
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    cleaned_ref = (ref_audio or "").strip()
+
+    # Step A: IndicF5 zero-shot cloning when saved/custom reference audio is active.
+    if cleaned_ref:
+        indicf5_path = synthesize_indicf5_vocal(
+            lyrics,
+            ref_audio=cleaned_ref,
+            ref_text=ref_text,
+            vocal_mode=vocal_mode,
+            output_dir=dest_dir,
+            hf_token=hf_token,
+        )
+        if indicf5_path is not None:
+            padded = _pad_audio_with_intro_silence(
+                indicf5_path,
+                output_dir=dest_dir,
+                opening_silence_sec=opening_silence_sec,
+            )
+            _INDICF5_CLONED_PATHS.add(str(padded))
+            dur = _measure_audio_duration_seconds(padded, fallback_lyrics=lyrics, opening_offset=opening_silence_sec)
+            return padded, dur
+
+    # Step B: Indic-Parler-TTS authentic Indian devotional speaker (Rohit / Divya).
+    parler_path = synthesize_indic_parler_vocal(
+        lyrics,
+        vocal_mode=vocal_mode,
+        output_dir=dest_dir,
+        hf_token=hf_token,
+    )
+    if parler_path is not None:
+        padded = _pad_audio_with_intro_silence(
+            parler_path,
+            output_dir=dest_dir,
+            opening_silence_sec=opening_silence_sec,
+        )
+        dur = _measure_audio_duration_seconds(padded, fallback_lyrics=lyrics, opening_offset=opening_silence_sec)
+        return padded, dur
+
+    # Step C: Guaranteed local fallback via edge-tts (hi-IN-MadhurNeural / hi-IN-SwaraNeural).
     if importlib.util.find_spec("edge_tts") is None:
         return None
 
@@ -2499,8 +2834,6 @@ def synthesize_hindi_lead_vocal_track(
     if not clips:
         return None
 
-    dest_dir = output_dir or Path(tempfile.gettempdir())
-    dest_dir.mkdir(parents=True, exist_ok=True)
     ffmpeg_exe = _find_ffmpeg_exe()
     opening_ms = max(0, int(round(opening_silence_sec * 1000)))
 
@@ -3572,6 +3905,11 @@ def inspect_hf_space_endpoints(space_id: str | None = None, hf_token: str | None
 def _probe_single_space(space_id: str, hf_token: str | None = None) -> tuple[bool, dict[str, Any] | None, str]:
     try:
         api_info = fetch_gradio_api_info(space_id=space_id, hf_token=hf_token, timeout=10.0)
+        named = api_info.get("named_endpoints") if isinstance(api_info, dict) else None
+        if isinstance(named, dict) and any(
+            ep in named for ep in ("/synthesize_speech", "/generate_finetuned", "/generate_base")
+        ):
+            return True, {"api_name": "/synthesize_speech", "models": ["ai4bharat-indic"], "default_model": "ai4bharat-indic"}, ""
         schema = parse_generation_schema(api_info)
         return True, schema, ""
     except urllib.error.HTTPError as exc:
@@ -4539,11 +4877,13 @@ def _should_use_native_hindi_pipeline(
     explicit_voice_clone_selected: bool,
     explicit_ref_disabled: bool,
 ) -> bool:
-    """Use Native-Hindi-First Lead Vocal + Seed-VC + Instrumental pipeline for Hindi preset/native mode."""
+    """Use Native-Hindi-First Lead Vocal (IndicF5 -> Indic-Parler-TTS -> edge-tts) + Instrumental pipeline."""
     if vocal_mode == "instrumental" or _is_instrumental_request(vocal_mode, lyrics):
         return False
     if engine in ("musicgen-instrumental", "local-bhajan-synth"):
         return False
+    if engine == "ai4bharat-indic":
+        return True
     if explicit_ref_disabled and engine != "native-hindi-ai":
         return False
     lang_low = (language or "").strip().lower()
@@ -4573,13 +4913,14 @@ def _run_native_hindi_pipeline_worker(
     cache_key: str | None = None,
     engine: str = "acestep-v15",
 ) -> None:
-    """Run Native Hindi Lead Vocal -> Seed-VC (isolate_stems=False) -> [inst] Accompaniment -> Final Mix."""
+    """Run Native Hindi Lead Vocal -> optional Seed-VC (isolate_stems=False) -> [inst] Accompaniment -> Final Mix."""
     work_dir = lead_vocal_path.parent
     work_dir.mkdir(parents=True, exist_ok=True)
     vocal_path = lead_vocal_path
+    already_cloned_by_indicf5 = str(lead_vocal_path) in _INDICF5_CLONED_PATHS
 
     try:
-        if ref_audio:
+        if ref_audio and not already_cloned_by_indicf5:
             with _JOBS_LOCK:
                 rec = _SONGS_JOBS.get(job_id)
                 if rec is None:
@@ -4856,6 +5197,8 @@ def submit_hf_song_job(
             vocal_mode=vocal_mode,
             output_dir=pipeline_dir,
             opening_silence_sec=NATIVE_HINDI_OPENING_SILENCE_SEC,
+            ref_audio=resolved_ref if not explicit_ref_disabled else None,
+            hf_token=hf_token,
         )
         if lead_res is not None:
             lead_vocal_path, vocal_dur = lead_res

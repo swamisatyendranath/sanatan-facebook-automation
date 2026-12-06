@@ -2414,6 +2414,251 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertEqual(media_type, "audio/mpeg")
             self.assertIn(b"native-hindi-seedvc-mixed-mp3", mixed_bytes)
 
+    def test_ai4bharat_indicf5_view_api_indic_parler_and_edge_tts_fallback(self):
+        self._stop_native_vocal_patch()
+        self._stop_seed_vc_patch()
+
+        indicf5_info = {
+            "named_endpoints": {
+                "/synthesize_speech": {
+                    "parameters": [
+                        {"label": "Text to Synthesize", "parameter_name": "text", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Reference Prompt Audio", "parameter_name": "ref_audio", "python_type": {"type": "filepath"}, "component": "Audio"},
+                        {"label": "Text in Reference Prompt Audio", "parameter_name": "ref_text", "python_type": {"type": "str"}, "component": "Textbox"},
+                    ],
+                    "returns": [{"label": "Generated Speech", "component": "Audio"}],
+                }
+            }
+        }
+        parler_info = {
+            "named_endpoints": {
+                "/generate_finetuned": {
+                    "parameters": [
+                        {"label": "Input Text", "parameter_name": "input_text", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Description", "parameter_name": "description", "python_type": {"type": "str"}, "component": "Textbox"},
+                    ],
+                    "returns": [{"label": "Parler-TTS generation", "component": "Audio"}],
+                }
+            }
+        }
+        kiku_info = {
+            "named_endpoints": {
+                "/instrumental": {
+                    "parameters": [
+                        {"label": "Style", "parameter_name": "prompt", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Length (s)", "parameter_name": "duration", "python_type": {"type": "float"}, "component": "Number"},
+                    ],
+                    "returns": [{"label": "Status", "component": "Textbox"}, {"label": "Result", "component": "Audio"}],
+                }
+            }
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bank_dir = tmp / "voice_presets"
+            ref_wav = tmp / "awadhi_ref.wav"
+            with wave.open(str(ref_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(struct.pack("<h", 350) * 16000)
+
+            indicf5_wav = tmp / "indicf5_out.wav"
+            parler_wav = tmp / "parler_out.wav"
+            inst_wav = tmp / "inst_out.wav"
+            for p, secs in ((indicf5_wav, 8), (parler_wav, 8), (inst_wav, 16)):
+                with wave.open(str(p), "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(44100)
+                    wf.writeframes(struct.pack("<h", 250) * (44100 * secs))
+
+            ffmpeg_calls = []
+
+            def fake_ffmpeg(cmd, capture_output=True, text=True, timeout=240):
+                ffmpeg_calls.append(cmd)
+                joined = " ".join(cmd)
+                if "-i" in cmd and len(cmd) == 3:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="Duration: 00:00:14.00,")
+                out_file = Path(cmd[-1])
+                if "adelay=6000|6000" in joined:
+                    with wave.open(str(out_file), "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(44100)
+                        wf.writeframes(struct.pack("<h", 280) * (44100 * 14))
+                elif "volume=2.5dB" in joined:
+                    out_file.write_bytes(b"ID3\x03\x00ai4bharat-indicf5-mixed-mp3")
+                else:
+                    out_file.write_bytes(b"ID3\x03\x00ffmpeg-out")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.dict(
+                os.environ,
+                {
+                    "SONGS_VOICE_PRESETS_DIR": str(bank_dir),
+                    "GITHUB_TOKEN": "",
+                    "HF_TOKENS": "hf_ind1",
+                    "INDIC_VOICE_SPACES": "ai4bharat/IndicF5,ai4bharat/indic-parler-tts",
+                },
+                clear=False,
+            ):
+                import base64
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                    wav_uri = "data:audio/wav;base64," + base64.b64encode(ref_wav.read_bytes()).decode("ascii")
+                    saved = songs_studio.save_voice_preset(name="Awadhi Chaupai Male", category="male", audio_base64=wav_uri)
+                preset_id = saved["preset"]["id"]
+
+                # Step A: IndicF5 zero-shot cloning via view_api(return_format="dict")
+                indic_calls = []
+
+                class StepAFakeJob:
+                    def __init__(self, src):
+                        self.src = src
+
+                    def status(self):
+                        return SimpleNamespace(code="COMPLETED", rank=None)
+
+                    def done(self):
+                        return True
+
+                    def result(self, timeout=None):
+                        if "IndicF5" in self.src:
+                            return str(indicf5_wav)
+                        return ("ok", str(inst_wav))
+
+                class StepAFakeClient:
+                    def __init__(self, src, token=None, hf_token=None, **kwargs):
+                        self.src = src
+
+                    def view_api(self, return_format="dict"):
+                        indic_calls.append(("view_api", self.src, return_format))
+                        return indicf5_info if "IndicF5" in self.src else kiku_info
+
+                    def submit(self, *args, api_name=None):
+                        indic_calls.append(("submit", self.src, api_name, args))
+                        return StepAFakeJob(self.src)
+
+                    def close(self):
+                        pass
+
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                    with patch("app.songs_studio.subprocess.run", side_effect=fake_ffmpeg):
+                        with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                            with patch("app.songs_studio.fetch_gradio_api_info", return_value=kiku_info):
+                                with patch("gradio_client.Client", StepAFakeClient):
+                                    job_a = songs_studio.submit_hf_song_job(
+                                        caption="Ramcharitmanas Chaupai",
+                                        lyrics="बंदउँ गुरु पद कंज",
+                                        duration_seconds=12,
+                                        language="hi",
+                                        vocal_direction="male",
+                                        ref_audio=preset_id,
+                                        engine="ai4bharat-indic",
+                                    )
+                                    st_a = None
+                                    for _ in range(60):
+                                        st_a = songs_studio.poll_hf_song_job(job_a["job_id"])
+                                        if st_a["status"] in ("succeeded", "failed"):
+                                            break
+                                        time.sleep(0.05)
+
+                self.assertEqual(st_a["status"], "succeeded")
+                self.assertIn(("view_api", "ai4bharat/IndicF5", "dict"), indic_calls)
+                submits_a = [c for c in indic_calls if c[0] == "submit" and c[1] == "ai4bharat/IndicF5"]
+                self.assertEqual(len(submits_a), 1)
+                self.assertEqual(submits_a[0][2], "/synthesize_speech")
+                self.assertIn("बंदऊँ गुरु पद कंज", submits_a[0][3][0])
+                self.assertTrue(submits_a[0][3][2])  # non-empty ref_text passed to IndicF5
+                # Seed-VC was skipped because IndicF5 already cloned the voice directly
+                self.assertFalse(any(c[0] == "submit" and "Seed-VC" in c[1] for c in indic_calls))
+                self.assertTrue(any("adelay=6000|6000" in " ".join(c) for c in ffmpeg_calls))
+                audio_a, _ = songs_studio.read_hf_song_audio(job_a["job_id"])
+                self.assertIn(b"ai4bharat-indicf5-mixed-mp3", audio_a)
+
+                # Step B: Indic-Parler-TTS fallback when no ref_audio is selected (male + female cadences)
+                parler_calls = []
+
+                class StepBFakeClient:
+                    def __init__(self, src, token=None, hf_token=None, **kwargs):
+                        self.src = src
+
+                    def view_api(self, return_format="dict"):
+                        return parler_info if "indic-parler" in self.src else {}
+
+                    def submit(self, *args, api_name=None):
+                        parler_calls.append((self.src, api_name, args))
+                        return SimpleNamespace(done=lambda: True, result=lambda timeout=None: str(parler_wav))
+
+                    def close(self):
+                        pass
+
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                    with patch("gradio_client.Client", StepBFakeClient):
+                        p_male = songs_studio.synthesize_indic_parler_vocal(
+                            "राम सिया राम", vocal_mode="male", output_dir=tmp
+                        )
+                        p_female = songs_studio.synthesize_indic_parler_vocal(
+                            "पायो जी मैंने राम रतन धन पायो", vocal_mode="female", output_dir=tmp
+                        )
+                self.assertTrue(p_male and p_male.is_file())
+                self.assertTrue(p_female and p_female.is_file())
+                self.assertIn(
+                    "Rohit speaks in a warm, slow, resonant North Indian devotional bhajan cadence with clear Hindi pronunciation",
+                    parler_calls[0][2][1],
+                )
+                self.assertIn(
+                    "Divya speaks in a sweet, calm, devotional North Indian bhajan cadence",
+                    parler_calls[1][2][1],
+                )
+
+                # Step C: Guaranteed edge-tts local fallback when both AI4Bharat Spaces hit ZeroGPU quota limits
+                class QuotaExhaustedClient:
+                    def __init__(self, src, token=None, hf_token=None, **kwargs):
+                        pass
+
+                    def view_api(self, return_format="dict"):
+                        return parler_info
+
+                    def submit(self, *args, api_name=None):
+                        raise RuntimeError("You have exceeded your ZeroGPU runs limit.")
+
+                    def close(self):
+                        pass
+
+                edge_calls = []
+
+                class FakeEdgeComm:
+                    def __init__(self, text, voice, rate, pitch):
+                        edge_calls.append((voice, rate, text))
+
+                    async def stream(self):
+                        yield {"type": "audio", "data": b"ID3\x03\x00edge-fallback"}
+
+                with patch("gradio_client.Client", QuotaExhaustedClient):
+                    with patch.dict("sys.modules", {"edge_tts": SimpleNamespace(Communicate=FakeEdgeComm)}):
+                        with patch("app.songs_studio.importlib.util.find_spec", return_value=object()):
+                            with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                                res_c = songs_studio.synthesize_hindi_lead_vocal_track(
+                                    "जय हनुमान ज्ञान गुन सागर",
+                                    vocal_mode="male",
+                                    output_dir=tmp,
+                                    ref_audio=str(ref_wav),
+                                )
+                self.assertIsNotNone(res_c)
+                self.assertTrue(res_c[0].is_file())
+                self.assertEqual(edge_calls[0][:2], ("hi-IN-MadhurNeural", "-12%"))
+
+                # Engine status exposes ai4bharat-indic in UI engine list
+                with patch("app.songs_studio.importlib.util.find_spec", return_value=object()):
+                    with patch("app.songs_studio._probe_single_space", return_value=(True, {"models": ["ai4bharat-indic"], "default_model": "ai4bharat-indic"}, "")):
+                        with patch.dict(os.environ, {"ACESTEP_SPACE_ID": "", "HF_SONGS_SPACE": "", "ACESTEP_SPACES": ""}, clear=False):
+                            status = songs_studio.get_hf_songs_status()
+                ind_engines = [e for e in status["engines"] if e["id"] == "ai4bharat-indic"]
+                self.assertEqual(len(ind_engines), 1)
+                self.assertEqual(ind_engines[0]["label"], "Indian AI4Bharat (IndicF5 + Indic-Parler-TTS)")
+
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
 class SongsStudioFastAPITests(unittest.TestCase):
