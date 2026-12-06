@@ -1,6 +1,8 @@
 """Songs Studio provider helpers for multi-engine Hugging Face Spaces, chunking, and crossfade stitching."""
 from __future__ import annotations
 
+import asyncio
+import base64
 import concurrent.futures
 import hashlib
 import importlib.util
@@ -34,30 +36,34 @@ MAX_LINES_PER_CHUNK = 50
 MAX_CHARS_PER_CHUNK = 2500
 CROSSFADE_SECONDS = 3.0
 INDIAN_ACOUSTIC_BHAJAN_TAGS = (
-    "Solo Indian Hindustani classical bhajan singer, authentic North Indian Hindi pronunciation, "
-    "live tabla, dholak, harmonium, manjeera, tanpura drone, warm acoustic recording, "
-    "no western pop, no electric guitar, no synth"
+    "authentic North Indian classical bhajan gayaki, Ramcharitmanas chaupai kirtan, "
+    "harmonium, dholak kaharwa taal, manjeera, tanpura, acoustic temple recording, "
+    "non-filmy devotional"
 )
 NEGATIVE_BHAJAN_TAGS = (
-    "western accent, pop, auto-tune, electric guitar, synth, edm, rock drums, trap hi-hats, robotic vocals"
+    "western accent, Bollywood pop, breathy ballad, mumbling, long instrumental solo"
 )
 VOCAL_MODE_RULES: dict[str, dict[str, Any]] = {
     "male": {
         "positive": "solo deep baritone Indian male devotional singer, masculine voice only, pure North Indian Hindi pronunciation",
-        "negative": "female vocal, duet, choir, soprano, western accent, pop, auto-tune",
+        "negative": "female vocal, duet, choir, soprano, western accent, Bollywood pop, breathy ballad, mumbling, long instrumental solo, auto-tune",
         "prompt_avoid": "no female vocal, no duet, no choir, no soprano",
     },
     "female": {
         "positive": "solo sweet classical Indian female devotional singer, feminine voice only, pure North Indian Hindi pronunciation",
-        "negative": "male vocal, baritone, duet, choir, western accent, pop, auto-tune",
+        "negative": "male vocal, baritone, duet, choir, western accent, Bollywood pop, breathy ballad, mumbling, long instrumental solo, auto-tune",
         "prompt_avoid": "no male vocal, no baritone, no duet, no choir",
     },
     "duet": {
         "positive": "authentic Indian devotional duet, alternating solo male and solo female Hindustani classical singers, call-and-response bhajan jugalbandi, pure Hindi pronunciation",
-        "negative": "western accent, pop, auto-tune, choir",
-        "prompt_avoid": "no western accent, no pop, no auto-tune, no choir",
+        "negative": "western accent, Bollywood pop, breathy ballad, mumbling, long instrumental solo, choir, auto-tune",
+        "prompt_avoid": "no western accent, no Bollywood pop, no auto-tune, no choir",
     },
 }
+EDGE_TTS_HINDI_MALE_VOICE = "hi-IN-MadhurNeural"
+EDGE_TTS_HINDI_FEMALE_VOICE = "hi-IN-SwaraNeural"
+EDGE_TTS_GUIDE_RATE = "-12%"
+EDGE_TTS_GUIDE_PITCH = "-4Hz"
 STUDIO_MASTER_FILTER = (
     "highpass=f=60,"
     "equalizer=f=250:t=q:w=1.2:g=2.5,"
@@ -851,12 +857,45 @@ def build_vocal_negative_tags(vocal_mode: str) -> str:
     return NEGATIVE_BHAJAN_TAGS
 
 
+def materialize_data_uri_audio(
+    data_uri: str,
+    *,
+    output_dir: Path | None = None,
+) -> Path | None:
+    """Decode a data:audio/*;base64,... URI to a temporary local audio file."""
+    cleaned = (data_uri or "").strip()
+    if not cleaned.startswith("data:audio/") or ";base64," not in cleaned:
+        return None
+    header, encoded = cleaned.split(",", 1)
+    mime = header[5:].split(";", 1)[0].strip().lower()
+    ext = {
+        "audio/mpeg": "mp3",
+        "audio/mp3": "mp3",
+        "audio/wav": "wav",
+        "audio/x-wav": "wav",
+        "audio/ogg": "ogg",
+        "audio/flac": "flac",
+        "audio/x-flac": "flac",
+        "audio/mp4": "m4a",
+        "audio/aac": "aac",
+        "audio/webm": "webm",
+    }.get(mime, "mp3")
+    raw_bytes = base64.b64decode(encoded, validate=True)
+    if not raw_bytes or len(raw_bytes) > 10_000_000:
+        raise ValueError("Uploaded reference audio must be between 1 byte and 10 MB.")
+    dest_dir = output_dir or Path(tempfile.gettempdir())
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out_path = dest_dir / f"user-ref-{uuid4().hex}.{ext}"
+    out_path.write_bytes(raw_bytes)
+    return out_path
+
+
 def resolve_ref_audio_url(
     ref_audio: str | None = None,
     *,
     vocal_mode: str = "auto",
 ) -> str | None:
-    """Resolve optional preset key, HTTP(S) URL, or env default for singer reference audio."""
+    """Resolve optional preset key, HTTP(S) URL, data URI, local path, or env default for singer ref audio."""
     male_default = os.getenv("DEFAULT_INDIAN_MALE_REF_AUDIO_URL", "").strip()
     female_default = os.getenv("DEFAULT_INDIAN_FEMALE_REF_AUDIO_URL", "").strip()
     cleaned = (ref_audio or "").strip()
@@ -870,10 +909,19 @@ def resolve_ref_audio_url(
         return female_default or None
     if lower in ("preset:duet", "kirtan-duet", "duet"):
         return male_default or female_default or None
+    if cleaned.startswith("data:audio/") and ";base64," in cleaned:
+        local_ref = materialize_data_uri_audio(cleaned)
+        return str(local_ref) if local_ref else None
     if cleaned:
         parsed = urlsplit(cleaned)
         if parsed.scheme in ("http", "https") and parsed.netloc:
             return cleaned
+        try:
+            local_path = Path(cleaned)
+            if local_path.is_file() and local_path.stat().st_size > 0:
+                return str(local_path)
+        except OSError:
+            pass
         return None
     if vocal_mode == "male":
         return male_default or None
@@ -890,6 +938,191 @@ def _to_gradio_file_arg(ref_url: str) -> Any:
         return {"path": ref_url, "url": ref_url, "meta": {"_type": "gradio.FileData"}}
 
 
+_STRUCTURAL_BRACKET_RE = re.compile(
+    r"^(?:intro|start|outro|bridge|pre-chorus|chorus|verse(?:\s*\d+)?|mukhda(?:\s*\d+)?|"
+    r"antara(?:\s*\d+)?|stanza(?:\s*\d+)?|stotra(?:\s*\d+)?|mantra(?:\s*\d+)?|"
+    r"doha(?:\s*\d+)?|chaupai(?:\s*\d+)?|male|female|instrumental|"
+    r"(?:verse|chorus|mukhda|antara|stanza)\s*-\s*(?:male|female))$",
+    flags=re.IGNORECASE,
+)
+
+
+def strip_descriptive_bracket_instructions(lyrics: str) -> str:
+    """Remove descriptive bracket instructions like [instrumental: ...] so models never sing them."""
+    cleaned = (lyrics or "").strip()
+    if not cleaned:
+        return cleaned
+    if cleaned.lower() in ("[instrumental]", "instrumental"):
+        return cleaned
+
+    def _replace_bracket(match: re.Match[str]) -> str:
+        inner = match.group(1).strip()
+        if not inner:
+            return ""
+        if _STRUCTURAL_BRACKET_RE.fullmatch(inner):
+            return match.group(0)
+        words = inner.split()
+        if ":" in inner or len(words) >= 4 or len(inner) > 25:
+            return ""
+        return match.group(0)
+
+    stripped = re.sub(r"\[([^\]]+)\]", _replace_bracket, cleaned)
+    stripped = re.sub(r"[ \t]+\n", "\n", stripped)
+    stripped = re.sub(r"\n[ \t]+", "\n", stripped)
+    stripped = re.sub(r"[ \t]{2,}", " ", stripped)
+    stripped = re.sub(r"\n{3,}", "\n\n", stripped)
+    return stripped.strip()
+
+
+def estimate_lyrics_duration_seconds(lyrics: str) -> int:
+    """Estimate exact bhajan duration (~3.8s/line + 4s intro/outro, clamped to 25s-600s)."""
+    cleaned = strip_descriptive_bracket_instructions(lyrics)
+    if not cleaned:
+        return 30
+    sung_lines = [
+        ln.strip()
+        for ln in cleaned.splitlines()
+        if ln.strip() and not re.fullmatch(r"\[[^\]]+\]", ln.strip())
+    ]
+    line_count = max(1, len(sung_lines))
+    estimated = int(round(line_count * 3.8 + 4.0))
+    return max(25, min(600, estimated))
+
+
+def resolve_target_duration_seconds(
+    duration_seconds: int | float | str | None,
+    lyrics: str,
+) -> int:
+    """Resolve 'auto', None, <=0, or explicit seconds into a clamped 10s-600s integer duration."""
+    if duration_seconds is None:
+        return estimate_lyrics_duration_seconds(lyrics)
+    if isinstance(duration_seconds, str):
+        raw = duration_seconds.strip().lower()
+        if raw in ("", "auto"):
+            return estimate_lyrics_duration_seconds(lyrics)
+        numeric = float(raw)
+    else:
+        numeric = float(duration_seconds)
+    if numeric <= 0:
+        return estimate_lyrics_duration_seconds(lyrics)
+    return int(round(max(10.0, min(600.0, numeric))))
+
+
+def _split_guide_segments(lyrics: str, *, vocal_mode: str = "male", max_chars: int = 750) -> list[tuple[str, str]]:
+    """Build (voice, plain_spoken_hindi_text) segments for edge-tts vocal guide synthesis."""
+    tagged_source = apply_duet_section_tags(lyrics) if vocal_mode == "duet" else strip_descriptive_bracket_instructions(lyrics)
+    if not tagged_source:
+        return []
+
+    default_voice = EDGE_TTS_HINDI_FEMALE_VOICE if vocal_mode == "female" else EDGE_TTS_HINDI_MALE_VOICE
+    segments: list[tuple[str, str]] = []
+    current_voice = default_voice
+    buffer: list[str] = []
+    total_chars = 0
+
+    for raw_line in tagged_source.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if re.fullmatch(r"\[[^\]]+\]", line):
+            lower_tag = line.lower()
+            if vocal_mode == "duet":
+                if "female" in lower_tag:
+                    next_voice = EDGE_TTS_HINDI_FEMALE_VOICE
+                elif "male" in lower_tag:
+                    next_voice = EDGE_TTS_HINDI_MALE_VOICE
+                else:
+                    continue
+                if next_voice != current_voice and buffer:
+                    segments.append((current_voice, "\n".join(buffer)))
+                    buffer = []
+                current_voice = next_voice
+            continue
+        spoken_line = strip_descriptive_bracket_instructions(line)
+        if not spoken_line:
+            continue
+        if total_chars + len(spoken_line) > max_chars and (segments or buffer):
+            break
+        buffer.append(spoken_line)
+        total_chars += len(spoken_line)
+
+    if buffer:
+        segments.append((current_voice, "\n".join(buffer)))
+    return segments
+
+
+async def _synthesize_edge_tts_segments_async(segments: list[tuple[str, str]]) -> bytes:
+    import edge_tts  # type: ignore
+
+    audio_bytes = bytearray()
+    for voice_name, text in segments:
+        comm = edge_tts.Communicate(
+            text=text,
+            voice=voice_name,
+            rate=EDGE_TTS_GUIDE_RATE,
+            pitch=EDGE_TTS_GUIDE_PITCH,
+        )
+        async for chunk in comm.stream():
+            if isinstance(chunk, dict) and chunk.get("type") == "audio" and chunk.get("data"):
+                audio_bytes.extend(chunk["data"])
+    return bytes(audio_bytes)
+
+
+def _run_coro_sync(coro: Any, *, timeout: float = 15.0) -> Any:
+    try:
+        asyncio.get_running_loop()
+        in_loop = True
+    except RuntimeError:
+        in_loop = False
+
+    if not in_loop:
+        return asyncio.run(asyncio.wait_for(coro, timeout=timeout))
+
+    result_box: dict[str, Any] = {}
+
+    def _runner() -> None:
+        try:
+            result_box["value"] = asyncio.run(asyncio.wait_for(coro, timeout=timeout))
+        except Exception as exc:
+            result_box["error"] = exc
+
+    t = threading.Thread(target=_runner, daemon=True)
+    t.start()
+    t.join(timeout=timeout + 2.0)
+    if "error" in result_box:
+        raise result_box["error"]
+    return result_box.get("value", b"")
+
+
+def synthesize_hindi_vocal_guide(
+    lyrics: str,
+    *,
+    vocal_mode: str = "male",
+    output_dir: Path | None = None,
+) -> Path | None:
+    """Synthesize a North Indian Hindi reference vocal clip using edge-tts when ref_audio is absent."""
+    if vocal_mode == "instrumental" or _is_instrumental_request(vocal_mode, lyrics):
+        return None
+    if importlib.util.find_spec("edge_tts") is None:
+        return None
+
+    segments = _split_guide_segments(lyrics, vocal_mode=vocal_mode)
+    if not segments:
+        return None
+
+    try:
+        mp3_bytes = _run_coro_sync(_synthesize_edge_tts_segments_async(segments), timeout=15.0)
+        if not mp3_bytes:
+            return None
+        dest_dir = output_dir or Path(tempfile.gettempdir())
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        guide_path = dest_dir / f"hindi-guide-{uuid4().hex}.mp3"
+        guide_path.write_bytes(mp3_bytes)
+        return guide_path
+    except Exception:
+        return None
+
+
 def _add_hindi_breath_commas(text: str) -> str:
     if not text:
         return text
@@ -901,7 +1134,7 @@ def _add_hindi_breath_commas(text: str) -> str:
 
 def apply_duet_section_tags(lyrics: str) -> str:
     """Respect explicit [male]/[female] tags or assign alternating duet section tags across stanzas."""
-    cleaned = (lyrics or "").strip()
+    cleaned = strip_descriptive_bracket_instructions(lyrics)
     if not cleaned:
         return cleaned
     if re.search(r"\[[^\]]*\b(?:male|female)\b[^\]]*\]", cleaned, flags=re.IGNORECASE):
@@ -951,8 +1184,8 @@ def prepare_bhajan_lyrics(
     vocal_mode: str = "auto",
     use_native_hindi: bool = True,
 ) -> str:
-    """Add breath commas, duet section tags, [intro] padding, and Hinglish fallback when needed."""
-    cleaned = (lyrics or "").strip()
+    """Strip descriptive brackets, add breath commas, duet tags, [intro] padding, and Hinglish fallback."""
+    cleaned = strip_descriptive_bracket_instructions(lyrics)
     if not cleaned or _is_instrumental_request(vocal_mode, cleaned):
         return cleaned
 
@@ -977,7 +1210,7 @@ def compose_song_prompt(
     lyrics: str = "",
     vocal_direction: str | None = None,
 ) -> str:
-    """Combine caption, strict vocal mode, and authentic Indian acoustic bhajan conditioning."""
+    """Combine caption, strict vocal mode, and classical North Indian bhajan conditioning."""
     prompt = devanagari_to_hinglish((caption or "").strip())
     vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=lyrics)
     vocal = (vocal_style or "").strip()
@@ -996,17 +1229,12 @@ def compose_song_prompt(
         rule = VOCAL_MODE_RULES[vocal_mode]
         if rule["positive"].lower() not in prompt.lower():
             prompt = f"{prompt.rstrip('.')}. {rule['positive']}." if prompt else f"{rule['positive']}."
-        if hindi_or_sanatan:
-            acoustic_part = (
-                "live tabla, dholak, harmonium, manjeera, tanpura drone, warm acoustic recording, "
-                "no western pop, no electric guitar, no synth"
-            )
-            if "live tabla, dholak, harmonium" not in prompt.lower():
-                prompt = f"{prompt.rstrip('.')}. {acoustic_part}."
+        if hindi_or_sanatan and "ramcharitmanas chaupai kirtan" not in prompt.lower():
+            prompt = f"{prompt.rstrip('.')}. {INDIAN_ACOUSTIC_BHAJAN_TAGS}."
         if rule["prompt_avoid"] not in prompt.lower():
             prompt = f"{prompt.rstrip('.')}. {rule['prompt_avoid']}."
     elif not instrumental and hindi_or_sanatan:
-        if "solo indian hindustani classical bhajan singer" not in prompt.lower():
+        if "ramcharitmanas chaupai kirtan" not in prompt.lower():
             prompt = f"{prompt.rstrip('.')}. {INDIAN_ACOUSTIC_BHAJAN_TAGS}." if prompt else f"{INDIAN_ACOUSTIC_BHAJAN_TAGS}."
 
     if vocal and vocal.lower() not in prompt.lower():
@@ -1309,12 +1537,30 @@ def build_generation_args(
             for tok in ("negative", "neg_prompt", "avoid", "exclude_style", "exclude")
         )
         is_ref_audio_field = (
-            pname_lower in ("ref_audio", "audio_prompt", "prompt_audio", "reference_audio", "vocal_ref_audio")
+            pname_lower in (
+                "ref_audio",
+                "audio_prompt",
+                "prompt_audio",
+                "reference_audio",
+                "vocal_ref_audio",
+                "audio2audio",
+                "melody_audio",
+                "src_audio",
+            )
             or (
                 (component_lower == "audio" or "filepath" in py_type)
                 and any(
                     tok in label_lower or tok in pname_lower
-                    for tok in ("reference", "ref_audio", "ref audio", "audio prompt", "prompt audio", "vocal reference")
+                    for tok in (
+                        "reference",
+                        "ref_audio",
+                        "ref audio",
+                        "audio prompt",
+                        "prompt audio",
+                        "vocal reference",
+                        "audio2audio",
+                        "melody",
+                    )
                 )
             )
         )
@@ -2155,6 +2401,8 @@ def _run_multichunk_job_worker(
     seed: int,
     target_format: str,
     hf_token: str | None,
+    vocal_mode: str = "male",
+    auto_vocal_guide: bool = False,
 ) -> None:
     """Background worker that generates multi-part chunks sequentially and crossfade-stitches them."""
     work_dir = Path(tempfile.mkdtemp(prefix=f"sanatan-song-{job_id}-"))
@@ -2176,11 +2424,22 @@ def _run_multichunk_job_worker(
                 record["progress_message"] = f"Generating part {part_num} of {total_parts}..."
                 record["updated_at"] = time.time()
 
+            chunk_ref = base_request_params.get("ref_audio")
+            if auto_vocal_guide:
+                chunk_guide = synthesize_hindi_vocal_guide(
+                    chunk["lyrics"],
+                    vocal_mode=vocal_mode,
+                    output_dir=work_dir,
+                )
+                if chunk_guide is not None:
+                    chunk_ref = str(chunk_guide)
+
             chunk_params = {
                 **base_request_params,
                 "lyrics": chunk["lyrics"],
                 "duration_seconds": chunk["duration_seconds"],
                 "seed": seed,
+                "ref_audio": chunk_ref,
             }
 
             def _update_part_progress(
@@ -2276,7 +2535,7 @@ def submit_hf_song_job(
     *,
     caption: str,
     lyrics: str,
-    duration_seconds: int | float,
+    duration_seconds: int | float | str | None = "auto",
     language: str = "hi",
     model: str = "acestep-v15-turbo",
     engine: str | None = None,
@@ -2289,11 +2548,13 @@ def submit_hf_song_job(
     vocal_direction: str | None = None,
     ref_audio: str | None = None,
 ) -> dict[str, Any]:
-    """Submit a song generation job (single-pass up to 240s-285s or 2-3 macro-sections)."""
+    """Submit a song generation job (auto lyrics-fit duration, Hindi guide ref_audio, single-pass or macro-sections)."""
     resolved_engine = resolve_engine_id(engine or model)
     candidates = songs_space_candidates(space_id, engine=resolved_engine)
     enforced_language = (language or "hi").strip() or "hi"
-    vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=lyrics)
+    cleaned_input_lyrics = strip_descriptive_bracket_instructions(lyrics)
+    vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=cleaned_input_lyrics)
+    resolved_duration = resolve_target_duration_seconds(duration_seconds, cleaned_input_lyrics)
     fixed_seed = resolve_locked_seed(
         seed,
         caption=caption,
@@ -2303,22 +2564,38 @@ def submit_hf_song_job(
     )
     engine_cfg = ENGINE_DEFINITIONS[resolved_engine]
     max_chunk_sec = int(engine_cfg.get("max_chunk_seconds", MAX_SINGLE_CHUNK_SECONDS))
-    if not engine_cfg["supports_vocals"] and not _is_instrumental_request(vocal_direction or vocal_style, lyrics):
+    if not engine_cfg["supports_vocals"] and not _is_instrumental_request(vocal_direction or vocal_style, cleaned_input_lyrics):
         # Respect instrumental-only engines cleanly even if lyrics were left filled.
         vocal_style = vocal_style or "Instrumental only"
 
-    source_lyrics = apply_duet_section_tags(lyrics) if vocal_mode == "duet" else lyrics
+    source_lyrics = apply_duet_section_tags(cleaned_input_lyrics) if vocal_mode == "duet" else cleaned_input_lyrics
     chunks = split_lyrics_into_chunks(
         source_lyrics,
-        duration_seconds,
+        resolved_duration,
         max_chunk_seconds=max_chunk_sec,
         target_chunk_seconds=min(DEFAULT_CHUNK_TARGET_SECONDS, max_chunk_sec),
     )
 
+    explicit_ref_disabled = (ref_audio or "").strip().lower() in ("none", "off", "disable", "disabled")
+    resolved_ref = resolve_ref_audio_url(ref_audio, vocal_mode=vocal_mode)
+    should_synthesize_guide = (
+        resolved_ref is None
+        and not explicit_ref_disabled
+        and engine_cfg["supports_vocals"]
+        and vocal_mode != "instrumental"
+        and _is_hindi_or_sanatan_context(caption, source_lyrics, music_style, enforced_language)
+    )
+    guide_used = False
+    if should_synthesize_guide and len(chunks) == 1:
+        guide_path = synthesize_hindi_vocal_guide(source_lyrics, vocal_mode=vocal_mode)
+        if guide_path is not None:
+            resolved_ref = str(guide_path)
+            guide_used = True
+
     request_params = {
         "caption": caption,
         "lyrics": source_lyrics,
-        "duration_seconds": duration_seconds,
+        "duration_seconds": resolved_duration,
         "language": enforced_language,
         "model": model,
         "vocal_style": vocal_style,
@@ -2326,7 +2603,7 @@ def submit_hf_song_job(
         "music_style": music_style,
         "audio_format": audio_format,
         "seed": fixed_seed,
-        "ref_audio": ref_audio,
+        "ref_audio": resolved_ref,
     }
 
     if len(chunks) > 1:
@@ -2353,7 +2630,7 @@ def submit_hf_song_job(
                 "active_token": first_token_label,
                 "model": engine_cfg["default_model"],
                 "audio_format": audio_format,
-                "duration_seconds": float(duration_seconds),
+                "duration_seconds": float(resolved_duration),
                 "current_part": 1,
                 "total_parts": len(chunks),
                 "progress_message": f"{first_token_label} Starting part 1 of {len(chunks)}...",
@@ -2376,6 +2653,8 @@ def submit_hf_song_job(
                 "seed": fixed_seed,
                 "target_format": audio_format,
                 "hf_token": hf_token,
+                "vocal_mode": vocal_mode,
+                "auto_vocal_guide": should_synthesize_guide,
             },
             daemon=True,
         )
@@ -2390,6 +2669,8 @@ def submit_hf_song_job(
             "active_token": first_token_label,
             "token_index": 1 if all_tokens else None,
             "token_count": len(all_tokens),
+            "duration_seconds": float(resolved_duration),
+            "vocal_guide_generated": should_synthesize_guide,
             "engine": resolved_engine,
             "provider": HF_PROVIDER_NAME,
         }
@@ -2463,6 +2744,8 @@ def submit_hf_song_job(
         "active_token": token_label,
         "token_index": (token_idx + 1) if token_count else None,
         "token_count": token_count,
+        "duration_seconds": float(resolved_duration),
+        "vocal_guide_generated": guide_used,
         "engine": resolved_engine,
         "provider": HF_PROVIDER_NAME,
     }

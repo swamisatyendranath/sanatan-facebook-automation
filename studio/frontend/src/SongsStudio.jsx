@@ -12,6 +12,7 @@ const DEFAULT_ENGINES = [
 ];
 
 const DURATION_OPTIONS = [
+  { value: "auto", label: "Auto (Fit Lyrics Length)" },
   { value: 30, label: "0:30 minutes" },
   { value: 45, label: "0:45 minutes" },
   { value: 60, label: "1:00 minute" },
@@ -32,11 +33,12 @@ const VOCAL_DIRECTION_OPTIONS = [
 ];
 
 const REF_AUDIO_PRESETS = [
-  { value: "", label: "Auto (Env Reference Singer if Set)" },
+  { value: "", label: "Auto (Hindi Vocal Pronunciation Guide)" },
   { value: "preset:male", label: "Deep Hindustani Male Bhajan Singer" },
   { value: "preset:female", label: "Classical Indian Female Devotional" },
   { value: "preset:duet", label: "Kirtan Duet Pair" },
   { value: "custom", label: "Custom Audio URL…" },
+  { value: "upload", label: "Upload Custom Singer Audio File…" },
   { value: "none", label: "None (Pure Prompt / Model Voice)" },
 ];
 
@@ -49,7 +51,7 @@ const SANATAN_PRESETS = [
     vocal_style: "male",
     music_style: "Traditional temple bhajan with harmonium and tabla",
     language: "hi",
-    duration_seconds: 600,
+    duration_seconds: "auto",
     engine: "acestep-v15",
     sampleLyrics: "[Doha]\nश्रीगुरु चरन सरोज रज, निज मनु मुकुरु सुधारि।\nबरनउँ रघुबर बिमल जसु, जो दायकु फल चारि॥\n\n[Chaupai]\nजय हनुमान ज्ञान गुन सागर।\nजय कपीस तिहुँ लोक उजागर॥",
   },
@@ -131,7 +133,7 @@ const initial = {
   title: "",
   caption: "",
   lyrics: "",
-  duration_seconds: 180,
+  duration_seconds: "auto",
   language: "hi",
   engine: "acestep-v15",
   model: "acestep-v15",
@@ -139,6 +141,8 @@ const initial = {
   music_style: "Indian classical devotional bhajan",
   ref_audio_preset: "",
   ref_audio_url: "",
+  ref_audio_data: "",
+  ref_audio_name: "",
   audio_format: "mp3",
 };
 
@@ -241,9 +245,38 @@ export default function SongsStudio() {
     setError("");
   }
 
+  function handleRefAudioFile(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (file.size > 9_500_000) {
+      setError("Reference singer audio file must be under 9.5 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUri = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUri.startsWith("data:audio/")) {
+        setError("Please choose a valid MP3, WAV, or OGG audio file.");
+        return;
+      }
+      setForm(current => ({
+        ...current,
+        ref_audio_preset: "upload",
+        ref_audio_data: dataUri,
+        ref_audio_name: file.name,
+      }));
+      setError("");
+    };
+    reader.readAsDataURL(file);
+  }
+
   async function generate(event) {
     event.preventDefault();
     if (!form.lyrics.trim()) { setError("Please add your bhajan lyrics first."); return; }
+    if (form.ref_audio_preset === "upload" && !form.ref_audio_data) {
+      setError("Please upload a reference singer audio file or choose another option.");
+      return;
+    }
     setBusy(true); setError(""); setJob(null); setAudioUrl(""); setResultFormat(form.audio_format || "mp3"); pollRef.current = true;
     try {
       const vocalOption = VOCAL_DIRECTION_OPTIONS.find(item => item.value === form.vocal_style);
@@ -254,7 +287,12 @@ export default function SongsStudio() {
         : `Vocal character: ${vocalSummary}. Arrangement: ${form.music_style}.`;
       const resolvedRefAudio = form.ref_audio_preset === "custom"
         ? form.ref_audio_url.trim()
-        : form.ref_audio_preset;
+        : form.ref_audio_preset === "upload"
+          ? form.ref_audio_data
+          : form.ref_audio_preset;
+      const resolvedDurationPayload = form.duration_seconds === "auto"
+        ? "auto"
+        : Number(form.duration_seconds);
       const response = await studioFetch(API + "/api/songs/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -270,7 +308,7 @@ export default function SongsStudio() {
           ref_audio: resolvedRefAudio || null,
           audio_format: form.audio_format,
           caption: fullCaption,
-          duration_seconds: Number(form.duration_seconds),
+          duration_seconds: resolvedDurationPayload,
         }),
       });
       const data = await response.json();
@@ -301,7 +339,7 @@ export default function SongsStudio() {
               id: data.job_id,
               title: trackTitle,
               engineLabel: engineObj?.label || status.engine || form.engine,
-              duration_seconds: Number(form.duration_seconds),
+              duration_seconds: Number(status.duration_seconds || data.duration_seconds || (form.duration_seconds === "auto" ? 0 : form.duration_seconds)),
               format: finalFmt,
               audioUrl: url,
               downloadName,
@@ -510,6 +548,29 @@ export default function SongsStudio() {
               )}
             </div>
           )}
+          {form.ref_audio_preset === "upload" && (
+            <div className="song-ref-url-wrap">
+              <input
+                type="file"
+                accept="audio/*"
+                className="song-file-input"
+                onChange={handleRefAudioFile}
+              />
+              {form.ref_audio_name && (
+                <small className="song-field-hint">{form.ref_audio_name}</small>
+              )}
+              {form.ref_audio_data && (
+                <button
+                  type="button"
+                  className="song-clear-btn"
+                  onClick={() => setForm(current => ({ ...current, ref_audio_data: "", ref_audio_name: "" }))}
+                  aria-label="Clear uploaded reference audio"
+                >
+                  <X size={12} /> Clear
+                </button>
+              )}
+            </div>
+          )}
         </label>
         <label>Language
           <select value={form.language} onChange={e => setForm({ ...form, language: e.target.value })}>
@@ -519,7 +580,10 @@ export default function SongsStudio() {
           </select>
         </label>
         <label>Duration
-          <select value={form.duration_seconds} onChange={e => setForm({ ...form, duration_seconds: Number(e.target.value) })}>
+          <select
+            value={form.duration_seconds}
+            onChange={e => setForm({ ...form, duration_seconds: e.target.value === "auto" ? "auto" : Number(e.target.value) })}
+          >
             {DURATION_OPTIONS.map(opt => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}

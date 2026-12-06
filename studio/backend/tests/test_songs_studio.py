@@ -242,6 +242,15 @@ class SongsStudioUnitTests(unittest.TestCase):
             songs_studio._SONGS_JOBS.clear()
         with songs_studio._TOKEN_STATS_LOCK:
             songs_studio._TOKEN_STATS.clear()
+        self._guide_patch = patch("app.songs_studio.synthesize_hindi_vocal_guide", return_value=None)
+        self._guide_patch.start()
+        self._guide_patch_active = True
+        self.addCleanup(self._stop_guide_patch)
+
+    def _stop_guide_patch(self):
+        if getattr(self, "_guide_patch_active", False):
+            self._guide_patch.stop()
+            self._guide_patch_active = False
 
     def test_fetch_gradio_api_info_passes_hf_token_only_when_set(self):
         captured_headers = []
@@ -886,7 +895,9 @@ class SongsStudioUnitTests(unittest.TestCase):
                 vocal_direction="male",
             )
             self.assertIn(songs_studio.VOCAL_MODE_RULES["male"]["positive"], male_args[4])
-            self.assertEqual(male_args[-1], "female vocal, duet, choir, soprano, western accent, pop, auto-tune")
+            self.assertIn(songs_studio.INDIAN_ACOUSTIC_BHAJAN_TAGS, male_args[4])
+            self.assertEqual(male_args[-1], songs_studio.VOCAL_MODE_RULES["male"]["negative"])
+            self.assertIn("western accent, Bollywood pop, breathy ballad, mumbling, long instrumental solo", male_args[-1])
             self.assertIsInstance(male_args[8], dict)
             self.assertEqual(male_args[8]["url"], "https://cdn.example.com/male-bhajan.wav")
             self.assertEqual(male_args[5], "[intro]\n\nमंगल भवन अमंगल हारी,\nद्रवहु सुदसरथ अजिर बिहारी,")
@@ -902,7 +913,7 @@ class SongsStudioUnitTests(unittest.TestCase):
                 vocal_direction="female",
             )
             self.assertIn(songs_studio.VOCAL_MODE_RULES["female"]["positive"], female_args[4])
-            self.assertEqual(female_args[-1], "male vocal, baritone, duet, choir, western accent, pop, auto-tune")
+            self.assertEqual(female_args[-1], songs_studio.VOCAL_MODE_RULES["female"]["negative"])
             self.assertEqual(female_args[8]["url"], "https://cdn.example.com/female-bhajan.wav")
 
             # 3. Strict duet + auto alternating section tags + custom ref_audio
@@ -916,7 +927,7 @@ class SongsStudioUnitTests(unittest.TestCase):
                 ref_audio="https://cdn.example.com/custom-jugalbandi.mp3",
             )
             self.assertIn(songs_studio.VOCAL_MODE_RULES["duet"]["positive"], duet_args[4])
-            self.assertEqual(duet_args[-1], "western accent, pop, auto-tune, choir")
+            self.assertEqual(duet_args[-1], songs_studio.VOCAL_MODE_RULES["duet"]["negative"])
             self.assertNotIn("duet", duet_args[-1].lower())
             self.assertNotIn("no duet", duet_args[4].lower())
             self.assertEqual(duet_args[8]["url"], "https://cdn.example.com/custom-jugalbandi.mp3")
@@ -947,6 +958,125 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertTrue(cands)
             for c in cands:
                 self.assertNotIn("diffrhythm", c.lower())
+
+    def test_auto_duration_lyrics_fit_and_strip_descriptive_brackets(self):
+        dirty_lyrics = (
+            "[instrumental: slow warm bansuri and harmonium solo with temple bells for 20s]\n"
+            "जय हनुमान ज्ञान गुन सागर।\n"
+            "[note: sing with strong heroic devotion and slow tempo]\n"
+            "जय कपीस तिहुँ लोक उजागर॥"
+        )
+        stripped = songs_studio.strip_descriptive_bracket_instructions(dirty_lyrics)
+        self.assertNotIn("slow warm bansuri", stripped)
+        self.assertNotIn("strong heroic devotion", stripped)
+        self.assertIn("जय हनुमान ज्ञान गुन सागर", stripped)
+
+        prepared = songs_studio.prepare_bhajan_lyrics(dirty_lyrics, vocal_mode="male", use_native_hindi=True)
+        self.assertTrue(prepared.startswith("[intro]\n\n"))
+        self.assertNotIn("slow warm bansuri", prepared)
+
+        # Short lyrics clamp to 25s minimum; 20 lines -> ~80s; 0/'auto'/None all compute dynamically.
+        self.assertEqual(songs_studio.resolve_target_duration_seconds("auto", dirty_lyrics), 25)
+        self.assertEqual(songs_studio.resolve_target_duration_seconds(0, dirty_lyrics), 25)
+        self.assertEqual(songs_studio.resolve_target_duration_seconds(None, dirty_lyrics), 25)
+
+        ten_lines = "\n".join(f"जय श्री राम {i}" for i in range(10))
+        self.assertEqual(songs_studio.resolve_target_duration_seconds("auto", ten_lines), 42)
+        huge_lines = "\n".join(f"जय हनुमान {i}" for i in range(200))
+        self.assertEqual(songs_studio.resolve_target_duration_seconds("auto", huge_lines), 600)
+
+    def test_edge_tts_hindi_vocal_guide_and_style_transfer_and_base64_upload(self):
+        self._stop_guide_patch()
+        captured_tts = []
+
+        class FakeCommunicate:
+            def __init__(self, text, voice, rate, pitch):
+                captured_tts.append((voice, rate, pitch, text))
+
+            async def stream(self):
+                yield {"type": "audio", "data": b"ID3\x03\x00" + voice_marker(captured_tts[-1][0])}
+
+        def voice_marker(v):
+            return v.encode("ascii")
+
+        fake_edge_tts = SimpleNamespace(Communicate=FakeCommunicate)
+        duet_lyrics = "[intro]\n\n[male]\nराम सिया राम\n\n[female]\nसिया राम जय जय राम"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            with patch.dict("sys.modules", {"edge_tts": fake_edge_tts}):
+                with patch("app.songs_studio.importlib.util.find_spec", return_value=object()):
+                    male_guide = songs_studio.synthesize_hindi_vocal_guide("जय हनुमान ज्ञान गुन सागर", vocal_mode="male", output_dir=tmp)
+                    female_guide = songs_studio.synthesize_hindi_vocal_guide("पायो जी मैंने राम रतन धन पायो", vocal_mode="female", output_dir=tmp)
+                    duet_guide = songs_studio.synthesize_hindi_vocal_guide(duet_lyrics, vocal_mode="duet", output_dir=tmp)
+
+            self.assertTrue(male_guide and male_guide.is_file())
+            self.assertTrue(female_guide and female_guide.is_file())
+            self.assertTrue(duet_guide and duet_guide.is_file())
+            self.assertEqual(captured_tts[0][:3], ("hi-IN-MadhurNeural", "-12%", "-4Hz"))
+            self.assertEqual(captured_tts[1][:3], ("hi-IN-SwaraNeural", "-12%", "-4Hz"))
+            self.assertEqual(captured_tts[2][:3], ("hi-IN-MadhurNeural", "-12%", "-4Hz"))
+            self.assertEqual(captured_tts[3][:3], ("hi-IN-SwaraNeural", "-12%", "-4Hz"))
+
+            # Verify guide file passes cleanly into ref_audio / audio2audio / melody_audio schema fields, and auto duration runs in submit.
+            info = _sample_gradio_api_info()
+            info["named_endpoints"]["/generation_wrapper"]["parameters"].extend([
+                {"label": "Audio2Audio", "parameter_name": "audio2audio", "python_type": {"type": "filepath"}, "component": "Audio"},
+                {"label": "Melody Audio", "parameter_name": "melody_audio", "python_type": {"type": "filepath"}, "component": "Audio"},
+            ])
+
+            class FakeJob:
+                def status(self):
+                    return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+                def done(self):
+                    return False
+
+            submitted_args = []
+
+            class FakeClient:
+                def __init__(self, src, **kwargs):
+                    pass
+
+                def submit(self, *args, api_name=None):
+                    submitted_args.append(args)
+                    return FakeJob()
+
+                def close(self):
+                    pass
+
+            with patch.dict(os.environ, {"HF_TOKEN": "", "DEFAULT_INDIAN_MALE_REF_AUDIO_URL": ""}, clear=False):
+                with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                    with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                        with patch("app.songs_studio.synthesize_hindi_vocal_guide", return_value=male_guide):
+                            with patch("gradio_client.Client", FakeClient):
+                                created = songs_studio.submit_hf_song_job(
+                                    caption="Hanuman bhajan",
+                                    lyrics="\n".join(f"जय हनुमान {i}" for i in range(10)),
+                                    duration_seconds="auto",
+                                    vocal_direction="male",
+                                )
+
+            self.assertTrue(created["vocal_guide_generated"])
+            self.assertEqual(created["duration_seconds"], 42.0)
+            self.assertEqual(submitted_args[0][8]["path"], str(male_guide))
+            self.assertEqual(submitted_args[0][9], 42.0)
+            self.assertEqual(submitted_args[0][14]["path"], str(male_guide))
+            self.assertEqual(submitted_args[0][15]["path"], str(male_guide))
+
+            # Verify base64 audio data URI materializes cleanly for custom uploaded singer file.
+            import base64
+            b64_uri = "data:audio/mp3;base64," + base64.b64encode(b"ID3\x03\x00custom-singer").decode("ascii")
+            upload_args, _ = songs_studio.build_generation_args(
+                info,
+                caption="Bhajan",
+                lyrics="जय श्री राम",
+                duration_seconds=40,
+                vocal_direction="male",
+                ref_audio=b64_uri,
+            )
+            self.assertTrue(Path(upload_args[8]["path"]).is_file())
+            Path(upload_args[8]["path"]).unlink(missing_ok=True)
 
     def test_hf_tokens_list_and_quota_rotation(self):
         with patch.dict(os.environ, {"HF_TOKENS": "hf_one, hf_two , hf_one", "HF_TOKEN": "hf_three"}, clear=False):

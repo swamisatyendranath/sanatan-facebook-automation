@@ -1370,6 +1370,7 @@ from .songs_studio import (
     is_hf_song_job,
     poll_hf_song_job,
     read_hf_song_audio,
+    resolve_target_duration_seconds,
     submit_hf_song_job,
 )
 
@@ -1378,14 +1379,14 @@ class SongGenerationRequest(BaseModel):
     title: str | None = Field(default=None, max_length=160)
     caption: str = Field(min_length=8, max_length=2000)
     lyrics: str = Field(min_length=1, max_length=12000)
-    duration_seconds: int = Field(default=180, ge=10, le=600)
+    duration_seconds: int | float | str | None = Field(default="auto")
     language: Literal["hi", "sa", "en"] = "hi"
     model: str = Field(default="acestep-v15", max_length=80)
     engine: str | None = Field(default=None, max_length=80)
     vocal_direction: str | None = Field(default=None, max_length=120)
     vocal_style: str | None = Field(default=None, max_length=200)
     music_style: str | None = Field(default=None, max_length=200)
-    ref_audio: str | None = Field(default=None, max_length=1000)
+    ref_audio: str | None = Field(default=None, max_length=15_000_000)
     audio_format: Literal["mp3", "wav", "flac"] = "mp3"
     seed: int | None = Field(default=None, ge=-1, le=2147483647)
 
@@ -1466,9 +1467,31 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
         "preset:female", "indian-female", "female",
         "preset:duet", "kirtan-duet", "duet",
     ):
-        parsed_ref = urlsplit(raw_ref)
-        if parsed_ref.scheme not in ("http", "https") or not parsed_ref.netloc:
-            raise HTTPException(status_code=422, detail="Reference singer audio URL must start with http:// or https://.")
+        if raw_ref.startswith("data:audio/") and ";base64," in raw_ref:
+            try:
+                decoded = base64.b64decode(raw_ref.split(",", 1)[1], validate=True)
+            except (ValueError, binascii.Error) as exc:
+                raise HTTPException(status_code=422, detail="Uploaded reference audio file data is invalid.") from exc
+            if not decoded or len(decoded) > 10_000_000:
+                raise HTTPException(status_code=413, detail="Reference singer audio must be smaller than 10 MB.")
+        else:
+            parsed_ref = urlsplit(raw_ref)
+            if parsed_ref.scheme not in ("http", "https") or not parsed_ref.netloc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Reference singer audio must be an http(s) URL or uploaded audio file.",
+                )
+
+    raw_duration = payload.duration_seconds
+    if raw_duration is not None and not (isinstance(raw_duration, str) and raw_duration.strip().lower() in ("", "auto")):
+        try:
+            numeric_duration = float(raw_duration)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="Duration must be 'auto' or between 10 and 600 seconds.") from exc
+        if numeric_duration != 0 and (numeric_duration < 10 or numeric_duration > 600):
+            raise HTTPException(status_code=422, detail="Duration must be 'auto', 0, or between 10 and 600 seconds.")
+
+    resolved_duration = resolve_target_duration_seconds(payload.duration_seconds, payload.lyrics)
 
     base, key = _acestep_config()
     prompt = compose_song_prompt(
@@ -1485,7 +1508,7 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
                 submit_hf_song_job,
                 caption=payload.caption,
                 lyrics=payload.lyrics,
-                duration_seconds=payload.duration_seconds,
+                duration_seconds=resolved_duration,
                 language=payload.language,
                 model=payload.model,
                 engine=payload.engine,
@@ -1516,7 +1539,7 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
 
     body = {"prompt": prompt, "lyrics": payload.lyrics.strip(), "thinking": True,
             "vocal_language": payload.language, "audio_format": payload.audio_format,
-            "audio_duration": payload.duration_seconds, "batch_size": 1, "model": payload.model}
+            "audio_duration": resolved_duration, "batch_size": 1, "model": payload.model}
     try:
         async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
             response = await client.post(base + "/release_task", json=body, headers=_acestep_headers(key))
