@@ -975,13 +975,13 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertTrue(prepared.startswith("[intro]\n\n"))
         self.assertNotIn("slow warm bansuri", prepared)
 
-        # Short lyrics clamp to 25s minimum; 20 lines -> ~80s; 0/'auto'/None all compute dynamically.
-        self.assertEqual(songs_studio.resolve_target_duration_seconds("auto", dirty_lyrics), 25)
-        self.assertEqual(songs_studio.resolve_target_duration_seconds(0, dirty_lyrics), 25)
-        self.assertEqual(songs_studio.resolve_target_duration_seconds(None, dirty_lyrics), 25)
+        # Short lyrics clamp to 45s minimum; 10 lines -> 87s; 0/'auto'/None all compute dynamically.
+        self.assertEqual(songs_studio.resolve_target_duration_seconds("auto", dirty_lyrics), 45)
+        self.assertEqual(songs_studio.resolve_target_duration_seconds(0, dirty_lyrics), 45)
+        self.assertEqual(songs_studio.resolve_target_duration_seconds(None, dirty_lyrics), 45)
 
         ten_lines = "\n".join(f"जय श्री राम {i}" for i in range(10))
-        self.assertEqual(songs_studio.resolve_target_duration_seconds("auto", ten_lines), 42)
+        self.assertEqual(songs_studio.resolve_target_duration_seconds("auto", ten_lines), 87)
         huge_lines = "\n".join(f"जय हनुमान {i}" for i in range(200))
         self.assertEqual(songs_studio.resolve_target_duration_seconds("auto", huge_lines), 600)
 
@@ -1058,9 +1058,9 @@ class SongsStudioUnitTests(unittest.TestCase):
                                 )
 
             self.assertTrue(created["vocal_guide_generated"])
-            self.assertEqual(created["duration_seconds"], 42.0)
+            self.assertEqual(created["duration_seconds"], 87.0)
             self.assertEqual(submitted_args[0][8]["path"], str(male_guide))
-            self.assertEqual(submitted_args[0][9], 42.0)
+            self.assertEqual(submitted_args[0][9], 87.0)
             self.assertEqual(submitted_args[0][14]["path"], str(male_guide))
             self.assertEqual(submitted_args[0][15]["path"], str(male_guide))
 

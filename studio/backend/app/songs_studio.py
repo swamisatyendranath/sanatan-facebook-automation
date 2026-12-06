@@ -975,18 +975,18 @@ def strip_descriptive_bracket_instructions(lyrics: str) -> str:
 
 
 def estimate_lyrics_duration_seconds(lyrics: str) -> int:
-    """Estimate exact bhajan duration (~3.8s/line + 4s intro/outro, clamped to 25s-600s)."""
+    """Estimate exact bhajan duration (~6.5s/line + 22s intro padding, clamped to 45s-600s)."""
     cleaned = strip_descriptive_bracket_instructions(lyrics)
     if not cleaned:
-        return 30
+        return 45
     sung_lines = [
         ln.strip()
         for ln in cleaned.splitlines()
         if ln.strip() and not re.fullmatch(r"\[[^\]]+\]", ln.strip())
     ]
     line_count = max(1, len(sung_lines))
-    estimated = int(round(line_count * 3.8 + 4.0))
-    return max(25, min(600, estimated))
+    estimated = int(round(line_count * 6.5 + 22.0))
+    return max(45, min(600, estimated))
 
 
 def resolve_target_duration_seconds(
