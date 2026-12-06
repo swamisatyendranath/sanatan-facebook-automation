@@ -9,6 +9,7 @@ const DEFAULT_ENGINES = [
   { id: "acestep-v1", label: "ACE-Step v1 (Fast MP3 Vocals & Arrangement)", reachable: true, supports_vocals: true },
   { id: "diffrhythm", label: "DiffRhythm 2 (Full-Arrangement Vocals)", reachable: true, supports_vocals: true },
   { id: "musicgen-instrumental", label: "MusicGen / Instrumental (Bansuri, Tabla, Sitar)", reachable: true, supports_vocals: false },
+  { id: "local-bhajan-synth", label: "Unlimited Offline Bhajan Engine (No Quota)", reachable: true, supports_vocals: true },
 ];
 
 const DURATION_OPTIONS = [

@@ -65,6 +65,9 @@ EDGE_TTS_HINDI_MALE_VOICE = "hi-IN-MadhurNeural"
 EDGE_TTS_HINDI_FEMALE_VOICE = "hi-IN-SwaraNeural"
 EDGE_TTS_GUIDE_RATE = "-12%"
 EDGE_TTS_GUIDE_PITCH = "-4Hz"
+LOCAL_SYNTH_VOCAL_RATE = "-12%"
+LOCAL_SYNTH_VOCAL_PITCH = "-2Hz"
+LOCAL_BHAJAN_PROVIDER_NAME = "Unlimited Offline Bhajan Engine (No Quota)"
 SHORT_INTRO_PICKUP_DIRECTIVE = "4-second short harmonium and tanpura pickup, vocals enter immediately on beat 1"
 HINDI_ARTICULATION_DIRECTIVE = "crisp, clear, unhurried Hindi syllable pronunciation, each word distinctly articulated"
 VOICE_CONTINUATION_PREFIX = (
@@ -154,6 +157,14 @@ ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "supports_vocals": False,
         "max_chunk_seconds": 30,
     },
+    "local-bhajan-synth": {
+        "id": "local-bhajan-synth",
+        "label": "Unlimited Offline Bhajan Engine (No Quota)",
+        "spaces": (),
+        "default_model": "local-bhajan-synth",
+        "supports_vocals": True,
+        "max_chunk_seconds": 600,
+    },
 }
 
 _ENGINE_ALIASES: dict[str, str] = {
@@ -172,6 +183,11 @@ _ENGINE_ALIASES: dict[str, str] = {
     "musicgen": "musicgen-instrumental",
     "musicgen-large": "musicgen-instrumental",
     "musicgen-stereo-large": "musicgen-instrumental",
+    "local-bhajan-synth": "local-bhajan-synth",
+    "local-synth": "local-bhajan-synth",
+    "unlimited-offline": "local-bhajan-synth",
+    "offline": "local-bhajan-synth",
+    "local": "local-bhajan-synth",
 }
 
 _JOBS_LOCK = threading.Lock()
@@ -339,21 +355,41 @@ def songs_space_id() -> str:
     )
 
 
+def _effective_space_attempt_limit(candidates: list[str]) -> int:
+    """Allow routing through all custom ACESTEP_SPACES when configured; cap public fallbacks at 2."""
+    custom_pool = os.getenv("ACESTEP_SPACES", "").strip()
+    if custom_pool:
+        return max(_MAX_SPACE_ATTEMPTS, len(candidates))
+    return _MAX_SPACE_ATTEMPTS
+
+
 def songs_space_candidates(
     space_id: str | None = None,
     *,
     engine: str | None = None,
 ) -> list[str]:
-    """Return ordered Hugging Face Space IDs for the chosen engine with automatic fallbacks."""
+    """Return ordered Hugging Face Space IDs for the chosen engine with custom ACESTEP_SPACES pool routing."""
     if space_id:
         return [space_id.strip()]
 
+    resolved_engine = resolve_engine_id(engine)
+    if resolved_engine == "local-bhajan-synth":
+        return []
+
+    acestep_pool = os.getenv("ACESTEP_SPACES", "").strip()
     override = os.getenv("ACESTEP_SPACE_ID", "").strip() or os.getenv("HF_SONGS_SPACE", "").strip()
     fallback_env = os.getenv("ACESTEP_FALLBACK_SPACES", "").strip()
-    if override:
+    pool_items = [s.strip() for s in acestep_pool.split(",") if s.strip()] if acestep_pool else []
+
+    if override and resolved_engine not in ("diffrhythm", "musicgen-instrumental"):
+        raw_list = [
+            *pool_items,
+            override,
+            *([s.strip() for s in fallback_env.split(",") if s.strip()] if fallback_env else list(ENGINE_DEFINITIONS[resolved_engine]["spaces"])),
+        ]
+    elif override:
         raw_list = [override] + ([s.strip() for s in fallback_env.split(",") if s.strip()] if fallback_env else [])
     else:
-        resolved_engine = resolve_engine_id(engine)
         engine_spaces = list(ENGINE_DEFINITIONS[resolved_engine]["spaces"])
         extra_fallbacks = (
             [s.strip() for s in fallback_env.split(",") if s.strip()]
@@ -367,7 +403,7 @@ def songs_space_candidates(
             raw_list = [*engine_spaces, *extra_fallbacks]
         else:
             raw_list = [
-                s for s in [*engine_spaces, *extra_fallbacks]
+                s for s in [*pool_items, *engine_spaces, *extra_fallbacks]
                 if "diffrhythm" not in s.lower()
             ]
 
@@ -714,6 +750,32 @@ def _is_quota_or_rate_limit_error(message: str) -> bool:
 def is_quota_error_message(message: str) -> bool:
     """Return True if an error indicates ZeroGPU or Hugging Face rate/quota exhaustion."""
     return _is_quota_or_rate_limit_error(message)
+
+
+_TIMEOUT_OR_UNAVAILABLE_NEEDLES = (
+    "timed out",
+    "timeout",
+    "urlopen error",
+    "connection refused",
+    "connection reset",
+    "temporary failure",
+    "service unavailable",
+    "http error 502",
+    "http error 503",
+    "http error 504",
+    "out of limit",
+    "no remaining hugging face spaces",
+)
+
+
+def _is_local_fallback_trigger_error(message: str) -> bool:
+    """Return True when HF Space quota, timeout, or availability failure should trigger local-bhajan-synth."""
+    lower = (message or "").lower()
+    if "model not fully initialized" in lower:
+        return False
+    if _is_quota_or_rate_limit_error(lower):
+        return True
+    return any(needle in lower for needle in _TIMEOUT_OR_UNAVAILABLE_NEEDLES)
 
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
@@ -1324,9 +1386,18 @@ def _separate_vocals_via_hf_spaces(
 
 
 def _seed_vc_spaces() -> list[str]:
-    override = os.getenv("SEED_VC_SPACES", "").strip() or os.getenv("SEED_VC_SPACE_ID", "").strip()
+    override = (
+        os.getenv("SEEDVC_SPACES", "").strip()
+        or os.getenv("SEED_VC_SPACES", "").strip()
+        or os.getenv("SEED_VC_SPACE_ID", "").strip()
+    )
     if override:
-        return [s.strip() for s in override.split(",") if s.strip()][:_MAX_SPACE_ATTEMPTS]
+        custom = [s.strip() for s in override.split(",") if s.strip()]
+        deduped: list[str] = []
+        for item in [*custom, *SEED_VC_SPACES]:
+            if item and item not in deduped:
+                deduped.append(item)
+        return deduped
     return list(SEED_VC_SPACES)[:_MAX_SPACE_ATTEMPTS]
 
 
@@ -1445,7 +1516,7 @@ def apply_seed_vc_voice_conversion(
     tokens = hf_tokens_list(hf_token)
     ordered_tokens = _ordered_indexed_tokens(tokens)
 
-    for space_id in spaces[:_MAX_SPACE_ATTEMPTS]:
+    for space_id in spaces:
         if time.monotonic() >= deadline:
             break
         for _, tok in ordered_tokens:
@@ -1993,7 +2064,12 @@ def _split_guide_segments(lyrics: str, *, vocal_mode: str = "male", max_chars: i
     return segments
 
 
-async def _synthesize_edge_tts_segments_async(segments: list[tuple[str, str]]) -> bytes:
+async def _synthesize_edge_tts_segments_async(
+    segments: list[tuple[str, str]],
+    *,
+    rate: str = EDGE_TTS_GUIDE_RATE,
+    pitch: str = EDGE_TTS_GUIDE_PITCH,
+) -> bytes:
     import edge_tts  # type: ignore
 
     audio_bytes = bytearray()
@@ -2001,8 +2077,8 @@ async def _synthesize_edge_tts_segments_async(segments: list[tuple[str, str]]) -
         comm = edge_tts.Communicate(
             text=text,
             voice=voice_name,
-            rate=EDGE_TTS_GUIDE_RATE,
-            pitch=EDGE_TTS_GUIDE_PITCH,
+            rate=rate,
+            pitch=pitch,
         )
         async for chunk in comm.stream():
             if isinstance(chunk, dict) and chunk.get("type") == "audio" and chunk.get("data"):
@@ -2063,6 +2139,218 @@ def synthesize_hindi_vocal_guide(
         return guide_path
     except Exception:
         return None
+
+
+def _synthesize_local_tanpura_harmonium_kaharwa_wav(
+    output_path: Path,
+    *,
+    duration_seconds: float,
+    caption: str = "",
+) -> Path:
+    """Synthesize a warm C-major/Bhairavi Sa-Pa-Sa tanpura, harmonium pad, and Kaharwa rhythm bed WAV."""
+    sample_rate = 44100
+    target_secs = max(8.0, min(600.0, float(duration_seconds or 45.0)))
+    total_frames = int(round(target_secs * sample_rate))
+    cycle_secs = 4.0  # Exact 8-beat Kaharwa bar at 120 BPM (0.5s/beat)
+    cycle_frames = int(round(cycle_secs * sample_rate))
+    lower_cap = (caption or "").lower()
+    use_bhairavi = any(tok in lower_cap for tok in ("bhairavi", "shiv", "tandav", "kali", "stotra", "mantra"))
+
+    chord_prog = (
+        ((261.63, 277.18, 392.00), (277.18, 349.23, 415.30))  # Bhairavi: Sa-komal Re-Pa -> Re-Ma-Dha
+        if use_bhairavi
+        else ((261.63, 329.63, 392.00), (220.00, 261.63, 349.23))  # Bilawal/C-major: C-E-G -> F/A-C
+    )
+
+    try:
+        import numpy as np  # type: ignore
+
+        t = np.arange(cycle_frames, dtype=np.float64) / float(sample_rate)
+        # Sa-Pa-Sa Tanpura drone (C3, G3, C4) with subtle string pluck shimmer
+        sa_lo, pa_mid, sa_hi = 130.81, 196.00, 261.63
+        pluck_env = 0.72 + 0.28 * np.sin(2.0 * math.pi * 0.5 * t)
+        tanpura = pluck_env * (
+            0.34 * np.sin(2.0 * math.pi * sa_lo * t)
+            + 0.10 * np.sin(2.0 * math.pi * (sa_lo * 2.0) * t)
+            + 0.24 * np.sin(2.0 * math.pi * pa_mid * t)
+            + 0.20 * np.sin(2.0 * math.pi * sa_hi * t)
+        )
+
+        # Warm harmonium reed bed switching chord gently at midpoint (2.0s)
+        half = cycle_frames // 2
+        harm = np.zeros(cycle_frames, dtype=np.float64)
+        for seg_idx, (sl, chord) in enumerate(((slice(0, half), chord_prog[0]), (slice(half, cycle_frames), chord_prog[1]))):
+            ts = t[sl] - (0.0 if seg_idx == 0 else 2.0)
+            swell = np.sin(math.pi * np.clip(ts / 2.0, 0.0, 1.0)) ** 0.45
+            tone = sum(np.sin(2.0 * math.pi * f * ts) + 0.25 * np.sin(2.0 * math.pi * (2.0 * f) * ts) for f in chord)
+            harm[sl] = 0.09 * swell * tone
+
+        # Kaharwa 8-beat dholak + soft manjeera pulse (0.5s/beat)
+        beat_len = 0.5
+        beat_idx = np.floor(t / beat_len).astype(np.int32) % 8
+        beat_rel = t - np.floor(t / beat_len) * beat_len
+        bayaa_mask = np.isin(beat_idx, [0, 1, 6])
+        chanti_mask = np.isin(beat_idx, [0, 2, 4, 6])
+        bayaa = np.where(bayaa_mask, 0.30 * np.exp(-beat_rel * 16.0) * np.sin(2.0 * math.pi * 88.0 * beat_rel), 0.0)
+        manjeera = np.where(chanti_mask, 0.08 * np.exp(-beat_rel * 42.0) * np.sin(2.0 * math.pi * 920.0 * beat_rel), 0.0)
+
+        mono_cycle = np.clip(tanpura + harm + bayaa + manjeera, -0.92, 0.92)
+        left_cycle = np.clip(0.96 * mono_cycle + 0.04 * harm, -0.95, 0.95)
+        right_cycle = np.clip(0.96 * mono_cycle - 0.04 * harm, -0.95, 0.95)
+
+        repeats = (total_frames + cycle_frames - 1) // cycle_frames
+        left = np.tile(left_cycle, repeats)[:total_frames]
+        right = np.tile(right_cycle, repeats)[:total_frames]
+
+        fade_in = min(total_frames // 4, int(0.4 * sample_rate))
+        fade_out = min(total_frames // 3, int(1.2 * sample_rate))
+        if fade_in > 0:
+            ramp_in = np.linspace(0.0, 1.0, fade_in)
+            left[:fade_in] *= ramp_in
+            right[:fade_in] *= ramp_in
+        if fade_out > 0:
+            ramp_out = np.linspace(1.0, 0.0, fade_out)
+            left[-fade_out:] *= ramp_out
+            right[-fade_out:] *= ramp_out
+
+        stereo = np.column_stack((left, right))
+        pcm_bytes = np.clip(stereo * 22000.0, -32767.0, 32767.0).astype("<i2").tobytes()
+    except Exception:
+        # Pure-Python deterministic fallback (22.05kHz upsampled/stored directly as 44.1kHz stereo).
+        beat_frames = int(0.5 * sample_rate)
+        cycle_pcm = bytearray()
+        two_pi = 2.0 * math.pi
+        half_cycle = cycle_frames // 2
+        for i in range(cycle_frames):
+            sec = i / sample_rate
+            tanp = (
+                0.34 * math.sin(two_pi * 130.81 * sec)
+                + 0.24 * math.sin(two_pi * 196.00 * sec)
+                + 0.20 * math.sin(two_pi * 261.63 * sec)
+            ) * (0.75 + 0.25 * math.sin(two_pi * 0.5 * sec))
+            chord = chord_prog[0] if i < half_cycle else chord_prog[1]
+            harm_val = 0.08 * sum(math.sin(two_pi * f * sec) for f in chord)
+            beat_num = (i // beat_frames) % 8
+            b_rel = (i % beat_frames) / sample_rate
+            perc = 0.0
+            if beat_num in (0, 1, 6) and b_rel < 0.25:
+                perc += 0.28 * math.exp(-b_rel * 16.0) * math.sin(two_pi * 88.0 * b_rel)
+            if beat_num in (0, 2, 4, 6) and b_rel < 0.12:
+                perc += 0.07 * math.exp(-b_rel * 40.0) * math.sin(two_pi * 920.0 * b_rel)
+            val = max(-0.92, min(0.92, tanp + harm_val + perc))
+            sample_i16 = int(val * 22000.0)
+            cycle_pcm.extend(struct.pack("<hh", sample_i16, sample_i16))
+
+        cycle_raw = bytes(cycle_pcm)
+        pcm_out = bytearray()
+        full_cycles, rem_frames = divmod(total_frames, cycle_frames)
+        for _ in range(full_cycles):
+            pcm_out.extend(cycle_raw)
+        if rem_frames:
+            pcm_out.extend(cycle_raw[: rem_frames * 4])
+        pcm_bytes = bytes(pcm_out)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(output_path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return output_path
+
+
+def generate_local_bhajan_track(
+    *,
+    lyrics: str,
+    caption: str = "",
+    vocal_mode: str = "male",
+    duration_seconds: float = 60.0,
+    target_format: str = "mp3",
+    output_dir: Path | None = None,
+) -> Path:
+    """Zero-quota offline bhajan generator using edge-tts Hindi vocals + tanpura/harmonium/Kaharwa synth."""
+    dest_dir = output_dir or Path(tempfile.mkdtemp(prefix="sanatan-local-bhajan-"))
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    fmt = (target_format or "mp3").strip().lower()
+    if fmt not in ("mp3", "wav", "flac"):
+        fmt = "mp3"
+
+    cleaned_lyrics = strip_descriptive_bracket_instructions(lyrics)
+    cleaned_lyrics = _normalize_archaic_hindi_clusters(cleaned_lyrics)
+    instrumental = (vocal_mode == "instrumental") or _is_instrumental_request(vocal_mode, cleaned_lyrics)
+    word_count = len(re.findall(r"\S+", cleaned_lyrics))
+    estimated_vocal_secs = max(18.0, min(600.0, word_count * 0.65 + 6.0)) if not instrumental else 0.0
+    bed_seconds = max(float(duration_seconds or 45.0), estimated_vocal_secs)
+
+    vocal_path: Path | None = None
+    if not instrumental and importlib.util.find_spec("edge_tts") is not None:
+        segments = _split_guide_segments(cleaned_lyrics, vocal_mode=vocal_mode, max_chars=8000)
+        if segments:
+            try:
+                vocal_bytes = _run_coro_sync(
+                    _synthesize_edge_tts_segments_async(
+                        segments,
+                        rate=LOCAL_SYNTH_VOCAL_RATE,
+                        pitch=LOCAL_SYNTH_VOCAL_PITCH,
+                    ),
+                    timeout=35.0,
+                )
+                if vocal_bytes:
+                    vocal_path = dest_dir / f"local-vocal-{uuid4().hex}.mp3"
+                    vocal_path.write_bytes(vocal_bytes)
+            except Exception:
+                vocal_path = None
+
+    bed_path = _synthesize_local_tanpura_harmonium_kaharwa_wav(
+        dest_dir / f"local-bed-{uuid4().hex}.wav",
+        duration_seconds=bed_seconds,
+        caption=caption,
+    )
+
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if ffmpeg_exe:
+        final_out = dest_dir / f"local-bhajan-{uuid4().hex}.{fmt}"
+        codec_args = _ffmpeg_codec_args(fmt)
+        if vocal_path is not None and vocal_path.is_file() and vocal_path.stat().st_size > 0:
+            filter_complex = (
+                "[0:a]adelay=1500|1500,highpass=f=85,aecho=0.8:0.88:40:0.18,volume=1.35[v];"
+                "[1:a]volume=0.45[b];"
+                f"[v][b]amix=inputs=2:duration=longest:dropout_transition=2:normalize=0,{STUDIO_MASTER_FILTER}[out]"
+            )
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-i",
+                str(vocal_path),
+                "-i",
+                str(bed_path),
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "[out]",
+                *codec_args,
+                str(final_out),
+            ]
+        else:
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-i",
+                str(bed_path),
+                "-af",
+                STUDIO_MASTER_FILTER,
+                *codec_args,
+                str(final_out),
+            ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+            if proc.returncode == 0 and final_out.is_file() and final_out.stat().st_size > 0:
+                return final_out
+        except Exception:
+            pass
+
+    return bed_path
 
 
 def _add_hindi_breath_commas(text: str) -> str:
@@ -2812,20 +3100,32 @@ def _probe_single_space(space_id: str, hf_token: str | None = None) -> tuple[boo
 
 
 def get_hf_songs_status(space_id: str | None = None, hf_token: str | None = None) -> dict[str, Any]:
-    """Check availability across all verified music engines and fallback Spaces."""
+    """Check availability across all verified music engines, custom ACESTEP_SPACES, and local zero-quota synth."""
     if importlib.util.find_spec("gradio_client") is None:
+        local_cfg = ENGINE_DEFINITIONS["local-bhajan-synth"]
         return {
-            "configured": False,
-            "reachable": False,
-            "provider": HF_PROVIDER_NAME,
-            "models": [],
-            "engines": [],
-            "default_model": None,
-            "message": "gradio_client dependency is not installed on the backend.",
+            "configured": True,
+            "reachable": True,
+            "provider": LOCAL_BHAJAN_PROVIDER_NAME,
+            "models": ["local-bhajan-synth"],
+            "engines": [
+                {
+                    "id": local_cfg["id"],
+                    "label": local_cfg["label"],
+                    "reachable": True,
+                    "supports_vocals": True,
+                }
+            ],
+            "default_model": "local-bhajan-synth",
+            "message": "gradio_client unavailable; Unlimited Offline Bhajan Engine ready.",
         }
 
     tokens = hf_tokens_list(hf_token)
-    override = os.getenv("ACESTEP_SPACE_ID", "").strip() or os.getenv("HF_SONGS_SPACE", "").strip()
+    override = (
+        os.getenv("ACESTEP_SPACES", "").strip()
+        or os.getenv("ACESTEP_SPACE_ID", "").strip()
+        or os.getenv("HF_SONGS_SPACE", "").strip()
+    )
 
     if space_id or override:
         candidates = songs_space_candidates(space_id)
@@ -2844,7 +3144,13 @@ def get_hf_songs_status(space_id: str | None = None, hf_token: str | None = None
                             "label": f"Custom Space ({candidate})",
                             "reachable": True,
                             "supports_vocals": True,
-                        }
+                        },
+                        {
+                            "id": "local-bhajan-synth",
+                            "label": ENGINE_DEFINITIONS["local-bhajan-synth"]["label"],
+                            "reachable": True,
+                            "supports_vocals": True,
+                        },
                     ],
                     "default_model": schema["default_model"],
                     "ffmpeg_ready": bool(_find_ffmpeg_exe()),
@@ -2853,31 +3159,48 @@ def get_hf_songs_status(space_id: str | None = None, hf_token: str | None = None
                 }
         return {
             "configured": True,
-            "reachable": False,
-            "provider": HF_PROVIDER_NAME,
-            "models": [],
-            "engines": [],
-            "default_model": None,
-            "message": f"Configured Space {candidates[0]} is temporarily unreachable.",
+            "reachable": True,
+            "provider": LOCAL_BHAJAN_PROVIDER_NAME,
+            "models": ["local-bhajan-synth"],
+            "engines": [
+                {
+                    "id": "local-bhajan-synth",
+                    "label": ENGINE_DEFINITIONS["local-bhajan-synth"]["label"],
+                    "reachable": True,
+                    "supports_vocals": True,
+                }
+            ],
+            "default_model": "local-bhajan-synth",
+            "message": f"Configured Space {candidates[0] if candidates else 'HF'} unreachable; Unlimited Offline Bhajan Engine ready.",
         }
 
-    # Probe primary space of each engine concurrently for fast status response.
+    # Probe primary space of each remote engine concurrently (local engine has no Space).
+    remote_engines = {eid: cfg for eid, cfg in ENGINE_DEFINITIONS.items() if cfg.get("spaces")}
     engine_results: dict[str, tuple[bool, str]] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(ENGINE_DEFINITIONS)) as pool:
-        futures = {
-            pool.submit(_probe_single_space, cfg["spaces"][0], tokens[0] if tokens else None): engine_id
-            for engine_id, cfg in ENGINE_DEFINITIONS.items()
-        }
-        for future, engine_id in futures.items():
-            try:
-                ok, _, err = future.result(timeout=12.0)
-                engine_results[engine_id] = (ok, err)
-            except Exception as exc:
-                engine_results[engine_id] = (False, type(exc).__name__)
+    if remote_engines:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(remote_engines)) as pool:
+            futures = {
+                pool.submit(_probe_single_space, cfg["spaces"][0], tokens[0] if tokens else None): engine_id
+                for engine_id, cfg in remote_engines.items()
+            }
+            for future, engine_id in futures.items():
+                try:
+                    ok, _, err = future.result(timeout=12.0)
+                    engine_results[engine_id] = (ok, err)
+                except Exception as exc:
+                    engine_results[engine_id] = (False, type(exc).__name__)
 
     engines_payload = []
-    any_reachable = False
+    any_remote_reachable = False
     for engine_id, cfg in ENGINE_DEFINITIONS.items():
+        if not cfg.get("spaces"):
+            engines_payload.append({
+                "id": engine_id,
+                "label": cfg["label"],
+                "reachable": True,
+                "supports_vocals": cfg["supports_vocals"],
+            })
+            continue
         reachable, _ = engine_results.get(engine_id, (False, ""))
         if not reachable:
             # Check secondary Space for this engine if primary failed.
@@ -2887,7 +3210,7 @@ def get_hf_songs_status(space_id: str | None = None, hf_token: str | None = None
                     reachable = True
                     break
         if reachable:
-            any_reachable = True
+            any_remote_reachable = True
         engines_payload.append({
             "id": engine_id,
             "label": cfg["label"],
@@ -2898,18 +3221,18 @@ def get_hf_songs_status(space_id: str | None = None, hf_token: str | None = None
     auth_note = f" {len(tokens)} HF token(s) active." if tokens else " Public ZeroGPU queue."
     return {
         "configured": True,
-        "reachable": any_reachable,
+        "reachable": True,
         "provider": HF_PROVIDER_NAME,
         "space_id": DEFAULT_HF_SONGS_SPACE,
         "models": list(ENGINE_DEFINITIONS.keys()),
         "engines": engines_payload,
-        "default_model": "acestep-v15",
+        "default_model": "acestep-v15" if any_remote_reachable else "local-bhajan-synth",
         "ffmpeg_ready": bool(_find_ffmpeg_exe()),
         "token_count": len(tokens),
         "message": (
-            f"Multi-engine Hugging Face Spaces ready with automatic failover.{auth_note}"
-            if any_reachable
-            else "All Hugging Face music Spaces are temporarily unreachable."
+            f"Multi-engine Hugging Face Spaces ready with zero-quota offline fallback.{auth_note}"
+            if any_remote_reachable
+            else "Hugging Face Spaces temporarily unreachable; Unlimited Offline Bhajan Engine active."
         ),
     }
 
@@ -3272,8 +3595,9 @@ def _submit_on_candidate_list(
     hf_token: str | None = None,
     exclude_pairs: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
-    """Submit a generation job to the first working (Space, token) from up to 2 candidate Spaces."""
-    capped_candidates = list(candidates)[:_MAX_SPACE_ATTEMPTS]
+    """Submit a generation job to the first working (Space, token) from candidate Spaces."""
+    space_limit = _effective_space_attempt_limit(candidates)
+    capped_candidates = list(candidates)[:space_limit]
     tokens = hf_tokens_list(hf_token)
     token_count = len(tokens)
     last_exc: Exception | None = None
@@ -3374,8 +3698,9 @@ def _execute_single_chunk_with_failover(
     work_dir: Path,
     on_progress: Any = None,
 ) -> tuple[Path, str, str]:
-    """Generate one audio chunk sequentially, rotating tokens across up to 2 Spaces on error."""
-    capped_candidates = list(candidates)[:_MAX_SPACE_ATTEMPTS]
+    """Generate one audio chunk sequentially, rotating tokens across candidate Spaces on error."""
+    space_limit = _effective_space_attempt_limit(candidates)
+    capped_candidates = list(candidates)[:space_limit]
     tokens = hf_tokens_list(hf_token)
     token_count = len(tokens)
     last_error = "No working music Space could complete this chunk."
@@ -3467,6 +3792,80 @@ def _should_apply_seed_vc(
     return bool(request_params.get("use_voice_continuation")) and bool(request_params.get("ref_audio"))
 
 
+def _complete_job_with_local_bhajan_synth(
+    *,
+    job_id: str,
+    caption: str,
+    lyrics: str,
+    vocal_mode: str,
+    duration_seconds: float,
+    audio_format: str,
+    cache_key: str | None = None,
+    fallback_used: bool = True,
+    output_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Synthesize a devotional bhajan track locally and mark the tracked job succeeded."""
+    out_path = generate_local_bhajan_track(
+        lyrics=lyrics,
+        caption=caption,
+        vocal_mode=vocal_mode,
+        duration_seconds=duration_seconds,
+        target_format=audio_format,
+        output_dir=output_dir,
+    )
+    actual_fmt = out_path.suffix.lstrip(".").lower() or audio_format or "mp3"
+    if cache_key:
+        out_path = _store_cached_song_entry(
+            cache_key,
+            audio_path=out_path,
+            engine="local-bhajan-synth",
+            space_id="local-bhajan-synth",
+            model="local-bhajan-synth",
+            audio_format=actual_fmt,
+            duration_seconds=duration_seconds,
+        )
+
+    audio_url = "/api/songs/audio?" + urlencode({"job_id": job_id})
+    now = time.time()
+    progress_msg = (
+        "HF ZeroGPU limit/timeout reached; completed with Unlimited Offline Bhajan Engine."
+        if fallback_used
+        else "Completed with Unlimited Offline Bhajan Engine (No Quota)."
+    )
+    with _JOBS_LOCK:
+        _prune_old_jobs_locked(now)
+        existing = _SONGS_JOBS.get(job_id) or {}
+        record = {
+            **existing,
+            "job_id": job_id,
+            "multichunk": False,
+            "gradio_job": None,
+            "client": None,
+            "engine": "local-bhajan-synth",
+            "space_id": "local-bhajan-synth",
+            "model": "local-bhajan-synth",
+            "audio_format": actual_fmt,
+            "duration_seconds": float(duration_seconds),
+            "current_part": 1,
+            "total_parts": existing.get("total_parts", 1),
+            "token_index": None,
+            "token_count": 0,
+            "active_token": "[Local Zero-Quota Synth]",
+            "queue_position": None,
+            "created_at": existing.get("created_at", now),
+            "updated_at": now,
+            "status": "succeeded",
+            "error": "",
+            "audio_path": str(out_path),
+            "audio_url": audio_url,
+            "fallback_used": fallback_used,
+            "cached": False,
+            "progress_message": progress_msg,
+        }
+        _SONGS_JOBS[job_id] = record
+        return _job_response_dict(record)
+
+
 def _run_multichunk_job_worker(
     job_id: str,
     *,
@@ -3542,7 +3941,7 @@ def _run_multichunk_job_worker(
                         rec["updated_at"] = time.time()
 
             chunk_path, used_space, used_model = _execute_single_chunk_with_failover(
-                candidates=candidates[:_MAX_SPACE_ATTEMPTS],
+                candidates=candidates[: _effective_space_attempt_limit(candidates)],
                 request_params=chunk_params,
                 hf_token=hf_token,
                 work_dir=work_dir,
@@ -3603,6 +4002,22 @@ def _run_multichunk_job_worker(
                 record["updated_at"] = time.time()
     except Exception as exc:
         err_msg = format_hf_job_error(exc, has_token=bool(hf_tokens_list(hf_token)))
+        if _is_local_fallback_trigger_error(err_msg):
+            try:
+                _complete_job_with_local_bhajan_synth(
+                    job_id=job_id,
+                    caption=str(base_request_params.get("caption") or ""),
+                    lyrics=str(base_request_params.get("lyrics") or ""),
+                    vocal_mode=vocal_mode,
+                    duration_seconds=total_duration_seconds or sum(float(c["duration_seconds"]) for c in chunks),
+                    audio_format=target_format,
+                    cache_key=cache_key,
+                    fallback_used=True,
+                    output_dir=work_dir,
+                )
+                return
+            except Exception:
+                pass
         with _JOBS_LOCK:
             record = _SONGS_JOBS.get(job_id)
             if record is not None:
@@ -3653,7 +4068,8 @@ def submit_hf_song_job(
 ) -> dict[str, Any]:
     """Submit a song generation job (auto lyrics-fit duration, Hindi guide ref_audio, single-pass or macro-sections)."""
     resolved_engine = resolve_engine_id(engine or model)
-    candidates = songs_space_candidates(space_id, engine=resolved_engine)[:_MAX_SPACE_ATTEMPTS]
+    raw_candidates = songs_space_candidates(space_id, engine=resolved_engine)
+    candidates = raw_candidates[: _effective_space_attempt_limit(raw_candidates)]
     enforced_language = (language or "hi").strip() or "hi"
     cleaned_input_lyrics = strip_descriptive_bracket_instructions(lyrics)
     vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=cleaned_input_lyrics)
@@ -3754,6 +4170,22 @@ def submit_hf_song_job(
             "engine": resolved_engine,
             "provider": HF_PROVIDER_NAME,
         }
+
+    if resolved_engine == "local-bhajan-synth" or not candidates:
+        job_id = f"hf-{uuid4().hex}"
+        local_resp = _complete_job_with_local_bhajan_synth(
+            job_id=job_id,
+            caption=caption,
+            lyrics=source_lyrics,
+            vocal_mode=vocal_mode,
+            duration_seconds=resolved_duration,
+            audio_format=audio_format,
+            cache_key=cache_key,
+            fallback_used=(resolved_engine != "local-bhajan-synth"),
+        )
+        local_resp["vocal_guide_generated"] = False
+        local_resp["provider"] = LOCAL_BHAJAN_PROVIDER_NAME
+        return local_resp
 
     should_synthesize_guide = (
         resolved_ref is None
@@ -3864,13 +4296,32 @@ def submit_hf_song_job(
         "lyrics": chunks[0]["lyrics"],
         "duration_seconds": chunks[0]["duration_seconds"],
     }
-    submission = _submit_on_candidate_list(
-        candidates,
-        start_index=0,
-        start_token_index=0,
-        request_params=single_params,
-        hf_token=hf_token,
-    )
+    try:
+        submission = _submit_on_candidate_list(
+            candidates,
+            start_index=0,
+            start_token_index=0,
+            request_params=single_params,
+            hf_token=hf_token,
+        )
+    except Exception as exc:
+        err_msg = format_hf_job_error(exc, has_token=bool(hf_tokens_list(hf_token)))
+        if _is_local_fallback_trigger_error(err_msg):
+            job_id = f"hf-{uuid4().hex}"
+            local_resp = _complete_job_with_local_bhajan_synth(
+                job_id=job_id,
+                caption=caption,
+                lyrics=source_lyrics,
+                vocal_mode=vocal_mode,
+                duration_seconds=resolved_duration,
+                audio_format=audio_format,
+                cache_key=cache_key,
+                fallback_used=True,
+            )
+            local_resp["vocal_guide_generated"] = False
+            local_resp["provider"] = LOCAL_BHAJAN_PROVIDER_NAME
+            return local_resp
+        raise
     metadata = submission["metadata"]
     token_label = submission["token_label"]
     token_count = int(submission.get("token_count") or 0)
@@ -4004,6 +4455,7 @@ def _job_response_dict(record: dict[str, Any], *, queue_position: int | None = N
         "engine": record.get("engine"),
         "space_id": record.get("space_id"),
         "cached": bool(record.get("cached", False)),
+        "fallback_used": bool(record.get("fallback_used", False)),
         "error": record["error"],
         "audio_url": record["audio_url"],
         "duration_seconds": record["duration_seconds"],
@@ -4031,7 +4483,8 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
         duration_seconds = float(record.get("duration_seconds") or 0.0)
         cache_key = record.get("cache_key")
         space_id = record.get("space_id")
-        candidate_spaces = list(record.get("candidate_spaces") or ([space_id] if space_id else []))[:_MAX_SPACE_ATTEMPTS]
+        raw_candidate_spaces = list(record.get("candidate_spaces") or ([space_id] if space_id else []))
+        candidate_spaces = raw_candidate_spaces[: _effective_space_attempt_limit(raw_candidate_spaces)]
         candidate_index = int(record.get("candidate_index", 0))
         token_zero_index = int(record.get("token_zero_index", 0))
         tried_pairs = set(record.get("tried_pairs") or {(candidate_index, token_zero_index)})
@@ -4193,6 +4646,23 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
         if final_status == "failed" and is_uninitialized_model_error(error_msg) and init_status:
             if any(tok in init_status.lower() for tok in ("error", "not found", "expired", "❌")):
                 error_msg = f"{error_msg} (Space init: {init_status})"
+
+        if final_status == "failed" and _is_local_fallback_trigger_error(error_msg):
+            _close_client_safely(client)
+            try:
+                req = request_params or {}
+                return _complete_job_with_local_bhajan_synth(
+                    job_id=job_id,
+                    caption=str(req.get("caption") or ""),
+                    lyrics=str(req.get("lyrics") or ""),
+                    vocal_mode=str(vocal_mode or req.get("vocal_direction") or "male"),
+                    duration_seconds=duration_seconds or float(req.get("duration_seconds") or 60.0),
+                    audio_format=audio_format,
+                    cache_key=str(cache_key) if cache_key else None,
+                    fallback_used=True,
+                )
+            except Exception as local_exc:
+                error_msg = f"{error_msg} (Local fallback failed: {local_exc})"
 
         _close_client_safely(client)
         audio_url = "/api/songs/audio?" + urlencode({"job_id": job_id}) if final_status == "succeeded" else None

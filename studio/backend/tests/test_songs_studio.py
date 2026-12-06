@@ -1977,18 +1977,169 @@ class SongsStudioUnitTests(unittest.TestCase):
                 attempted_failover_spaces.append(space_id)
                 raise RuntimeError("Space unavailable")
 
-            with patch("app.songs_studio.fetch_gradio_api_info", side_effect=failing_fetch):
+            with patch.dict(os.environ, {"ACESTEP_SPACES": ""}, clear=False):
+                with patch("app.songs_studio.fetch_gradio_api_info", side_effect=failing_fetch):
+                    with self.assertRaises(RuntimeError):
+                        songs_studio._submit_on_candidate_list(
+                            ["owner/s1", "owner/s2", "owner/s3", "owner/s4"],
+                            request_params={
+                                "caption": "Test",
+                                "lyrics": "ॐ नमः शिवाय",
+                                "duration_seconds": 60,
+                            },
+                            hf_token="hf_c1",
+                        )
+            self.assertEqual(attempted_failover_spaces, ["owner/s1", "owner/s2"])
+
+    def test_acestep_spaces_and_seedvc_spaces_env_pool_routing(self):
+        with patch.dict(
+            os.environ,
+            {
+                "ACESTEP_SPACES": "me/ace-1, me/ace-2, me/ace-3",
+                "ACESTEP_SPACE_ID": "",
+                "HF_SONGS_SPACE": "",
+                "SEEDVC_SPACES": "me/vc-1, me/vc-2",
+                "SEED_VC_SPACES": "",
+            },
+            clear=False,
+        ):
+            ace_cands = songs_studio.songs_space_candidates(engine="acestep-v15")
+            self.assertEqual(ace_cands[:3], ["me/ace-1", "me/ace-2", "me/ace-3"])
+            self.assertGreaterEqual(songs_studio._effective_space_attempt_limit(ace_cands), 3)
+
+            vc_cands = songs_studio._seed_vc_spaces()
+            self.assertEqual(vc_cands[:2], ["me/vc-1", "me/vc-2"])
+            self.assertIn("Plachta/Seed-VC", vc_cands)
+
+            attempted = []
+
+            def fail_all_three(space_id=None, hf_token=None, timeout=15.0):
+                attempted.append(space_id)
+                raise RuntimeError("Quota exhausted")
+
+            with patch("app.songs_studio.fetch_gradio_api_info", side_effect=fail_all_three):
                 with self.assertRaises(RuntimeError):
                     songs_studio._submit_on_candidate_list(
-                        ["owner/s1", "owner/s2", "owner/s3", "owner/s4"],
-                        request_params={
-                            "caption": "Test",
-                            "lyrics": "ॐ नमः शिवाय",
-                            "duration_seconds": 60,
-                        },
-                        hf_token="hf_c1",
+                        ["me/ace-1", "me/ace-2", "me/ace-3"],
+                        request_params={"caption": "Bhajan", "lyrics": "जय श्री राम", "duration_seconds": 60},
+                        hf_token="hf_pool1",
                     )
-            self.assertEqual(attempted_failover_spaces, ["owner/s1", "owner/s2"])
+            self.assertEqual(attempted, ["me/ace-1", "me/ace-2", "me/ace-3"])
+
+    def test_local_bhajan_synth_direct_and_auto_fallback_on_quota_exhaustion(self):
+        captured_tts = []
+
+        class FakeCommunicate:
+            def __init__(self, text, voice, rate, pitch):
+                captured_tts.append((voice, rate, pitch, text))
+
+            async def stream(self):
+                yield {"type": "audio", "data": b"ID3\x03\x00" + captured_tts[-1][0].encode("ascii")}
+
+        fake_edge_tts = SimpleNamespace(Communicate=FakeCommunicate)
+        ffmpeg_cmds = []
+
+        def fake_ffmpeg(cmd, capture_output=True, text=True, timeout=240):
+            ffmpeg_cmds.append(cmd)
+            Path(cmd[-1]).write_bytes(b"ID3\x03\x00mixed-local-bhajan-mp3")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 1. Direct Unlimited Offline Bhajan Engine selection with female voice & ffmpeg mix
+            with patch.dict("sys.modules", {"edge_tts": fake_edge_tts}):
+                with patch("app.songs_studio.importlib.util.find_spec", return_value=object()):
+                    with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                        with patch("app.songs_studio.subprocess.run", side_effect=fake_ffmpeg):
+                            direct = songs_studio.submit_hf_song_job(
+                                caption="Meera Bhajan",
+                                lyrics="पायो जी मैंने राम रतन धन पायो",
+                                duration_seconds=20,
+                                vocal_direction="female",
+                                engine="local-bhajan-synth",
+                                audio_format="mp3",
+                            )
+            self.assertEqual(direct["status"], "succeeded")
+            self.assertEqual(direct["engine"], "local-bhajan-synth")
+            self.assertFalse(direct["fallback_used"])
+            self.assertEqual(captured_tts[0][:3], ("hi-IN-SwaraNeural", "-12%", "-2Hz"))
+            self.assertTrue(ffmpeg_cmds and any("amix=" in " ".join(c) for c in ffmpeg_cmds))
+            mp3_bytes, media_type = songs_studio.read_hf_song_audio(direct["job_id"])
+            self.assertEqual(media_type, "audio/mpeg")
+            self.assertIn(b"mixed-local-bhajan-mp3", mp3_bytes)
+
+            # 2. Pure-Python WAV devotional bed synthesis when edge_tts and ffmpeg are unavailable
+            with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                with patch("app.songs_studio.importlib.util.find_spec", return_value=None):
+                    bed_wav = songs_studio.generate_local_bhajan_track(
+                        lyrics="ॐ नमः शिवाय",
+                        caption="Shiv Stotra Bhairavi",
+                        vocal_mode="male",
+                        duration_seconds=12,
+                        target_format="wav",
+                        output_dir=Path(tmpdir),
+                    )
+            self.assertTrue(bed_wav.is_file())
+            self.assertTrue(bed_wav.read_bytes().startswith(b"RIFF"))
+
+            # 3. Automatic zero-limit fallback when all HF Spaces & HF_TOKENS fail with ZeroGPU runs limit during poll
+            info = _sample_gradio_api_info()
+
+            class ExhaustedJob:
+                def status(self):
+                    return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    raise RuntimeError("You have exceeded your ZeroGPU runs limit.")
+
+            class FakeClient:
+                def __init__(self, src, token=None, hf_token=None, **kwargs):
+                    pass
+
+                def submit(self, *args, api_name=None):
+                    return ExhaustedJob()
+
+                def close(self):
+                    pass
+
+            with patch.dict(os.environ, {"HF_TOKENS": "hf_exhaust_1", "ACESTEP_SPACES": "owner/s1,owner/s2"}, clear=False):
+                with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                    with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                        with patch("gradio_client.Client", FakeClient):
+                            queued = songs_studio.submit_hf_song_job(
+                                caption="Hanuman Chalisa",
+                                lyrics="जय हनुमान ज्ञान गुन सागर",
+                                duration_seconds=20,
+                                vocal_direction="male",
+                                engine="acestep-v15",
+                            )
+                            with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                                with patch("app.songs_studio.importlib.util.find_spec", return_value=None):
+                                    rescued = None
+                                    for _ in range(8):
+                                        rescued = songs_studio.poll_hf_song_job(queued["job_id"])
+                                        if rescued["status"] in ("succeeded", "failed"):
+                                            break
+            self.assertEqual(rescued["status"], "succeeded")
+            self.assertEqual(rescued["engine"], "local-bhajan-synth")
+            self.assertTrue(rescued["fallback_used"])
+            self.assertIn("Unlimited Offline Bhajan Engine", rescued["progress_message"])
+            fb_bytes, fb_type = songs_studio.read_hf_song_audio(queued["job_id"])
+            self.assertEqual(fb_type, "audio/wav")
+            self.assertTrue(fb_bytes.startswith(b"RIFF"))
+
+            # 4. Provider status exposes local-bhajan-synth as reachable even if all HF Spaces fail probe
+            with patch.dict(os.environ, {"ACESTEP_SPACE_ID": "", "HF_SONGS_SPACE": "", "ACESTEP_SPACES": ""}, clear=False):
+                with patch("app.songs_studio.importlib.util.find_spec", return_value=object()):
+                    with patch("app.songs_studio._probe_single_space", return_value=(False, None, "URLError")):
+                        status = songs_studio.get_hf_songs_status()
+            self.assertTrue(status["reachable"])
+            self.assertEqual(status["default_model"], "local-bhajan-synth")
+            local_engines = [e for e in status["engines"] if e["id"] == "local-bhajan-synth"]
+            self.assertEqual(len(local_engines), 1)
+            self.assertTrue(local_engines[0]["reachable"])
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
