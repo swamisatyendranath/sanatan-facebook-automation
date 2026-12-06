@@ -1365,6 +1365,7 @@ from .songs_studio import (
     acestep_config as _acestep_config,
     compose_song_prompt,
     get_hf_songs_status,
+    get_hf_tokens_status,
     inspect_hf_space_endpoints,
     is_hf_song_job,
     poll_hf_song_job,
@@ -1412,6 +1413,12 @@ async def songs_provider_info() -> dict:
             "reachable": False,
             "message": f"Could not inspect public Gradio API ({type(exc).__name__}).",
         }
+
+
+@app.get("/api/songs/tokens-status")
+async def songs_tokens_status() -> dict:
+    """Return non-secret quota and rotation status across configured HF_TOKENS."""
+    return await asyncio.to_thread(get_hf_tokens_status)
 
 
 @app.get("/api/songs/status")

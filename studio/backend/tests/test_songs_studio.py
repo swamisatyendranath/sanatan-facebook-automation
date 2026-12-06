@@ -240,6 +240,8 @@ class SongsStudioUnitTests(unittest.TestCase):
     def setUp(self):
         with songs_studio._JOBS_LOCK:
             songs_studio._SONGS_JOBS.clear()
+        with songs_studio._TOKEN_STATS_LOCK:
+            songs_studio._TOKEN_STATS.clear()
 
     def test_fetch_gradio_api_info_passes_hf_token_only_when_set(self):
         captured_headers = []
@@ -1100,6 +1102,126 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertEqual(media_type, "audio/wav")
             self.assertTrue(audio_bytes.startswith(b"RIFF"))
 
+    def test_zerogpu_runs_limit_rotates_through_all_hf_tokens_and_backup_spaces(self):
+        for msg in (
+            "You have exceeded your ZeroGPU runs limit",
+            "RUNS LIMIT reached",
+            "exceeded your zerogpu allocation",
+            "ZeroGPU queue full",
+            "Too Many Requests",
+            "HTTP Error 429",
+            "Daily quota exhausted",
+        ):
+            self.assertTrue(songs_studio._is_quota_or_rate_limit_error(msg), msg)
+        self.assertFalse(songs_studio._is_quota_or_rate_limit_error("CUDA out of memory"))
+
+        info = {
+            "named_endpoints": {
+                "/song": {
+                    "parameters": [
+                        {"label": "Style", "parameter_name": "style", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Length (-1 lets the model choose)", "parameter_name": "duration", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Seed", "parameter_name": "seed", "python_type": {"type": "float"}, "component": "Number"},
+                    ],
+                    "returns": [{"label": "Status", "component": "Textbox"}, {"label": "Song", "component": "Audio"}],
+                }
+            }
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ok_mp3 = Path(tmpdir) / "bhajan_ok.mp3"
+            ok_mp3.write_bytes(b"ID3\x03\x00recovered-via-token5")
+            attempts = []
+
+            class RunsLimitOrSuccessJob:
+                def __init__(self, space_id, tok):
+                    self.space_id = space_id
+                    self.tok = tok
+
+                def status(self):
+                    return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    # Tokens 1..4 hit ZeroGPU runs limit asynchronously during poll; Token 5 succeeds!
+                    if self.tok != "hf_secret_tok5":
+                        raise RuntimeError("You have exceeded your ZeroGPU runs limit.")
+                    return ("ok", str(ok_mp3))
+
+            class FakeClient:
+                def __init__(self, src, token=None, hf_token=None, **kwargs):
+                    self.src = src
+                    self.tok = token or hf_token
+
+                def submit(self, *args, api_name=None):
+                    attempts.append((self.src, self.tok))
+                    return RunsLimitOrSuccessJob(self.src, self.tok)
+
+                def close(self):
+                    pass
+
+            with patch.dict(
+                os.environ,
+                {
+                    "ACESTEP_SPACE_ID": "",
+                    "HF_TOKENS": "hf_secret_tok1,hf_secret_tok2,hf_secret_tok3,hf_secret_tok4,hf_secret_tok5",
+                    "HF_TOKEN": "",
+                },
+                clear=False,
+            ):
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                    with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                        with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                            with patch("gradio_client.Client", FakeClient):
+                                created = songs_studio.submit_hf_song_job(
+                                    caption="Hanuman Chalisa",
+                                    lyrics="जय हनुमान ज्ञान गुन सागर",
+                                    duration_seconds=120,
+                                    engine="acestep-v15",
+                                )
+                                self.assertEqual(created["active_token"], "[Token 1/5]")
+                                self.assertEqual(created["token_index"], 1)
+                                self.assertEqual(created["token_count"], 5)
+
+                                p1 = songs_studio.poll_hf_song_job(created["job_id"])
+                                self.assertEqual(p1["status"], "queued")
+                                self.assertIn("[Token 2/5]", p1["progress_message"])
+                                self.assertEqual(p1["token_index"], 2)
+
+                                p2 = songs_studio.poll_hf_song_job(created["job_id"])
+                                self.assertEqual(p2["status"], "queued")
+                                self.assertIn("[Token 3/5]", p2["progress_message"])
+
+                                p3 = songs_studio.poll_hf_song_job(created["job_id"])
+                                self.assertEqual(p3["status"], "queued")
+                                self.assertIn("[Token 4/5]", p3["progress_message"])
+
+                                p4 = songs_studio.poll_hf_song_job(created["job_id"])
+                                self.assertEqual(p4["status"], "queued")
+                                self.assertIn("[Token 5/5]", p4["progress_message"])
+
+                                p5 = songs_studio.poll_hf_song_job(created["job_id"])
+                                self.assertEqual(p5["status"], "succeeded")
+
+                                tokens_status = songs_studio.get_hf_tokens_status()
+                                self.assertEqual(tokens_status["token_count"], 5)
+                                self.assertEqual(tokens_status["active_tokens"], 1)
+                                self.assertEqual(tokens_status["mode"], "token-rotation")
+                                self.assertEqual(tokens_status["tokens"][0]["status"], "cooldown")
+                                self.assertEqual(tokens_status["tokens"][0]["quota_hits"], 1)
+                                self.assertEqual(tokens_status["tokens"][4]["status"], "active")
+                                serialized = json.dumps(tokens_status)
+                                for raw_tok in ("hf_secret_tok1", "hf_secret_tok5"):
+                                    self.assertNotIn(raw_tok, serialized)
+
+            self.assertEqual(
+                [tok for _, tok in attempts],
+                ["hf_secret_tok1", "hf_secret_tok2", "hf_secret_tok3", "hf_secret_tok4", "hf_secret_tok5"],
+            )
+
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
 class SongsStudioFastAPITests(unittest.TestCase):
@@ -1187,3 +1309,13 @@ class SongsStudioFastAPITests(unittest.TestCase):
 
                 other_route = client.get("/api/songs/status", params={"key": token})
                 self.assertEqual(other_route.status_code, 401)
+
+                tokens_unauth = client.get("/api/songs/tokens-status")
+                self.assertEqual(tokens_unauth.status_code, 401)
+
+                with patch.dict(os.environ, {"HF_TOKENS": "hf_route_one,hf_route_two", "HF_TOKEN": ""}, clear=False):
+                    tokens_resp = client.get("/api/songs/tokens-status", headers={"X-Studio-Access-Token": token})
+                    self.assertEqual(tokens_resp.status_code, 200)
+                    payload = tokens_resp.json()
+                    self.assertEqual(payload["token_count"], 2)
+                    self.assertEqual(payload["mode"], "token-rotation")

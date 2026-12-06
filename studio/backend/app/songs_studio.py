@@ -110,6 +110,102 @@ _JOBS_LOCK = threading.Lock()
 _SONGS_JOBS: dict[str, dict[str, Any]] = {}
 _TOKEN_LOCK = threading.Lock()
 _TOKEN_CURSOR = 0
+_TOKEN_STATS_LOCK = threading.Lock()
+_TOKEN_STATS: dict[str, dict[str, Any]] = {}
+_TOKEN_COOLDOWN_SECONDS = 300
+
+
+def _token_fingerprint(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+
+
+def _mask_hf_token(token: str) -> str:
+    cleaned = token.strip()
+    if len(cleaned) <= 8:
+        return "****"
+    return f"{cleaned[:5]}...{cleaned[-4:]}"
+
+
+def _token_label(token_index: int | None, token_count: int) -> str:
+    if token_index is not None and token_count > 0:
+        return f"[Token {token_index + 1}/{token_count}]"
+    return "[Public ZeroGPU]"
+
+
+def _record_token_event(
+    token: str | None,
+    *,
+    ok: bool | None = None,
+    quota_error: str = "",
+    space_id: str = "",
+) -> None:
+    if not token:
+        return
+    now = time.time()
+    fp = _token_fingerprint(token)
+    with _TOKEN_STATS_LOCK:
+        entry = _TOKEN_STATS.setdefault(fp, {
+            "last_status": "ready",
+            "last_error": "",
+            "last_space": "",
+            "quota_hits": 0,
+            "cooldown_until": 0.0,
+            "updated_at": now,
+        })
+        if space_id:
+            entry["last_space"] = space_id
+        entry["updated_at"] = now
+        if quota_error:
+            entry["last_status"] = "quota_limited"
+            entry["last_error"] = quota_error[:240]
+            entry["quota_hits"] = int(entry.get("quota_hits", 0)) + 1
+            entry["cooldown_until"] = now + _TOKEN_COOLDOWN_SECONDS
+        elif ok is True:
+            entry["last_status"] = "active"
+            entry["last_error"] = ""
+            entry["cooldown_until"] = 0.0
+
+
+def _is_token_in_cooldown(token: str | None) -> bool:
+    if not token:
+        return False
+    now = time.time()
+    fp = _token_fingerprint(token)
+    with _TOKEN_STATS_LOCK:
+        entry = _TOKEN_STATS.get(fp)
+        return bool(entry and float(entry.get("cooldown_until") or 0.0) > now)
+
+
+def get_hf_tokens_status(hf_token: str | None = None) -> dict[str, Any]:
+    """Return non-secret rotation and ZeroGPU quota status for configured HF tokens."""
+    tokens = hf_tokens_list(hf_token)
+    now = time.time()
+    entries: list[dict[str, Any]] = []
+    with _TOKEN_STATS_LOCK:
+        for idx, tok in enumerate(tokens):
+            fp = _token_fingerprint(tok)
+            stats = dict(_TOKEN_STATS.get(fp, {}))
+            cooldown_until = float(stats.get("cooldown_until") or 0.0)
+            in_cooldown = cooldown_until > now
+            status = "cooldown" if in_cooldown else str(stats.get("last_status") or "ready")
+            entries.append({
+                "index": idx + 1,
+                "label": f"Token {idx + 1}/{len(tokens)}",
+                "masked": _mask_hf_token(tok),
+                "status": status,
+                "in_cooldown": in_cooldown,
+                "cooldown_remaining_seconds": max(0, int(round(cooldown_until - now))) if in_cooldown else 0,
+                "quota_hits": int(stats.get("quota_hits", 0)),
+                "last_space": str(stats.get("last_space") or ""),
+                "last_error": str(stats.get("last_error") or ""),
+            })
+    return {
+        "configured": bool(tokens),
+        "token_count": len(tokens),
+        "active_tokens": sum(1 for item in entries if not item["in_cooldown"]),
+        "tokens": entries,
+        "mode": "token-rotation" if len(tokens) > 1 else ("single-token" if len(tokens) == 1 else "public-zerogpu"),
+    }
 
 
 def acestep_config() -> tuple[str, str]:
@@ -517,10 +613,27 @@ def is_uninitialized_model_error(message: str) -> bool:
     )
 
 
+_QUOTA_ERROR_NEEDLES = (
+    "runs limit",
+    "exceeded your zerogpu",
+    "zerogpu",
+    "too many requests",
+    "429",
+    "quota",
+    "rate limit",
+    "exceeded",
+)
+
+
+def _is_quota_or_rate_limit_error(message: str) -> bool:
+    """Return True if an error indicates ZeroGPU runs limit, quota exhaustion, or rate limiting."""
+    lower = (message or "").lower()
+    return any(needle in lower for needle in _QUOTA_ERROR_NEEDLES)
+
+
 def is_quota_error_message(message: str) -> bool:
     """Return True if an error indicates ZeroGPU or Hugging Face rate/quota exhaustion."""
-    lower = (message or "").lower()
-    return any(needle in lower for needle in ("zerogpu", "quota", "exceeded", "rate limit", "too many requests", "429"))
+    return _is_quota_or_rate_limit_error(message)
 
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
@@ -1594,21 +1707,46 @@ def _prune_old_jobs_locked(now: float) -> None:
                 _close_client_safely(record.get("client"))
 
 
+def _ordered_indexed_tokens(
+    tokens: list[str],
+    *,
+    start_token_index: int = 0,
+) -> list[tuple[int, str | None]]:
+    if not tokens:
+        return [(0, None)]
+    pairs = list(enumerate(tokens))
+    safe_start = max(0, min(start_token_index, len(pairs)))
+    if safe_start > 0:
+        rotated = pairs[safe_start:] + pairs[:safe_start]
+    else:
+        rotated = pairs
+    fresh = [item for item in rotated if not _is_token_in_cooldown(item[1])]
+    cooled = [item for item in rotated if _is_token_in_cooldown(item[1])]
+    return fresh + cooled
+
+
 def _submit_on_candidate_list(
     candidates: list[str],
     *,
-    start_index: int,
+    start_index: int = 0,
+    start_token_index: int = 0,
     request_params: dict[str, Any],
     hf_token: str | None = None,
+    exclude_pairs: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
-    """Submit a generation job to the first working Space from candidates[start_index:]."""
+    """Submit a generation job to the first working (Space, token) from candidates/HF_TOKENS."""
     tokens = hf_tokens_list(hf_token)
-    token_choices = tokens or [None]
+    token_count = len(tokens)
     last_exc: Exception | None = None
+    tried = exclude_pairs or set()
 
     for idx in range(start_index, len(candidates)):
         candidate = candidates[idx]
-        for tok in token_choices:
+        tok_start = start_token_index if idx == start_index else 0
+        ordered_tokens = _ordered_indexed_tokens(tokens, start_token_index=tok_start)
+        for tok_idx, tok in ordered_tokens:
+            if (idx, tok_idx) in tried:
+                continue
             client = None
             try:
                 api_info = fetch_gradio_api_info(space_id=candidate, hf_token=tok, timeout=20.0)
@@ -1625,6 +1763,7 @@ def _submit_on_candidate_list(
                     except Exception as exc:
                         init_status = str(exc).strip()[:300]
                 gradio_job = client.submit(*args, api_name=api_name)
+                _record_token_event(tok, ok=True, space_id=candidate)
 
                 queue_position = None
                 try:
@@ -1634,6 +1773,9 @@ def _submit_on_candidate_list(
 
                 return {
                     "candidate_index": idx,
+                    "token_index": tok_idx,
+                    "token_count": token_count,
+                    "token_label": _token_label(tok_idx if token_count else None, token_count),
                     "space_id": candidate,
                     "client": client,
                     "gradio_job": gradio_job,
@@ -1648,11 +1790,15 @@ def _submit_on_candidate_list(
             except Exception as exc:
                 _close_client_safely(client)
                 last_exc = exc
-                if not is_quota_error_message(str(exc)):
-                    break
+                err_str = str(exc)
+                if _is_quota_or_rate_limit_error(err_str):
+                    _record_token_event(tok, quota_error=err_str, space_id=candidate)
+                    continue
+                break
 
-    assert last_exc is not None
-    raise last_exc
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("No remaining Hugging Face Spaces or tokens available for failover.")
 
 
 def _resolve_chunk_output_to_file(
@@ -1685,13 +1831,20 @@ def _execute_single_chunk_with_failover(
 ) -> tuple[Path, str, str]:
     """Generate one audio chunk sequentially, rotating tokens/Spaces on quota or runtime error."""
     tokens = hf_tokens_list(hf_token)
-    token_choices: list[str | None] = list(tokens) if tokens else [None]
+    token_count = len(tokens)
     last_error = "No working music Space could complete this chunk."
 
     for candidate in candidates:
-        for tok in token_choices:
+        for tok_idx, tok in _ordered_indexed_tokens(tokens):
+            token_label = _token_label(tok_idx if token_count else None, token_count)
             client = None
             try:
+                if on_progress:
+                    try:
+                        on_progress(candidate, None, token_label, tok_idx, token_count)
+                    except TypeError:
+                        on_progress(candidate, None)
+
                 api_info = fetch_gradio_api_info(space_id=candidate, hf_token=tok, timeout=20.0)
                 args, metadata = build_generation_args(api_info, **request_params)
                 api_name = metadata["api_name"]
@@ -1712,7 +1865,10 @@ def _execute_single_chunk_with_failover(
                         if on_progress:
                             try:
                                 qpos = getattr(gradio_job.status(), "rank", None)
-                                on_progress(candidate, qpos)
+                                try:
+                                    on_progress(candidate, qpos, token_label, tok_idx, token_count)
+                                except TypeError:
+                                    on_progress(candidate, qpos)
                             except Exception:
                                 pass
                         time.sleep(1.5)
@@ -1722,6 +1878,7 @@ def _execute_single_chunk_with_failover(
                         result, api_name=api_name, hf_token=tok, work_dir=work_dir
                     )
                     if chunk_path is not None:
+                        _record_token_event(tok, ok=True, space_id=candidate)
                         return chunk_path, candidate, metadata["model"]
 
                     err_msg = status_text or f"{candidate} returned no audio output."
@@ -1732,8 +1889,10 @@ def _execute_single_chunk_with_failover(
                     raise RuntimeError(err_msg)
             except Exception as exc:
                 last_error = format_hf_job_error(exc, has_token=bool(tok))
-                if not is_quota_error_message(last_error):
-                    break
+                if _is_quota_or_rate_limit_error(last_error):
+                    _record_token_event(tok, quota_error=last_error, space_id=candidate)
+                    continue
+                break
             finally:
                 _close_client_safely(client)
 
@@ -1777,13 +1936,24 @@ def _run_multichunk_job_worker(
                 "seed": seed,
             }
 
-            def _update_part_progress(active_space: str, queue_pos: int | None) -> None:
+            def _update_part_progress(
+                active_space: str,
+                queue_pos: int | None,
+                token_label: str = "",
+                tok_idx: int = 0,
+                tok_count: int = 0,
+            ) -> None:
                 with _JOBS_LOCK:
                     rec = _SONGS_JOBS.get(job_id)
                     if rec is not None:
                         rec["space_id"] = active_space
                         rec["queue_position"] = queue_pos
-                        rec["progress_message"] = f"Generating part {part_num} of {total_parts} ({active_space})..."
+                        if tok_count > 0:
+                            rec["token_index"] = tok_idx + 1
+                            rec["token_count"] = tok_count
+                            rec["active_token"] = token_label
+                        prefix = f"{token_label} " if token_label else ""
+                        rec["progress_message"] = f"{prefix}Generating part {part_num} of {total_parts} ({active_space})..."
                         rec["updated_at"] = time.time()
 
             chunk_path, used_space, used_model = _execute_single_chunk_with_failover(
@@ -1909,6 +2079,8 @@ def submit_hf_song_job(
     if len(chunks) > 1:
         job_id = f"hf-{uuid4().hex}"
         now = time.time()
+        all_tokens = hf_tokens_list(hf_token)
+        first_token_label = _token_label(0 if all_tokens else None, len(all_tokens))
         with _JOBS_LOCK:
             _prune_old_jobs_locked(now)
             _SONGS_JOBS[job_id] = {
@@ -1921,13 +2093,17 @@ def submit_hf_song_job(
                 "candidate_spaces": candidates,
                 "candidate_index": 0,
                 "request_params": request_params,
+                "explicit_hf_token": hf_token,
                 "hf_token": hf_token_value(hf_token),
+                "token_index": 1 if all_tokens else None,
+                "token_count": len(all_tokens),
+                "active_token": first_token_label,
                 "model": engine_cfg["default_model"],
                 "audio_format": audio_format,
                 "duration_seconds": float(duration_seconds),
                 "current_part": 1,
                 "total_parts": len(chunks),
-                "progress_message": f"Starting part 1 of {len(chunks)}...",
+                "progress_message": f"{first_token_label} Starting part 1 of {len(chunks)}...",
                 "queue_position": None,
                 "created_at": now,
                 "updated_at": now,
@@ -1957,7 +2133,10 @@ def submit_hf_song_job(
             "queue_position": None,
             "current_part": 1,
             "total_parts": len(chunks),
-            "progress_message": f"Starting part 1 of {len(chunks)}...",
+            "progress_message": f"{first_token_label} Starting part 1 of {len(chunks)}...",
+            "active_token": first_token_label,
+            "token_index": 1 if all_tokens else None,
+            "token_count": len(all_tokens),
             "engine": resolved_engine,
             "provider": HF_PROVIDER_NAME,
         }
@@ -1971,10 +2150,14 @@ def submit_hf_song_job(
     submission = _submit_on_candidate_list(
         candidates,
         start_index=0,
+        start_token_index=0,
         request_params=single_params,
         hf_token=hf_token,
     )
     metadata = submission["metadata"]
+    token_label = submission["token_label"]
+    token_count = int(submission.get("token_count") or 0)
+    token_idx = int(submission.get("token_index") or 0)
 
     job_id = f"hf-{uuid4().hex}"
     now = time.time()
@@ -1989,7 +2172,13 @@ def submit_hf_song_job(
             "space_id": submission["space_id"],
             "candidate_spaces": candidates,
             "candidate_index": submission["candidate_index"],
+            "token_index": (token_idx + 1) if token_count else None,
+            "token_zero_index": token_idx,
+            "token_count": token_count,
+            "active_token": token_label,
+            "tried_pairs": {(int(submission["candidate_index"]), token_idx)},
             "request_params": single_params,
+            "explicit_hf_token": hf_token,
             "hf_token": submission.get("hf_token_used") or hf_token_value(hf_token),
             "api_info": submission["api_info"],
             "api_name": submission["api_name"],
@@ -2001,7 +2190,7 @@ def submit_hf_song_job(
             "duration_seconds": metadata["duration_seconds"],
             "current_part": 1,
             "total_parts": 1,
-            "progress_message": f"Generating on {submission['space_id']}...",
+            "progress_message": f"{token_label} Generating on {submission['space_id']}...",
             "queue_position": submission["queue_position"],
             "created_at": now,
             "updated_at": now,
@@ -2017,7 +2206,10 @@ def submit_hf_song_job(
         "queue_position": submission["queue_position"],
         "current_part": 1,
         "total_parts": 1,
-        "progress_message": f"Generating on {submission['space_id']}...",
+        "progress_message": f"{token_label} Generating on {submission['space_id']}...",
+        "active_token": token_label,
+        "token_index": (token_idx + 1) if token_count else None,
+        "token_count": token_count,
         "engine": resolved_engine,
         "provider": HF_PROVIDER_NAME,
     }
@@ -2084,6 +2276,9 @@ def _job_response_dict(record: dict[str, Any], *, queue_position: int | None = N
         "current_part": record.get("current_part", 1),
         "total_parts": record.get("total_parts", 1),
         "progress_message": record.get("progress_message", ""),
+        "active_token": record.get("active_token"),
+        "token_index": record.get("token_index"),
+        "token_count": record.get("token_count", 0),
         "engine": record.get("engine"),
         "space_id": record.get("space_id"),
         "error": record["error"],
@@ -2111,8 +2306,11 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
         space_id = record.get("space_id")
         candidate_spaces = record.get("candidate_spaces") or ([space_id] if space_id else [])
         candidate_index = int(record.get("candidate_index", 0))
+        token_zero_index = int(record.get("token_zero_index", 0))
+        tried_pairs = set(record.get("tried_pairs") or {(candidate_index, token_zero_index)})
         request_params = record.get("request_params")
         audio_format = record.get("audio_format") or "mp3"
+        explicit_hf_token = record.get("explicit_hf_token")
         hf_token = record.get("hf_token")
         init_status = record.get("init_status") or ""
 
@@ -2129,6 +2327,7 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
                 work_dir=Path(tempfile.gettempdir()),
             )
             if resolved_path is not None:
+                _record_token_event(hf_token, ok=True, space_id=str(space_id or ""))
                 mastered_path = apply_studio_mastering(
                     resolved_path,
                     output_dir=resolved_path.parent,
@@ -2177,21 +2376,41 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
                 error_msg = f"{error_msg} (Retry after init failed: {format_hf_job_error(retry_exc, has_token=bool(hf_token_value(hf_token)))})"
                 client = retry_client
 
+        is_quota = final_status == "failed" and _is_quota_or_rate_limit_error(error_msg)
+        if is_quota and hf_token:
+            _record_token_event(hf_token, quota_error=error_msg, space_id=str(space_id or ""))
+
+        available_tokens = hf_tokens_list(explicit_hf_token)
+        token_slots = len(available_tokens) if available_tokens else 1
+        has_remaining_tokens_here = is_quota and any(
+            (candidate_index, t_idx) not in tried_pairs for t_idx in range(token_slots)
+        )
+        has_remaining_spaces = candidate_index + 1 < len(candidate_spaces)
+
         if (
             final_status == "failed"
             and request_params
-            and candidate_index + 1 < len(candidate_spaces)
+            and (has_remaining_tokens_here or has_remaining_spaces)
         ):
             _close_client_safely(client)
             client = None
+            next_start_candidate = candidate_index if has_remaining_tokens_here else candidate_index + 1
+            next_start_token = (token_zero_index + 1) % token_slots if has_remaining_tokens_here else 0
             try:
                 fallback = _submit_on_candidate_list(
                     candidate_spaces,
-                    start_index=candidate_index + 1,
+                    start_index=next_start_candidate,
+                    start_token_index=next_start_token,
                     request_params=request_params,
-                    hf_token=hf_token,
+                    hf_token=explicit_hf_token,
+                    exclude_pairs=tried_pairs,
                 )
                 fb_meta = fallback["metadata"]
+                fb_tok_count = int(fallback.get("token_count") or 0)
+                fb_tok_idx = int(fallback.get("token_index") or 0)
+                fb_tok_label = fallback["token_label"]
+                tried_pairs.add((int(fallback["candidate_index"]), fb_tok_idx))
+                switch_reason = "ZeroGPU quota failover" if is_quota else "Switched to fallback Space"
                 with _JOBS_LOCK:
                     record = _SONGS_JOBS.get(job_id)
                     if record is not None:
@@ -2199,6 +2418,12 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
                         record["client"] = fallback["client"]
                         record["space_id"] = fallback["space_id"]
                         record["candidate_index"] = fallback["candidate_index"]
+                        record["token_index"] = (fb_tok_idx + 1) if fb_tok_count else None
+                        record["token_zero_index"] = fb_tok_idx
+                        record["token_count"] = fb_tok_count
+                        record["active_token"] = fb_tok_label
+                        record["tried_pairs"] = tried_pairs
+                        record["hf_token"] = fallback.get("hf_token_used") or ""
                         record["api_info"] = fallback["api_info"]
                         record["api_name"] = fallback["api_name"]
                         record["generation_args"] = fallback["generation_args"]
@@ -2207,12 +2432,12 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
                         record["model"] = fb_meta["model"]
                         record["audio_format"] = fb_meta["audio_format"]
                         record["status"] = "queued"
-                        record["progress_message"] = f"Switched to fallback Space {fallback['space_id']}..."
+                        record["progress_message"] = f"{fb_tok_label} {switch_reason} on {fallback['space_id']}..."
                         record["error"] = ""
                         record["updated_at"] = time.time()
                         return _job_response_dict(record, queue_position=fallback["queue_position"])
             except Exception as fallback_exc:
-                error_msg = f"{error_msg} (Fallback Space failed: {format_hf_job_error(fallback_exc, has_token=bool(hf_token_value(hf_token)))})"
+                error_msg = f"{error_msg} (Failover failed: {format_hf_job_error(fallback_exc, has_token=bool(available_tokens))})"
 
         if final_status == "failed" and is_uninitialized_model_error(error_msg) and init_status:
             if any(tok in init_status.lower() for tok in ("error", "not found", "expired", "❌")):
