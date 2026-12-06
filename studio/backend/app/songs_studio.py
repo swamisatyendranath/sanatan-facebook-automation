@@ -46,9 +46,9 @@ NEGATIVE_BHAJAN_TAGS = (
 )
 VOCAL_MODE_RULES: dict[str, dict[str, Any]] = {
     "male": {
-        "positive": "solo deep baritone Indian male devotional singer, masculine voice only, pure North Indian Hindi pronunciation",
-        "negative": "female vocal, duet, choir, soprano, western accent, Bollywood pop, breathy ballad, mumbling, long instrumental solo, auto-tune",
-        "prompt_avoid": "no female vocal, no duet, no choir, no soprano",
+        "positive": "strictly solo deep Indian male baritone/tenor bhajan singer only, masculine chest voice, NO female vocals, NO soprano, NO duet",
+        "negative": "female vocals, woman singing, soprano, high-pitched female voice, duet, choir, western accent, Bollywood pop, breathy ballad, mumbling, long instrumental solo, auto-tune",
+        "prompt_avoid": "no female vocals, no woman singing, no soprano, no duet, no choir",
     },
     "female": {
         "positive": "solo sweet classical Indian female devotional singer, feminine voice only, pure North Indian Hindi pronunciation",
@@ -65,10 +65,14 @@ EDGE_TTS_HINDI_MALE_VOICE = "hi-IN-MadhurNeural"
 EDGE_TTS_HINDI_FEMALE_VOICE = "hi-IN-SwaraNeural"
 EDGE_TTS_GUIDE_RATE = "-12%"
 EDGE_TTS_GUIDE_PITCH = "-4Hz"
+SHORT_INTRO_PICKUP_DIRECTIVE = "4-second short harmonium and tanpura pickup, vocals enter immediately on beat 1"
+HINDI_ARTICULATION_DIRECTIVE = "crisp, clear, unhurried Hindi syllable pronunciation, each word distinctly articulated"
 VOICE_CONTINUATION_PREFIX = (
     "clone the exact Indian singer vocal timbre, Hindustani pronunciation, and gayaki "
     "from the reference vocal track while generating fresh accompaniment"
 )
+SEED_VC_SPACES = ("Plachta/Seed-VC", "mmwmm/Seed-VC")
+_MAX_SPACE_ATTEMPTS = 2
 VOCAL_SEPARATION_SPACES = (
     "r3gm/Audio_separator",
     "hugging-apps/bs-roformer-leap-audio-separator",
@@ -172,6 +176,9 @@ _ENGINE_ALIASES: dict[str, str] = {
 
 _JOBS_LOCK = threading.Lock()
 _SONGS_JOBS: dict[str, dict[str, Any]] = {}
+_SONG_CACHE_LOCK = threading.Lock()
+_SONG_CACHE: dict[str, dict[str, Any]] = {}
+_MAX_SONG_CACHE_ENTRIES = 24
 _TOKEN_LOCK = threading.Lock()
 _TOKEN_CURSOR = 0
 _TOKEN_STATS_LOCK = threading.Lock()
@@ -1316,6 +1323,302 @@ def _separate_vocals_via_hf_spaces(
     return None, False
 
 
+def _seed_vc_spaces() -> list[str]:
+    override = os.getenv("SEED_VC_SPACES", "").strip() or os.getenv("SEED_VC_SPACE_ID", "").strip()
+    if override:
+        return [s.strip() for s in override.split(",") if s.strip()][:_MAX_SPACE_ATTEMPTS]
+    return list(SEED_VC_SPACES)[:_MAX_SPACE_ATTEMPTS]
+
+
+def _extract_seed_vc_audio_path(result: Any) -> Path | None:
+    """Prefer Full Output Audio (index 1) from Seed-VC, falling back to index 0 or single item."""
+    if isinstance(result, (str, Path, dict)):
+        raw = _extract_filepath_from_item(result)
+        if raw and Path(raw).is_file() and Path(raw).stat().st_size > 0:
+            return Path(raw)
+        return None
+    if isinstance(result, (list, tuple)):
+        ordered: list[Any] = []
+        if len(result) > 1:
+            ordered.append(result[1])
+        ordered.extend(item for idx, item in enumerate(result) if idx != 1)
+        for item in ordered:
+            raw = _extract_filepath_from_item(item)
+            if raw and Path(raw).is_file() and Path(raw).stat().st_size > 0:
+                return Path(raw)
+    return None
+
+
+def _build_seed_vc_call(
+    api_info: dict[str, Any] | None,
+    *,
+    source_audio_path: Path,
+    target_ref_audio: str,
+    diffusion_steps: int = 25,
+    f0_condition: bool = True,
+    auto_f0_adjust: bool = True,
+    pitch_shift: int = 0,
+) -> tuple[str, list[Any]]:
+    """Build endpoint name and ordered positional args for Plachta/Seed-VC or compatible forks."""
+    src_arg = _to_gradio_file_arg(str(source_audio_path))
+    tgt_arg = _to_gradio_file_arg(str(target_ref_audio))
+    default_args = [src_arg, tgt_arg, int(diffusion_steps), 1.0, 0.7, bool(f0_condition), bool(auto_f0_adjust), int(pitch_shift)]
+    if not isinstance(api_info, dict):
+        return "/predict_1", default_args
+
+    named = api_info.get("named_endpoints")
+    if not isinstance(named, dict):
+        return "/predict_1", default_args
+
+    ep_name = "/predict_1"
+    endpoint = named.get("/predict_1")
+    if not isinstance(endpoint, dict):
+        for candidate_ep, details in named.items():
+            if isinstance(details, dict) and isinstance(details.get("parameters"), list):
+                params = details["parameters"]
+                names_joined = " ".join(str(p.get("parameter_name") or p.get("label") or "").lower() for p in params if isinstance(p, dict))
+                if "source" in names_joined and ("target" in names_joined or "reference" in names_joined):
+                    ep_name = str(candidate_ep)
+                    endpoint = details
+                    break
+    if not isinstance(endpoint, dict) or not isinstance(endpoint.get("parameters"), list):
+        return ep_name, default_args
+
+    args: list[Any] = []
+    for param in endpoint["parameters"]:
+        if not isinstance(param, dict):
+            continue
+        pname = (param.get("parameter_name") or "").strip().lower()
+        label = (param.get("label") or "").strip().lower()
+        val = _param_default_value(param)
+        if "source_audio" in pname or "source audio" in label or pname == "source":
+            val = src_arg
+        elif "target_audio" in pname or "reference audio" in label or pname in ("target", "reference", "ref_audio"):
+            val = tgt_arg
+        elif "diffusion_steps" in pname or "diffusion steps" in label:
+            val = int(diffusion_steps)
+        elif "length_adjust" in pname or "length adjust" in label:
+            val = 1.0
+        elif "cfg_rate" in pname or "cfg rate" in label:
+            val = 0.7
+        elif "auto_f0_adjust" in pname or "auto f0 adjust" in label:
+            val = bool(auto_f0_adjust)
+        elif "f0_condition" in pname or "f0" in label:
+            val = bool(f0_condition)
+        elif "pitch_shift" in pname or "pitch shift" in label:
+            val = int(pitch_shift)
+        args.append(val)
+
+    return (ep_name, args or default_args)
+
+
+def apply_seed_vc_voice_conversion(
+    source_audio_path: Path,
+    *,
+    target_ref_audio: str,
+    output_dir: Path | None = None,
+    hf_token: str | None = None,
+    diffusion_steps: int = 25,
+    f0_condition: bool = True,
+    auto_f0_adjust: bool = True,
+    pitch_shift: int = 0,
+    timeout_seconds: float = 180.0,
+) -> Path | None:
+    """Convert generated singing vocals into the target reference singer voice via Hugging Face Seed-VC."""
+    if not isinstance(source_audio_path, Path):
+        source_audio_path = Path(source_audio_path)
+    if not source_audio_path.is_file() or source_audio_path.stat().st_size == 0:
+        return None
+    cleaned_ref = (target_ref_audio or "").strip()
+    if not cleaned_ref:
+        return None
+    if not cleaned_ref.startswith(("http://", "https://", "data:audio/")):
+        try:
+            ref_path = Path(cleaned_ref)
+            if not ref_path.is_file() or ref_path.stat().st_size == 0:
+                return None
+        except OSError:
+            return None
+
+    deadline = time.monotonic() + max(10.0, float(timeout_seconds))
+    spaces = _seed_vc_spaces()
+    tokens = hf_tokens_list(hf_token)
+    ordered_tokens = _ordered_indexed_tokens(tokens)
+
+    for space_id in spaces[:_MAX_SPACE_ATTEMPTS]:
+        if time.monotonic() >= deadline:
+            break
+        for _, tok in ordered_tokens:
+            if time.monotonic() >= deadline:
+                break
+            client = None
+            try:
+                client = create_gradio_client(space_id=space_id, hf_token=tok)
+                api_info = _inspect_live_client_api_info(client, None)
+                if not api_info:
+                    try:
+                        remaining = max(3.0, deadline - time.monotonic())
+                        api_info = fetch_gradio_api_info(space_id=space_id, hf_token=tok, timeout=min(10.0, remaining))
+                    except Exception:
+                        api_info = None
+                ep_name, args = _build_seed_vc_call(
+                    api_info,
+                    source_audio_path=source_audio_path,
+                    target_ref_audio=cleaned_ref,
+                    diffusion_steps=diffusion_steps,
+                    f0_condition=f0_condition,
+                    auto_f0_adjust=auto_f0_adjust,
+                    pitch_shift=pitch_shift,
+                )
+                job = client.submit(*args, api_name=ep_name)
+                while not job.done():
+                    if time.monotonic() >= deadline:
+                        try:
+                            job.cancel()
+                        except Exception:
+                            pass
+                        raise TimeoutError("Seed-VC voice conversion timed out.")
+                    time.sleep(1.0)
+                result = job.result(timeout=0)
+                converted_path = _extract_seed_vc_audio_path(result)
+                if converted_path is not None:
+                    _record_token_event(tok, ok=True, space_id=space_id)
+                    dest_dir = output_dir or source_audio_path.parent
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest_path = dest_dir / f"seedvc-{uuid4().hex}{converted_path.suffix or '.wav'}"
+                    shutil.copy2(converted_path, dest_path)
+                    if dest_path.is_file() and dest_path.stat().st_size > 0:
+                        return dest_path
+                    return converted_path
+                break
+            except Exception as exc:
+                err_str = str(exc)
+                if _is_quota_or_rate_limit_error(err_str):
+                    _record_token_event(tok, quota_error=err_str, space_id=space_id)
+                    continue
+                break
+            finally:
+                _close_client_safely(client)
+    return None
+
+
+def songs_cache_dir() -> Path:
+    """Return persistent directory used to cache completed songs across identical retries."""
+    override = os.getenv("SONGS_CACHE_DIR", "").strip()
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parent.parent / "data" / "songs_cache"
+
+
+def build_song_cache_key(
+    *,
+    prompt: str,
+    lyrics: str,
+    voice_preset: str | None,
+    vocal_mode: str,
+    duration_seconds: float,
+    engine: str,
+    audio_format: str,
+    language: str,
+    seed: int,
+) -> str:
+    """Compute a deterministic cache key from prompt, lyrics, voice preset/file, and duration."""
+    preset_sig = (voice_preset or "").strip()
+    if preset_sig and not preset_sig.startswith(("http://", "https://", "data:audio/")):
+        try:
+            preset_path = Path(preset_sig)
+            if preset_path.is_file():
+                stat = preset_path.stat()
+                preset_sig = f"file:{preset_path.name}:{stat.st_size}:{int(stat.st_mtime)}"
+        except OSError:
+            pass
+    basis = json.dumps(
+        {
+            "prompt": (prompt or "").strip(),
+            "lyrics": (lyrics or "").strip(),
+            "voice_preset": preset_sig,
+            "vocal_mode": (vocal_mode or "auto").strip().lower(),
+            "duration": int(round(float(duration_seconds))),
+            "engine": (engine or "").strip().lower(),
+            "audio_format": (audio_format or "mp3").strip().lower(),
+            "language": (language or "hi").strip().lower(),
+            "seed": int(seed),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(basis.encode("utf-8")).hexdigest()[:32]
+
+
+def _get_cached_song_entry(cache_key: str) -> dict[str, Any] | None:
+    if not cache_key:
+        return None
+    with _SONG_CACHE_LOCK:
+        mem_entry = _SONG_CACHE.get(cache_key)
+        if mem_entry:
+            audio_file = Path(str(mem_entry.get("audio_path") or ""))
+            if audio_file.is_file() and audio_file.stat().st_size > 0:
+                return dict(mem_entry)
+            _SONG_CACHE.pop(cache_key, None)
+
+    manifest_path = songs_cache_dir() / f"{cache_key}.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if isinstance(payload, dict):
+            audio_file = Path(str(payload.get("audio_path") or ""))
+            if audio_file.is_file() and audio_file.stat().st_size > 0:
+                with _SONG_CACHE_LOCK:
+                    _SONG_CACHE[cache_key] = dict(payload)
+                return dict(payload)
+    except Exception:
+        pass
+    return None
+
+
+def _store_cached_song_entry(
+    cache_key: str,
+    *,
+    audio_path: Path,
+    engine: str,
+    space_id: str,
+    model: str,
+    audio_format: str,
+    duration_seconds: float,
+) -> Path:
+    if not cache_key or not audio_path.is_file() or audio_path.stat().st_size == 0:
+        return audio_path
+    try:
+        cache_dir = songs_cache_dir()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        ext = audio_path.suffix or f".{(audio_format or 'mp3').strip().lower()}"
+        cached_audio = cache_dir / f"{cache_key}{ext}"
+        if audio_path.resolve() != cached_audio.resolve():
+            shutil.copy2(audio_path, cached_audio)
+        entry = {
+            "cache_key": cache_key,
+            "audio_path": str(cached_audio),
+            "engine": engine,
+            "space_id": space_id,
+            "model": model,
+            "audio_format": audio_format,
+            "duration_seconds": float(duration_seconds),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        manifest_path = cache_dir / f"{cache_key}.json"
+        manifest_path.write_text(json.dumps(entry, indent=2), encoding="utf-8")
+        with _SONG_CACHE_LOCK:
+            _SONG_CACHE[cache_key] = entry
+            if len(_SONG_CACHE) > _MAX_SONG_CACHE_ENTRIES:
+                oldest_key = next(iter(_SONG_CACHE))
+                if oldest_key != cache_key:
+                    _SONG_CACHE.pop(oldest_key, None)
+        return cached_audio
+    except Exception:
+        return audio_path
+
+
 def extract_clean_vocals_only(
     input_path: Path,
     *,
@@ -1573,10 +1876,17 @@ def _to_gradio_file_arg(ref_url: str) -> Any:
 _STRUCTURAL_BRACKET_RE = re.compile(
     r"^(?:intro|start|outro|bridge|pre-chorus|chorus|verse(?:\s*\d+)?|mukhda(?:\s*\d+)?|"
     r"antara(?:\s*\d+)?|stanza(?:\s*\d+)?|stotra(?:\s*\d+)?|mantra(?:\s*\d+)?|"
-    r"doha(?:\s*\d+)?|chaupai(?:\s*\d+)?|male|female|instrumental|"
-    r"(?:verse|chorus|mukhda|antara|stanza)\s*-\s*(?:male|female))$",
+    r"doha(?:\s*\d+)?|chaupai(?:\s*\d+)?|male|female|duet|instrumental|"
+    r"(?:verse|chorus|mukhda|antara|stanza)\s*-\s*(?:male|female|duet))$",
     flags=re.IGNORECASE,
 )
+
+
+def _normalize_archaic_hindi_clusters(text: str) -> str:
+    """Normalize archaic Awadhi/Hindi clusters for clear neural vocal articulation."""
+    if not text:
+        return text
+    return text.replace("उँ", "ऊँ").replace("हृदयं", "हृदयम")
 
 
 def strip_descriptive_bracket_instructions(lyrics: str) -> str:
@@ -1800,7 +2110,11 @@ def apply_duet_section_tags(lyrics: str) -> str:
         else:
             tag = "[verse - female]"
 
-        if re.fullmatch(r"\[(?:verse|chorus|stanza)(?:\s*\d+)?\]", first_line, flags=re.IGNORECASE):
+        if re.fullmatch(
+            r"\[(?:verse|chorus|stanza|mukhda|antara|doha|chaupai|stotra|mantra|start)(?:\s*\d+)?\]",
+            first_line,
+            flags=re.IGNORECASE,
+        ):
             body = "\n".join(stanza_lines[1:]).strip()
             tagged.append(f"{tag}\n{body}" if body else tag)
         else:
@@ -1810,23 +2124,52 @@ def apply_duet_section_tags(lyrics: str) -> str:
     return "\n\n".join(tagged)
 
 
+_OPENING_SECTION_MARKER_RE = re.compile(
+    r"^\[(?:intro|start|verse|chorus|mukhda|antara|stanza|stotra|mantra|doha|chaupai)(?:\s*\d+)?\]$",
+    flags=re.IGNORECASE,
+)
+
+
 def prepare_bhajan_lyrics(
     lyrics: str,
     *,
     vocal_mode: str = "auto",
     use_native_hindi: bool = True,
 ) -> str:
-    """Strip descriptive brackets, add breath commas, duet tags, [intro] padding, and Hinglish fallback."""
+    """Strip [intro], normalize archaic clusters, enforce opening [verse - <vocal>], and Hinglish fallback."""
     cleaned = strip_descriptive_bracket_instructions(lyrics)
     if not cleaned or _is_instrumental_request(vocal_mode, cleaned):
         return cleaned
 
-    prepared = _add_hindi_breath_commas(cleaned)
-    if vocal_mode == "duet":
-        prepared = apply_duet_section_tags(prepared)
+    normalized = _normalize_archaic_hindi_clusters(cleaned)
+    prepared = _add_hindi_breath_commas(normalized)
+    # Strip standalone [intro] markers so generation enters vocals immediately without long silent/instrumental intros.
+    prepared = re.sub(r"(?im)^\s*\[intro\]\s*\n*", "", prepared).strip()
+    if not prepared:
+        return prepared
 
-    if not re.match(r"^\s*\[intro\]\b", prepared, flags=re.IGNORECASE):
-        prepared = f"[intro]\n\n{prepared}"
+    stanzas = [blk.strip() for blk in re.split(r"\n\s*\n+", prepared) if blk.strip()]
+    has_explicit_voice_tag = bool(
+        re.search(r"\[[^\]]*\b(?:male|female|duet)\b[^\]]*\]", prepared, flags=re.IGNORECASE)
+    )
+    if vocal_mode == "duet" and not has_explicit_voice_tag and len(stanzas) >= 2:
+        prepared = apply_duet_section_tags(prepared)
+        prepared = re.sub(r"(?im)^\s*\[intro\]\s*\n*", "", prepared).strip()
+    elif not (vocal_mode == "duet" and has_explicit_voice_tag):
+        target_marker = (
+            f"[verse - {vocal_mode}]"
+            if vocal_mode in ("male", "female", "duet")
+            else "[verse]"
+        )
+        lines = prepared.splitlines()
+        first_line = lines[0].strip() if lines else ""
+        if first_line and _OPENING_SECTION_MARKER_RE.fullmatch(first_line):
+            rest = "\n".join(lines[1:]).lstrip("\n")
+            prepared = f"{target_marker}\n{rest}" if rest else target_marker
+        elif first_line and not re.fullmatch(
+            r"\[[^\]]*\b(?:male|female|duet)\b[^\]]*\]", first_line, flags=re.IGNORECASE
+        ):
+            prepared = f"{target_marker}\n{prepared}"
 
     if not use_native_hindi:
         prepared = devanagari_to_hinglish(prepared)
@@ -1843,7 +2186,7 @@ def compose_song_prompt(
     vocal_direction: str | None = None,
     use_voice_continuation: bool = False,
 ) -> str:
-    """Combine caption, strict vocal mode, voice continuation, and classical North Indian bhajan conditioning."""
+    """Combine caption, strict vocal mode, short pickup/articulation directives, and classical bhajan tags."""
     prompt = devanagari_to_hinglish((caption or "").strip())
     vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=lyrics)
     vocal = (vocal_style or "").strip()
@@ -1861,14 +2204,23 @@ def compose_song_prompt(
     if not instrumental and vocal_mode in VOCAL_MODE_RULES:
         rule = VOCAL_MODE_RULES[vocal_mode]
         if rule["positive"].lower() not in prompt.lower():
-            prompt = f"{prompt.rstrip('.')}. {rule['positive']}." if prompt else f"{rule['positive']}."
-        if hindi_or_sanatan and "ramcharitmanas chaupai kirtan" not in prompt.lower():
-            prompt = f"{prompt.rstrip('.')}. {INDIAN_ACOUSTIC_BHAJAN_TAGS}."
-        if rule["prompt_avoid"] not in prompt.lower():
-            prompt = f"{prompt.rstrip('.')}. {rule['prompt_avoid']}."
-    elif not instrumental and hindi_or_sanatan:
-        if "ramcharitmanas chaupai kirtan" not in prompt.lower():
-            prompt = f"{prompt.rstrip('.')}. {INDIAN_ACOUSTIC_BHAJAN_TAGS}." if prompt else f"{INDIAN_ACOUSTIC_BHAJAN_TAGS}."
+            if vocal_mode == "male":
+                prompt = f"{rule['positive']}. {prompt}" if prompt else f"{rule['positive']}."
+            else:
+                prompt = f"{prompt.rstrip('.')}. {rule['positive']}." if prompt else f"{rule['positive']}."
+        if SHORT_INTRO_PICKUP_DIRECTIVE.lower() not in prompt.lower():
+            prompt = f"{prompt.rstrip('.')}. {SHORT_INTRO_PICKUP_DIRECTIVE}."
+        if hindi_or_sanatan and HINDI_ARTICULATION_DIRECTIVE.lower() not in prompt.lower():
+            prompt = f"{prompt.rstrip('.')}. {HINDI_ARTICULATION_DIRECTIVE}."
+    elif not instrumental:
+        if SHORT_INTRO_PICKUP_DIRECTIVE.lower() not in prompt.lower():
+            prompt = (
+                f"{prompt.rstrip('.')}. {SHORT_INTRO_PICKUP_DIRECTIVE}."
+                if prompt
+                else f"{SHORT_INTRO_PICKUP_DIRECTIVE}."
+            )
+        if hindi_or_sanatan and HINDI_ARTICULATION_DIRECTIVE.lower() not in prompt.lower():
+            prompt = f"{prompt.rstrip('.')}. {HINDI_ARTICULATION_DIRECTIVE}."
 
     if vocal and vocal.lower() not in prompt.lower():
         prompt = f"{prompt.rstrip('.')}. Vocal direction: {vocal}." if prompt else f"Vocal direction: {vocal}."
@@ -1877,6 +2229,14 @@ def compose_song_prompt(
 
     if style and style.lower() not in prompt.lower():
         prompt = f"{prompt.rstrip('.')}. Style: {style}." if prompt else f"Style: {style}."
+
+    if not instrumental:
+        if hindi_or_sanatan and "ramcharitmanas chaupai kirtan" not in prompt.lower():
+            prompt = f"{prompt.rstrip('.')}. {INDIAN_ACOUSTIC_BHAJAN_TAGS}."
+        if vocal_mode in VOCAL_MODE_RULES:
+            avoid = VOCAL_MODE_RULES[vocal_mode]["prompt_avoid"]
+            if avoid.lower() not in prompt.lower():
+                prompt = f"{prompt.rstrip('.')}. {avoid}."
 
     if use_voice_continuation and not instrumental and VOICE_CONTINUATION_PREFIX.lower() not in prompt.lower():
         prompt = f"{VOICE_CONTINUATION_PREFIX}, {prompt}" if prompt else VOICE_CONTINUATION_PREFIX
@@ -2185,6 +2545,8 @@ def build_generation_args(
                 "audio2audio",
                 "melody_audio",
                 "src_audio",
+                "source_audio",
+                "reference",
             )
             or (
                 (component_lower == "audio" or "filepath" in py_type)
@@ -2359,6 +2721,50 @@ def create_gradio_client(
             kwargs["hf_token"] = token
 
     return Client(resolved_space, **kwargs)
+
+
+def _inspect_live_client_api_info(
+    client: Any,
+    fallback_api_info: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Inspect a connected Gradio Client via view_api(return_format='dict') for exact parameter names."""
+    view_fn = getattr(client, "view_api", None)
+    if not callable(view_fn):
+        return fallback_api_info
+
+    try:
+        viewed = view_fn(return_format="dict")
+    except TypeError:
+        try:
+            viewed = view_fn()
+        except Exception:
+            return fallback_api_info
+    except Exception:
+        return fallback_api_info
+
+    if not isinstance(viewed, dict):
+        return fallback_api_info
+    viewed_named = viewed.get("named_endpoints")
+    if not isinstance(viewed_named, dict) or not viewed_named:
+        return fallback_api_info
+
+    has_valid_endpoint = any(
+        isinstance(details, dict)
+        and isinstance(details.get("parameters"), list)
+        and any(isinstance(p, dict) and (p.get("parameter_name") or p.get("label")) for p in details["parameters"])
+        for details in viewed_named.values()
+    )
+    if not has_valid_endpoint:
+        return fallback_api_info
+
+    if isinstance(fallback_api_info, dict):
+        merged = dict(fallback_api_info)
+        base_named = merged.get("named_endpoints")
+        merged_named = dict(base_named) if isinstance(base_named, dict) else {}
+        merged_named.update(viewed_named)
+        merged["named_endpoints"] = merged_named
+        return merged
+    return viewed
 
 
 def inspect_hf_space_endpoints(space_id: str | None = None, hf_token: str | None = None) -> dict[str, Any]:
@@ -2866,14 +3272,15 @@ def _submit_on_candidate_list(
     hf_token: str | None = None,
     exclude_pairs: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
-    """Submit a generation job to the first working (Space, token) from candidates/HF_TOKENS."""
+    """Submit a generation job to the first working (Space, token) from up to 2 candidate Spaces."""
+    capped_candidates = list(candidates)[:_MAX_SPACE_ATTEMPTS]
     tokens = hf_tokens_list(hf_token)
     token_count = len(tokens)
     last_exc: Exception | None = None
     tried = exclude_pairs or set()
 
-    for idx in range(start_index, len(candidates)):
-        candidate = candidates[idx]
+    for idx in range(start_index, len(capped_candidates)):
+        candidate = capped_candidates[idx]
         tok_start = start_token_index if idx == start_index else 0
         ordered_tokens = _ordered_indexed_tokens(tokens, start_token_index=tok_start)
         for tok_idx, tok in ordered_tokens:
@@ -2881,13 +3288,19 @@ def _submit_on_candidate_list(
                 continue
             client = None
             try:
-                api_info = fetch_gradio_api_info(space_id=candidate, hf_token=tok, timeout=20.0)
-                args, metadata = build_generation_args(api_info, **request_params)
-                api_name = metadata["api_name"]
+                raw_api_info = fetch_gradio_api_info(space_id=candidate, hf_token=tok, timeout=20.0)
+                pre_schema = parse_generation_schema(
+                    raw_api_info,
+                    vocal_style=request_params.get("vocal_direction") or request_params.get("vocal_style"),
+                    lyrics=request_params.get("lyrics", ""),
+                )
                 already_initialized = is_space_already_initialized(space_id=candidate, hf_token=tok)
-                use_download = False if api_name == "/generate_audio" else None
+                use_download = False if pre_schema["api_name"] == "/generate_audio" else None
 
                 client = create_gradio_client(space_id=candidate, hf_token=tok, download_files=use_download)
+                api_info = _inspect_live_client_api_info(client, raw_api_info) or raw_api_info
+                args, metadata = build_generation_args(api_info, **request_params)
+                api_name = metadata["api_name"]
                 init_status = ""
                 if not already_initialized:
                     try:
@@ -2961,12 +3374,13 @@ def _execute_single_chunk_with_failover(
     work_dir: Path,
     on_progress: Any = None,
 ) -> tuple[Path, str, str]:
-    """Generate one audio chunk sequentially, rotating tokens/Spaces on quota or runtime error."""
+    """Generate one audio chunk sequentially, rotating tokens across up to 2 Spaces on error."""
+    capped_candidates = list(candidates)[:_MAX_SPACE_ATTEMPTS]
     tokens = hf_tokens_list(hf_token)
     token_count = len(tokens)
     last_error = "No working music Space could complete this chunk."
 
-    for candidate in candidates:
+    for candidate in capped_candidates:
         for tok_idx, tok in _ordered_indexed_tokens(tokens):
             token_label = _token_label(tok_idx if token_count else None, token_count)
             client = None
@@ -2977,13 +3391,19 @@ def _execute_single_chunk_with_failover(
                     except TypeError:
                         on_progress(candidate, None)
 
-                api_info = fetch_gradio_api_info(space_id=candidate, hf_token=tok, timeout=20.0)
-                args, metadata = build_generation_args(api_info, **request_params)
-                api_name = metadata["api_name"]
+                raw_api_info = fetch_gradio_api_info(space_id=candidate, hf_token=tok, timeout=20.0)
+                pre_schema = parse_generation_schema(
+                    raw_api_info,
+                    vocal_style=request_params.get("vocal_direction") or request_params.get("vocal_style"),
+                    lyrics=request_params.get("lyrics", ""),
+                )
                 already_initialized = is_space_already_initialized(space_id=candidate, hf_token=tok)
-                use_download = False if api_name == "/generate_audio" else None
+                use_download = False if pre_schema["api_name"] == "/generate_audio" else None
 
                 client = create_gradio_client(space_id=candidate, hf_token=tok, download_files=use_download)
+                api_info = _inspect_live_client_api_info(client, raw_api_info) or raw_api_info
+                args, metadata = build_generation_args(api_info, **request_params)
+                api_name = metadata["api_name"]
                 if not already_initialized:
                     try:
                         initialize_hf_space_service(client, api_info, model=metadata["model"])
@@ -3031,6 +3451,22 @@ def _execute_single_chunk_with_failover(
     raise RuntimeError(last_error)
 
 
+def _should_apply_seed_vc(
+    request_params: dict[str, Any] | None,
+    *,
+    engine: str | None = None,
+    vocal_mode: str | None = None,
+) -> bool:
+    if not isinstance(request_params, dict):
+        return False
+    resolved_mode = (vocal_mode or request_params.get("vocal_direction") or "").strip().lower()
+    if resolved_mode == "instrumental":
+        return False
+    if (engine or "").strip().lower() == "musicgen-instrumental":
+        return False
+    return bool(request_params.get("use_voice_continuation")) and bool(request_params.get("ref_audio"))
+
+
 def _run_multichunk_job_worker(
     job_id: str,
     *,
@@ -3042,6 +3478,9 @@ def _run_multichunk_job_worker(
     hf_token: str | None,
     vocal_mode: str = "male",
     auto_vocal_guide: bool = False,
+    cache_key: str | None = None,
+    engine: str = "acestep-v15",
+    total_duration_seconds: float = 0.0,
 ) -> None:
     """Background worker that generates multi-part chunks sequentially and crossfade-stitches them."""
     work_dir = Path(tempfile.mkdtemp(prefix=f"sanatan-song-{job_id}-"))
@@ -3049,6 +3488,7 @@ def _run_multichunk_job_worker(
     total_parts = len(chunks)
     last_space = candidates[0] if candidates else DEFAULT_HF_SONGS_SPACE
     last_model = base_request_params.get("model", "acestep-v15-turbo")
+    use_seed_vc = _should_apply_seed_vc(base_request_params, engine=engine, vocal_mode=vocal_mode)
 
     try:
         for chunk in chunks:
@@ -3102,12 +3542,26 @@ def _run_multichunk_job_worker(
                         rec["updated_at"] = time.time()
 
             chunk_path, used_space, used_model = _execute_single_chunk_with_failover(
-                candidates=candidates,
+                candidates=candidates[:_MAX_SPACE_ATTEMPTS],
                 request_params=chunk_params,
                 hf_token=hf_token,
                 work_dir=work_dir,
                 on_progress=_update_part_progress,
             )
+            if use_seed_vc:
+                with _JOBS_LOCK:
+                    rec = _SONGS_JOBS.get(job_id)
+                    if rec is not None:
+                        rec["progress_message"] = f"Converting part {part_num} of {total_parts} singer voice with Seed-VC..."
+                        rec["updated_at"] = time.time()
+                converted_chunk = apply_seed_vc_voice_conversion(
+                    chunk_path,
+                    target_ref_audio=str(base_request_params["ref_audio"]),
+                    output_dir=work_dir,
+                    hf_token=hf_token,
+                )
+                if converted_chunk is not None:
+                    chunk_path = converted_chunk
             chunk_files.append(chunk_path)
             last_space = used_space
             last_model = used_model
@@ -3125,6 +3579,16 @@ def _run_multichunk_job_worker(
             target_format=target_format,
             crossfade_seconds=CROSSFADE_SECONDS,
         )
+        if cache_key:
+            final_path = _store_cached_song_entry(
+                cache_key,
+                audio_path=final_path,
+                engine=engine,
+                space_id=last_space,
+                model=last_model,
+                audio_format=target_format,
+                duration_seconds=total_duration_seconds or sum(float(c["duration_seconds"]) for c in chunks),
+            )
         audio_url = "/api/songs/audio?" + urlencode({"job_id": job_id})
         with _JOBS_LOCK:
             record = _SONGS_JOBS.get(job_id)
@@ -3189,7 +3653,7 @@ def submit_hf_song_job(
 ) -> dict[str, Any]:
     """Submit a song generation job (auto lyrics-fit duration, Hindi guide ref_audio, single-pass or macro-sections)."""
     resolved_engine = resolve_engine_id(engine or model)
-    candidates = songs_space_candidates(space_id, engine=resolved_engine)
+    candidates = songs_space_candidates(space_id, engine=resolved_engine)[:_MAX_SPACE_ATTEMPTS]
     enforced_language = (language or "hi").strip() or "hi"
     cleaned_input_lyrics = strip_descriptive_bracket_instructions(lyrics)
     vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=cleaned_input_lyrics)
@@ -3218,6 +3682,79 @@ def submit_hf_song_job(
     explicit_ref_disabled = (ref_audio or "").strip().lower() in ("none", "off", "disable", "disabled")
     resolved_ref = resolve_ref_audio_url(ref_audio, vocal_mode=vocal_mode)
     explicit_voice_clone_selected = bool(resolved_ref)
+
+    canonical_prompt = compose_song_prompt(
+        caption,
+        vocal_style=vocal_style,
+        music_style=music_style,
+        language=enforced_language,
+        lyrics=source_lyrics,
+        vocal_direction=vocal_direction,
+        use_voice_continuation=explicit_voice_clone_selected,
+    )
+    cache_key = build_song_cache_key(
+        prompt=canonical_prompt,
+        lyrics=prepare_bhajan_lyrics(source_lyrics, vocal_mode=vocal_mode, use_native_hindi=True),
+        voice_preset=(resolved_ref or ref_audio or vocal_mode),
+        vocal_mode=vocal_mode,
+        duration_seconds=resolved_duration,
+        engine=resolved_engine,
+        audio_format=audio_format,
+        language=enforced_language,
+        seed=fixed_seed,
+    )
+    cached_entry = _get_cached_song_entry(cache_key)
+    if cached_entry is not None:
+        job_id = f"hf-{uuid4().hex}"
+        now = time.time()
+        audio_url = "/api/songs/audio?" + urlencode({"job_id": job_id})
+        with _JOBS_LOCK:
+            _prune_old_jobs_locked(now)
+            _SONGS_JOBS[job_id] = {
+                "job_id": job_id,
+                "multichunk": False,
+                "gradio_job": None,
+                "client": None,
+                "engine": resolved_engine,
+                "space_id": cached_entry.get("space_id") or (candidates[0] if candidates else DEFAULT_HF_SONGS_SPACE),
+                "candidate_spaces": candidates,
+                "candidate_index": 0,
+                "token_index": None,
+                "token_count": 0,
+                "active_token": "[Local Cache]",
+                "model": cached_entry.get("model") or engine_cfg["default_model"],
+                "audio_format": cached_entry.get("audio_format") or audio_format,
+                "duration_seconds": float(resolved_duration),
+                "current_part": 1,
+                "total_parts": len(chunks),
+                "progress_message": "Loaded from local song cache (0 HF tokens used).",
+                "queue_position": None,
+                "created_at": now,
+                "updated_at": now,
+                "status": "succeeded",
+                "error": "",
+                "audio_path": cached_entry["audio_path"],
+                "audio_url": audio_url,
+                "cached": True,
+            }
+        return {
+            "job_id": job_id,
+            "status": "succeeded",
+            "queue_position": None,
+            "current_part": 1,
+            "total_parts": len(chunks),
+            "progress_message": "Loaded from local song cache (0 HF tokens used).",
+            "active_token": "[Local Cache]",
+            "token_index": None,
+            "token_count": 0,
+            "duration_seconds": float(resolved_duration),
+            "vocal_guide_generated": False,
+            "audio_url": audio_url,
+            "cached": True,
+            "engine": resolved_engine,
+            "provider": HF_PROVIDER_NAME,
+        }
+
     should_synthesize_guide = (
         resolved_ref is None
         and not explicit_ref_disabled
@@ -3282,6 +3819,8 @@ def submit_hf_song_job(
                 "error": "",
                 "audio_path": None,
                 "audio_url": None,
+                "cache_key": cache_key,
+                "cached": False,
             }
 
         worker = threading.Thread(
@@ -3296,6 +3835,9 @@ def submit_hf_song_job(
                 "hf_token": hf_token,
                 "vocal_mode": vocal_mode,
                 "auto_vocal_guide": should_synthesize_guide,
+                "cache_key": cache_key,
+                "engine": resolved_engine,
+                "total_duration_seconds": float(resolved_duration),
             },
             daemon=True,
         )
@@ -3353,6 +3895,7 @@ def submit_hf_song_job(
             "active_token": token_label,
             "tried_pairs": {(int(submission["candidate_index"]), token_idx)},
             "request_params": single_params,
+            "vocal_mode": vocal_mode,
             "explicit_hf_token": hf_token,
             "hf_token": submission.get("hf_token_used") or hf_token_value(hf_token),
             "api_info": submission["api_info"],
@@ -3373,6 +3916,8 @@ def submit_hf_song_job(
             "error": "",
             "audio_path": None,
             "audio_url": None,
+            "cache_key": cache_key,
+            "cached": False,
         }
 
     return {
@@ -3458,6 +4003,7 @@ def _job_response_dict(record: dict[str, Any], *, queue_position: int | None = N
         "token_count": record.get("token_count", 0),
         "engine": record.get("engine"),
         "space_id": record.get("space_id"),
+        "cached": bool(record.get("cached", False)),
         "error": record["error"],
         "audio_url": record["audio_url"],
         "duration_seconds": record["duration_seconds"],
@@ -3480,8 +4026,12 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
         api_name = record.get("api_name") or "/generation_wrapper"
         generation_args = record.get("generation_args")
         model = record.get("model")
+        engine = record.get("engine")
+        vocal_mode = record.get("vocal_mode")
+        duration_seconds = float(record.get("duration_seconds") or 0.0)
+        cache_key = record.get("cache_key")
         space_id = record.get("space_id")
-        candidate_spaces = record.get("candidate_spaces") or ([space_id] if space_id else [])
+        candidate_spaces = list(record.get("candidate_spaces") or ([space_id] if space_id else []))[:_MAX_SPACE_ATTEMPTS]
         candidate_index = int(record.get("candidate_index", 0))
         token_zero_index = int(record.get("token_zero_index", 0))
         tried_pairs = set(record.get("tried_pairs") or {(candidate_index, token_zero_index)})
@@ -3505,11 +4055,35 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
             )
             if resolved_path is not None:
                 _record_token_event(hf_token, ok=True, space_id=str(space_id or ""))
+                if _should_apply_seed_vc(request_params, engine=engine, vocal_mode=vocal_mode):
+                    with _JOBS_LOCK:
+                        rec = _SONGS_JOBS.get(job_id)
+                        if rec is not None:
+                            rec["progress_message"] = "Converting vocals to selected singer voice with Seed-VC..."
+                            rec["updated_at"] = time.time()
+                    converted_path = apply_seed_vc_voice_conversion(
+                        resolved_path,
+                        target_ref_audio=str(request_params["ref_audio"]),
+                        output_dir=resolved_path.parent,
+                        hf_token=explicit_hf_token or hf_token,
+                    )
+                    if converted_path is not None:
+                        resolved_path = converted_path
                 mastered_path = apply_studio_mastering(
                     resolved_path,
                     output_dir=resolved_path.parent,
                     target_format=audio_format,
                 )
+                if cache_key:
+                    mastered_path = _store_cached_song_entry(
+                        str(cache_key),
+                        audio_path=mastered_path,
+                        engine=str(engine or ""),
+                        space_id=str(space_id or ""),
+                        model=str(model or ""),
+                        audio_format=audio_format,
+                        duration_seconds=duration_seconds,
+                    )
                 audio_path = str(mastered_path)
                 final_status = "succeeded"
             else:

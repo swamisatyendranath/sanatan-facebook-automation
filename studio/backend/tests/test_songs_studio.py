@@ -242,6 +242,15 @@ class SongsStudioUnitTests(unittest.TestCase):
             songs_studio._SONGS_JOBS.clear()
         with songs_studio._TOKEN_STATS_LOCK:
             songs_studio._TOKEN_STATS.clear()
+        with songs_studio._SONG_CACHE_LOCK:
+            songs_studio._SONG_CACHE.clear()
+
+        self._cache_tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._cache_tmpdir.cleanup)
+        self._cache_env_patch = patch.dict(os.environ, {"SONGS_CACHE_DIR": self._cache_tmpdir.name}, clear=False)
+        self._cache_env_patch.start()
+        self.addCleanup(self._cache_env_patch.stop)
+
         self._guide_patch = patch("app.songs_studio.synthesize_hindi_vocal_guide", return_value=None)
         self._guide_patch.start()
         self._guide_patch_active = True
@@ -252,6 +261,11 @@ class SongsStudioUnitTests(unittest.TestCase):
         self._sep_patch_active = True
         self.addCleanup(self._stop_sep_patch)
 
+        self._seed_vc_patch = patch("app.songs_studio.apply_seed_vc_voice_conversion", return_value=None)
+        self._seed_vc_patch.start()
+        self._seed_vc_patch_active = True
+        self.addCleanup(self._stop_seed_vc_patch)
+
     def _stop_guide_patch(self):
         if getattr(self, "_guide_patch_active", False):
             self._guide_patch.stop()
@@ -261,6 +275,11 @@ class SongsStudioUnitTests(unittest.TestCase):
         if getattr(self, "_sep_patch_active", False):
             self._sep_patch.stop()
             self._sep_patch_active = False
+
+    def _stop_seed_vc_patch(self):
+        if getattr(self, "_seed_vc_patch_active", False):
+            self._seed_vc_patch.stop()
+            self._seed_vc_patch_active = False
 
     def test_fetch_gradio_api_info_passes_hf_token_only_when_set(self):
         captured_headers = []
@@ -304,7 +323,7 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertIn(songs_studio.VOCAL_MODE_RULES["male"]["positive"], args[4])
         self.assertIn("Warm Indian male lead vocal", args[4])
         self.assertIn("Traditional temple bhajan with harmonium and tabla", args[4])
-        self.assertEqual(args[5], f"[intro]\n\n{hindi_lyrics}")
+        self.assertEqual(args[5], "[verse - male]\nॐ नमः शिवाय, हर हर महादेव\n[Antara]\nकैलाश वासी भोलेनाथ")
         self.assertEqual(args[7], "hi")
         self.assertIsNone(args[8])
         self.assertEqual(args[9], 240.0)
@@ -637,7 +656,7 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertEqual(meta["api_name"], "/__call__")
         self.assertEqual(args[0], 90.0)
         self.assertIn("Warm Indian male lead vocal", args[1])
-        self.assertEqual(args[2], "[intro]\n\nhar har mahaadev")
+        self.assertEqual(args[2], "[verse - male]\nhar har mahaadev")
         self.assertEqual(args[3], 60)
 
     def test_build_generation_args_supports_kiku_v15_song_and_instrumental_endpoints(self):
@@ -677,7 +696,7 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertEqual(song_meta["api_name"], "/song")
         self.assertIn(songs_studio.VOCAL_MODE_RULES["male"]["positive"], song_args[0])
         self.assertIn("Warm Indian male lead vocal", song_args[0])
-        self.assertEqual(song_args[1], "[intro]\n\nॐ नमः शिवाय")
+        self.assertEqual(song_args[1], "[verse - male]\nॐ नमः शिवाय")
         self.assertEqual(song_meta["language"], "Hindi")
         self.assertEqual(song_args[2], 180.0)
         self.assertEqual(song_args[3], -1)
@@ -910,7 +929,7 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertIn("western accent, Bollywood pop, breathy ballad, mumbling, long instrumental solo", male_args[-1])
             self.assertIsInstance(male_args[8], dict)
             self.assertEqual(male_args[8]["url"], "https://cdn.example.com/male-bhajan.wav")
-            self.assertEqual(male_args[5], "[intro]\n\nमंगल भवन अमंगल हारी,\nद्रवहु सुदसरथ अजिर बिहारी,")
+            self.assertEqual(male_args[5], "[verse - male]\nमंगल भवन अमंगल हारी,\nद्रवहु सुदसरथ अजिर बिहारी,")
             self.assertTrue(male_meta["native_hindi"])
 
             # 2. Strict female + DEFAULT_INDIAN_FEMALE_REF_AUDIO_URL
@@ -943,7 +962,7 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertEqual(duet_args[8]["url"], "https://cdn.example.com/custom-jugalbandi.mp3")
             self.assertEqual(
                 duet_args[5],
-                "[intro]\n\n[verse - male]\nसिया राम जय जय राम\n\n[chorus - female]\nपावन नाम तुम्हारा राम",
+                "[verse - male]\nसिया राम जय जय राम\n\n[chorus - female]\nपावन नाम तुम्हारा राम",
             )
 
             # 4. Explicit [male]/[female] tags preserved strictly in duet mode + explicit 'none' disables ref_audio
@@ -959,7 +978,7 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertIsNone(explicit_duet_args[8])
             self.assertEqual(
                 explicit_duet_args[5],
-                "[intro]\n\n[male]\nबोलो श्री राम\n\n[female]\nजय जय सिया राम",
+                "[male]\nबोलो श्री राम\n\n[female]\nजय जय सिया राम",
             )
 
         # 5. acestep-v15 Space candidates never silently cross-fallback to DiffRhythm2
@@ -982,7 +1001,8 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertIn("जय हनुमान ज्ञान गुन सागर", stripped)
 
         prepared = songs_studio.prepare_bhajan_lyrics(dirty_lyrics, vocal_mode="male", use_native_hindi=True)
-        self.assertTrue(prepared.startswith("[intro]\n\n"))
+        self.assertTrue(prepared.startswith("[verse - male]\n"))
+        self.assertNotIn("[intro]", prepared.lower())
         self.assertNotIn("slow warm bansuri", prepared)
 
         # Short lyrics clamp to 45s minimum; 10 lines -> 87s; 0/'auto'/None all compute dynamically.
@@ -1659,6 +1679,316 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertTrue(out_path and out_path.is_file())
             self.assertTrue(any("-ac" in c and "1" in c and "-ar" in c and "44100" in c for c in ffmpeg_cmds))
             self.assertFalse(any(songs_studio.VOCAL_ISOLATION_FFMPEG_FILTER in " ".join(c) for c in ffmpeg_cmds))
+
+    def test_seed_vc_conversion_runs_for_saved_preset_and_falls_back_across_spaces(self):
+        self._stop_seed_vc_patch()
+        kiku_song_info = {
+            "named_endpoints": {
+                "/song": {
+                    "parameters": [
+                        {"label": "Style", "parameter_name": "style", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Length (-1 lets the model choose)", "parameter_name": "duration", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Seed", "parameter_name": "seed", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Tempo, key and metre (JSON, optional)", "parameter_name": "meta_json", "python_type": {"type": "str"}, "component": "Textbox"},
+                    ],
+                    "returns": [{"label": "Status", "component": "Textbox"}, {"label": "Song", "component": "Audio"}],
+                }
+            }
+        }
+        seed_vc_info = {
+            "named_endpoints": {
+                "/predict_1": {
+                    "parameters": [
+                        {"label": "Source Audio / 源音频", "parameter_name": "source_audio_path", "python_type": {"type": "filepath"}, "component": "Audio"},
+                        {"label": "Reference Audio / 参考音频", "parameter_name": "target_audio_path", "python_type": {"type": "filepath"}, "component": "Audio"},
+                        {"label": "Diffusion Steps / 扩散步数", "parameter_name": "diffusion_steps", "parameter_default": 10, "python_type": {"type": "float"}, "component": "Slider"},
+                        {"label": "Length Adjust / 长度调整", "parameter_name": "length_adjust", "parameter_default": 1.0, "python_type": {"type": "float"}, "component": "Slider"},
+                        {"label": "Inference CFG Rate", "parameter_name": "inference_cfg_rate", "parameter_default": 0.7, "python_type": {"type": "float"}, "component": "Slider"},
+                        {"label": "Use F0 conditioned model / 启用F0输入", "parameter_name": "f0_condition", "parameter_default": False, "python_type": {"type": "bool"}, "component": "Checkbox"},
+                        {"label": "Auto F0 adjust / 自动F0调整", "parameter_name": "auto_f0_adjust", "parameter_default": True, "python_type": {"type": "bool"}, "component": "Checkbox"},
+                        {"label": "Pitch shift / 音调变换", "parameter_name": "pitch_shift", "parameter_default": 0, "python_type": {"type": "float"}, "component": "Slider"},
+                    ],
+                    "returns": [{"label": "Stream Output Audio", "component": "Audio"}, {"label": "Full Output Audio", "component": "Audio"}],
+                }
+            }
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bank_dir = tmp / "voice_presets"
+            ref_wav = tmp / "chaupai_ref.wav"
+            ref_wav.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt chaupai-ref")
+            raw_song = tmp / "ace_raw.wav"
+            raw_song.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt raw-ace")
+            stream_vc = tmp / "vc_stream.wav"
+            stream_vc.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt stream-partial")
+            full_vc = tmp / "vc_full.wav"
+            full_vc.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt seed-vc-converted-awadhi")
+
+            with patch.dict(os.environ, {"SONGS_VOICE_PRESETS_DIR": str(bank_dir), "GITHUB_TOKEN": ""}, clear=False):
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                    import base64
+                    wav_uri = "data:audio/wav;base64," + base64.b64encode(ref_wav.read_bytes()).decode("ascii")
+                    saved = songs_studio.save_voice_preset(name="Awadhi Chaupai Male", category="male", audio_base64=wav_uri)
+                preset_id = saved["preset"]["id"]
+
+                seed_vc_calls = []
+
+                class FakeJob:
+                    def __init__(self, space_id, tok):
+                        self.space_id = space_id
+                        self.tok = tok
+
+                    def status(self):
+                        return SimpleNamespace(code="COMPLETED", rank=None)
+
+                    def done(self):
+                        return True
+
+                    def result(self, timeout=None):
+                        if self.space_id == "Plachta/Seed-VC":
+                            raise RuntimeError("You have exceeded your ZeroGPU runs limit.")
+                        if self.space_id == "mmwmm/Seed-VC":
+                            return (str(stream_vc), str(full_vc))
+                        return ("ok", str(raw_song))
+
+                class FakeClient:
+                    def __init__(self, src, token=None, hf_token=None, **kwargs):
+                        self.src = src
+                        self.tok = token or hf_token
+
+                    def view_api(self, return_format="dict"):
+                        if "Seed-VC" in self.src:
+                            return seed_vc_info
+                        return kiku_song_info
+
+                    def submit(self, *args, api_name=None):
+                        if "Seed-VC" in self.src:
+                            seed_vc_calls.append((self.src, api_name, args))
+                        return FakeJob(self.src, self.tok)
+
+                    def close(self):
+                        pass
+
+                with patch.dict(os.environ, {"HF_TOKENS": "hf_vc1", "SEED_VC_SPACES": "Plachta/Seed-VC,mmwmm/Seed-VC"}, clear=False):
+                    with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                        with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                            with patch("app.songs_studio.fetch_gradio_api_info", return_value=kiku_song_info):
+                                with patch("gradio_client.Client", FakeClient):
+                                    job = songs_studio.submit_hf_song_job(
+                                        caption="Ramcharitmanas Chaupai",
+                                        lyrics="[Doha]\nबंदउँ गुरु पद कंज, कृपा सिंधु नर रूप हरि",
+                                        duration_seconds=90,
+                                        vocal_direction="male",
+                                        ref_audio=preset_id,
+                                        engine="acestep-v15",
+                                    )
+                                    polled = songs_studio.poll_hf_song_job(job["job_id"])
+                                    self.assertEqual(polled["status"], "succeeded")
+                                    data, media_type = songs_studio.read_hf_song_audio(job["job_id"])
+                                    self.assertEqual(media_type, "audio/wav")
+                                    self.assertIn(b"seed-vc-converted-awadhi", data)
+
+                                    self.assertEqual(len(seed_vc_calls), 2)
+                                    self.assertEqual(seed_vc_calls[0][0], "Plachta/Seed-VC")
+                                    self.assertEqual(seed_vc_calls[1][0], "mmwmm/Seed-VC")
+                                    ep_name, vc_args = seed_vc_calls[1][1], seed_vc_calls[1][2]
+                                    self.assertEqual(ep_name, "/predict_1")
+                                    self.assertEqual(vc_args[2], 25)
+                                    self.assertIs(vc_args[5], True)  # f0_condition=True
+                                    self.assertIs(vc_args[6], True)  # auto_f0_adjust=True
+                                    self.assertEqual(vc_args[7], 0)
+
+                                    # ref_audio="none" must NOT invoke Seed-VC
+                                    prev_vc_count = len(seed_vc_calls)
+                                    job_no_ref = songs_studio.submit_hf_song_job(
+                                        caption="Ramcharitmanas Chaupai",
+                                        lyrics="जय सिया राम",
+                                        duration_seconds=90,
+                                        vocal_direction="male",
+                                        ref_audio="none",
+                                        engine="acestep-v15",
+                                    )
+                                    polled_no_ref = songs_studio.poll_hf_song_job(job_no_ref["job_id"])
+                                    self.assertEqual(polled_no_ref["status"], "succeeded")
+                                    self.assertEqual(len(seed_vc_calls), prev_vc_count)
+
+    def test_view_api_schema_inspection_binds_dynamic_src_audio_parameter(self):
+        base_info = _sample_gradio_api_info()
+        # Simulate live Space view_api(return_format="dict") discovering src_audio not present in cached /gradio_api/info
+        dynamic_info = json.loads(json.dumps(base_info))
+        dynamic_info["named_endpoints"]["/generation_wrapper"]["parameters"].append(
+            {"label": "Source Audio", "parameter_name": "src_audio", "python_type": {"type": "filepath"}, "component": "Audio"}
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_mp3 = tmp / "dyn_out.mp3"
+            out_mp3.write_bytes(b"ID3\x03\x00view-api-dynamic")
+            custom_ref = tmp / "my_singer.wav"
+            custom_ref.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt singer")
+            captured = {}
+
+            class FakeJob:
+                def status(self):
+                    return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    return (None, None, None, None, None, None, None, None, [str(out_mp3)], "done")
+
+            class FakeClient:
+                def __init__(self, src, token=None, hf_token=None, **kwargs):
+                    self.src = src
+
+                def view_api(self, return_format="dict"):
+                    captured["view_api_format"] = return_format
+                    return dynamic_info
+
+                def submit(self, *args, api_name=None):
+                    captured["api_name"] = api_name
+                    captured["args"] = args
+                    return FakeJob()
+
+                def close(self):
+                    pass
+
+            with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                    with patch("app.songs_studio.fetch_gradio_api_info", return_value=base_info):
+                        with patch("gradio_client.Client", FakeClient):
+                            created = songs_studio.submit_hf_song_job(
+                                caption="Kashi Aarti",
+                                lyrics="हर हर गंगे",
+                                duration_seconds=90,
+                                ref_audio=str(custom_ref),
+                                vocal_direction="male",
+                            )
+                            self.assertEqual(captured.get("view_api_format"), "dict")
+                            self.assertEqual(len(captured["args"]), len(dynamic_info["named_endpoints"]["/generation_wrapper"]["parameters"]))
+                            src_audio_arg = captured["args"][-1]
+                            self.assertIsNotNone(src_audio_arg)
+                            self.assertIn(str(custom_ref), str(src_audio_arg))
+                            polled = songs_studio.poll_hf_song_job(created["job_id"])
+                            self.assertEqual(polled["status"], "succeeded")
+
+    def test_bhajan_lyrics_strip_intro_archaic_hindi_and_short_pickup_male_lock(self):
+        raw_doha = "[intro]\n\n[Doha]\nबंदउँ गुरु पद कंज, कृपा सिंधु नर रूप हरि।\nहृदयं पावन राम नाम॥"
+        male_prep = songs_studio.prepare_bhajan_lyrics(raw_doha, vocal_mode="male", use_native_hindi=True)
+        self.assertNotIn("[intro]", male_prep.lower())
+        self.assertTrue(male_prep.startswith("[verse - male]\nबंदऊँ गुरु पद कंज"))
+        self.assertIn("हृदयम", male_prep)
+
+        female_prep = songs_studio.prepare_bhajan_lyrics(raw_doha, vocal_mode="female", use_native_hindi=True)
+        self.assertTrue(female_prep.startswith("[verse - female]\nबंदऊँ"))
+
+        duet_prep = songs_studio.prepare_bhajan_lyrics("[Doha]\nबंदउँ गुरु पद कंज", vocal_mode="duet", use_native_hindi=True)
+        self.assertTrue(duet_prep.startswith("[verse - duet]\nबंदऊँ"))
+
+        prompt = songs_studio.compose_song_prompt(
+            "Ramcharitmanas bhajan",
+            vocal_direction="male",
+            language="hi",
+            lyrics=raw_doha,
+        )
+        self.assertTrue(
+            prompt.startswith(
+                "strictly solo deep Indian male baritone/tenor bhajan singer only, masculine chest voice, NO female vocals, NO soprano, NO duet"
+            )
+        )
+        self.assertIn(songs_studio.SHORT_INTRO_PICKUP_DIRECTIVE, prompt)
+        self.assertIn(songs_studio.HINDI_ARTICULATION_DIRECTIVE, prompt)
+
+        info = _sample_gradio_api_info()
+        _, meta = songs_studio.build_generation_args(
+            info,
+            caption="Ramcharitmanas bhajan",
+            lyrics=raw_doha,
+            duration_seconds=90,
+            language="hi",
+            vocal_direction="male",
+        )
+        for neg_tok in ("female vocals", "woman singing", "soprano", "high-pitched female voice", "duet"):
+            self.assertIn(neg_tok, meta["negative_prompt"].lower())
+
+    def test_song_cache_hits_on_identical_retry_and_caps_space_attempts_at_two(self):
+        info = _sample_gradio_api_info()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_mp3 = tmp / "cached_song.mp3"
+            out_mp3.write_bytes(b"ID3\x03\x00cache-reuse-audio")
+            client_spaces = []
+
+            class FakeJob:
+                def status(self):
+                    return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    return (None, None, None, None, None, None, None, None, [str(out_mp3)], "done")
+
+            class FakeClient:
+                def __init__(self, src, token=None, hf_token=None, **kwargs):
+                    client_spaces.append(src)
+
+                def submit(self, *args, api_name=None):
+                    return FakeJob()
+
+                def close(self):
+                    pass
+
+            with patch.dict(os.environ, {"HF_TOKENS": "hf_c1"}, clear=False):
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                    with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                        with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                            with patch("gradio_client.Client", FakeClient):
+                                job1 = songs_studio.submit_hf_song_job(
+                                    caption="Shiv Tandav",
+                                    lyrics="ॐ नमः शिवाय",
+                                    duration_seconds=90,
+                                    vocal_direction="male",
+                                )
+                                p1 = songs_studio.poll_hf_song_job(job1["job_id"])
+                                self.assertEqual(p1["status"], "succeeded")
+                                self.assertEqual(len(client_spaces), 1)
+
+                                # Identical retry returns immediately from local cache with zero HF calls.
+                                job2 = songs_studio.submit_hf_song_job(
+                                    caption="Shiv Tandav",
+                                    lyrics="ॐ नमः शिवाय",
+                                    duration_seconds=90,
+                                    vocal_direction="male",
+                                )
+                                self.assertEqual(job2["status"], "succeeded")
+                                self.assertTrue(job2["cached"])
+                                self.assertEqual(len(client_spaces), 1)
+                                data2, _ = songs_studio.read_hf_song_audio(job2["job_id"])
+                                self.assertEqual(data2, b"ID3\x03\x00cache-reuse-audio")
+
+            # Verify Space failover attempts are capped at 2 Spaces max even when 4 candidates exist.
+            attempted_failover_spaces = []
+
+            def failing_fetch(space_id=None, hf_token=None, timeout=15.0):
+                attempted_failover_spaces.append(space_id)
+                raise RuntimeError("Space unavailable")
+
+            with patch("app.songs_studio.fetch_gradio_api_info", side_effect=failing_fetch):
+                with self.assertRaises(RuntimeError):
+                    songs_studio._submit_on_candidate_list(
+                        ["owner/s1", "owner/s2", "owner/s3", "owner/s4"],
+                        request_params={
+                            "caption": "Test",
+                            "lyrics": "ॐ नमः शिवाय",
+                            "duration_seconds": 60,
+                        },
+                        hf_token="hf_c1",
+                    )
+            self.assertEqual(attempted_failover_spaces, ["owner/s1", "owner/s2"])
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
