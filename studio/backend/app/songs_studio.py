@@ -2491,15 +2491,16 @@ def _verify_non_silent_vocal_file(
     return True
 
 
-def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list[tuple[str, str, float]]:
-    """Split Devanagari lyrics cleanly by newline / । / ॥ with 250ms inter-line pauses."""
+def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list[tuple[str, str, float, bool]]:
+    """Split Devanagari lyrics cleanly by newline / । / ॥ with 120ms inter-line (300ms stanza) pauses."""
     tagged = apply_duet_section_tags(lyrics) if vocal_mode == "duet" else strip_descriptive_bracket_instructions(lyrics)
     if not tagged:
         return []
     tagged = _normalize_archaic_hindi_clusters(tagged)
     default_voice = EDGE_TTS_HINDI_FEMALE_VOICE if vocal_mode == "female" else EDGE_TTS_HINDI_MALE_VOICE
     current_voice = default_voice
-    parsed_lines: list[tuple[str, str, bool]] = []
+    current_is_chorus = False
+    parsed_lines: list[tuple[str, str, bool, bool]] = []
     pending_section_break = False
 
     for raw_line in tagged.splitlines():
@@ -2515,6 +2516,10 @@ def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list
                     current_voice = EDGE_TTS_HINDI_FEMALE_VOICE
                 elif "male" in low:
                     current_voice = EDGE_TTS_HINDI_MALE_VOICE
+            if any(tok in low for tok in ("chorus", "mukhda")):
+                current_is_chorus = True
+            elif any(tok in low for tok in ("verse", "doha", "chaupai", "antara", "stanza")):
+                current_is_chorus = False
             if parsed_lines and any(tok in low for tok in ("verse", "chorus", "mukhda", "antara", "doha", "chaupai", "male", "female")):
                 pending_section_break = True
             continue
@@ -2526,42 +2531,159 @@ def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list
             clauses = [spoken]
         for clause_idx, clause in enumerate(clauses):
             if parsed_lines and pending_section_break and clause_idx == 0:
-                prev_v, prev_t, _ = parsed_lines[-1]
-                parsed_lines[-1] = (prev_v, prev_t, True)
+                prev_v, prev_t, _, prev_ch = parsed_lines[-1]
+                parsed_lines[-1] = (prev_v, prev_t, True, prev_ch)
                 pending_section_break = False
-            parsed_lines.append((current_voice, clause, False))
+            parsed_lines.append((current_voice, clause, False, current_is_chorus))
 
     if not parsed_lines:
         return []
-    out: list[tuple[str, str, float]] = []
-    for idx, (voice, text, is_sec_break) in enumerate(parsed_lines):
+    out: list[tuple[str, str, float, bool]] = []
+    for idx, (voice, text, is_sec_break, is_chorus) in enumerate(parsed_lines):
         if idx == len(parsed_lines) - 1:
             pause_sec = 0.0
         elif is_sec_break:
-            pause_sec = 0.50
+            pause_sec = 0.30
         else:
-            pause_sec = 0.25
-        out.append((voice, text, pause_sec))
+            pause_sec = 0.12
+        out.append((voice, text, pause_sec, is_chorus))
     return out
 
 
+_CHAUPAI_PHRASE_PITCH_RATIOS = (1.022, 1.005, 1.015, 0.978)
+_FFMPEG_RUBBERBAND_CACHE: dict[str, bool] = {}
+
+
+def _has_ffmpeg_rubberband(ffmpeg_exe: str) -> bool:
+    cached = _FFMPEG_RUBBERBAND_CACHE.get(ffmpeg_exe)
+    if cached is not None:
+        return cached
+    try:
+        proc = subprocess.run([ffmpeg_exe, "-hide_banner", "-filters"], capture_output=True, text=True, timeout=10)
+        supported = "rubberband" in (proc.stdout or "").lower()
+    except Exception:
+        supported = False
+    _FFMPEG_RUBBERBAND_CACHE[ffmpeg_exe] = supported
+    return supported
+
+
+def _build_melodic_filter_nodes(
+    *,
+    input_pad: str,
+    output_pad: str,
+    tag_prefix: str,
+    phrase_pitch_ratio: float = 1.015,
+    is_chorus: bool = False,
+    use_rubberband: bool = False,
+    opening_ms: int = 0,
+    trailing_pause_sec: float = 0.0,
+) -> list[str]:
+    """Build devotional chaupai singing melody DSP nodes (pitch curve, vibrato, chest resonance, temple chorus)."""
+    ratio = max(0.85, min(1.20, float(phrase_pitch_ratio or 1.0)))
+    pitch_filter = (
+        f"rubberband=pitch={ratio:.4f}"
+        if use_rubberband
+        else f"asetrate=44100*{ratio:.4f},atempo={1.0 / ratio:.4f},aresample=44100"
+    )
+    pad_tail = ""
+    if opening_ms > 0:
+        pad_tail += f",adelay={opening_ms}|{opening_ms}"
+    if trailing_pause_sec > 0.0:
+        pad_tail += f",apad=pad_dur={trailing_pause_sec:.2f}"
+
+    base_chain = (
+        f"aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,"
+        f"{pitch_filter},"
+        f"vibrato=f=5.2:d=0.32,"
+        f"equalizer=f=220:t=q:w=1.2:g=2.5,"
+        f"equalizer=f=3000:t=q:w=1.2:g=3.0"
+    )
+
+    if not is_chorus:
+        return [f"[{input_pad}]{base_chain}{pad_tail}[{output_pad}]"]
+
+    base_label = f"{tag_prefix}_base"
+    lead_in = f"{tag_prefix}_li"
+    grp_in = f"{tag_prefix}_gi"
+    lead_out = f"{tag_prefix}_lo"
+    grp_out = f"{tag_prefix}_go"
+    chorus_pitch = (
+        "rubberband=pitch=0.9919"
+        if use_rubberband
+        else "asetrate=44100*0.9919,atempo=1.0082,aresample=44100"
+    )
+    return [
+        f"[{input_pad}]{base_chain}[{base_label}]",
+        f"[{base_label}]asplit[{lead_in}][{grp_in}]",
+        f"[{lead_in}]volume=0.88[{lead_out}]",
+        f"[{grp_in}]{chorus_pitch},adelay=22|22,aecho=0.8:0.75:45|90:0.28|0.18,volume=0.55[{grp_out}]",
+        f"[{lead_out}][{grp_out}]amix=inputs=2:duration=first:normalize=0{pad_tail}[{output_pad}]",
+    ]
+
+
+def _apply_devotional_singing_melody(
+    audio_path: Path,
+    *,
+    output_dir: Path,
+    is_chorus: bool = False,
+    phrase_pitch_ratio: float = 1.015,
+) -> Path:
+    """Apply expressive raag chaupai pitch contour, 5.2Hz vibrato, chest EQ, and optional kirtan chorus."""
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if not ffmpeg_exe or not audio_path.is_file():
+        return audio_path
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out_wav = output_dir / f"melody-vocal-{uuid4().hex}.wav"
+    use_rb = _has_ffmpeg_rubberband(ffmpeg_exe)
+    nodes = _build_melodic_filter_nodes(
+        input_pad="0:a",
+        output_pad="out",
+        tag_prefix="mel",
+        phrase_pitch_ratio=phrase_pitch_ratio,
+        is_chorus=is_chorus,
+        use_rubberband=use_rb,
+    )
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-i",
+        str(audio_path),
+        "-filter_complex",
+        ";".join(nodes),
+        "-map",
+        "[out]",
+        "-ar",
+        "44100",
+        "-ac",
+        "2",
+        str(out_wav),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode == 0 and _verify_non_silent_vocal_file(out_wav):
+            return out_wav
+    except Exception:
+        pass
+    return audio_path
+
+
 async def _synthesize_edge_tts_lead_chunks_async(
-    sections: list[tuple[str, str, float]],
+    sections: list[tuple[str, str, float, bool]],
     *,
     rate: str = LOCAL_SYNTH_VOCAL_RATE,
     pitch: str = LOCAL_SYNTH_VOCAL_PITCH,
-) -> list[tuple[bytes, float]]:
+) -> list[tuple[bytes, float, bool]]:
     import edge_tts  # type: ignore
 
-    clips: list[tuple[bytes, float]] = []
-    for voice_name, text, trailing_pause in sections:
+    clips: list[tuple[bytes, float, bool]] = []
+    for voice_name, text, trailing_pause, is_chorus in sections:
         buf = bytearray()
         comm = edge_tts.Communicate(text=text, voice=voice_name, rate=rate, pitch=pitch)
         async for chunk in comm.stream():
             if isinstance(chunk, dict) and chunk.get("type") == "audio" and chunk.get("data"):
                 buf.extend(chunk["data"])
         if buf:
-            clips.append((bytes(buf), trailing_pause))
+            clips.append((bytes(buf), trailing_pause, is_chorus))
     return clips
 
 
@@ -2603,7 +2725,7 @@ def _pad_audio_with_intro_silence(
 
 def _join_clean_hindi_tts_text(lyrics: str, *, vocal_mode: str = "male") -> str:
     sections = _parse_lead_vocal_sections(lyrics, vocal_mode=vocal_mode)
-    return ", ".join(text for _, text, _ in sections if text).strip()
+    return ", ".join(item[1] for item in sections if item[1]).strip()
 
 
 def _build_indicf5_call(
@@ -2844,8 +2966,15 @@ def synthesize_hindi_lead_vocal_track(
         hf_token=hf_token,
     )
     if parler_path is not None and _verify_non_silent_vocal_file(parler_path):
-        padded = _pad_audio_with_intro_silence(
+        has_chorus = bool(re.search(r"\[(?:chorus|mukhda)[^\]]*\]", lyrics or "", flags=re.IGNORECASE))
+        melodic = _apply_devotional_singing_melody(
             parler_path,
+            output_dir=dest_dir,
+            is_chorus=has_chorus,
+            phrase_pitch_ratio=1.015,
+        )
+        padded = _pad_audio_with_intro_silence(
+            melodic,
             output_dir=dest_dir,
             opening_silence_sec=opening_silence_sec,
         )
@@ -2853,7 +2982,7 @@ def synthesize_hindi_lead_vocal_track(
             dur = _measure_audio_duration_seconds(padded, fallback_lyrics=lyrics, opening_offset=opening_silence_sec)
             return padded, dur
 
-    # Guaranteed local fallback via edge-tts (hi-IN-MadhurNeural / hi-IN-SwaraNeural, -10% rate, 250ms pauses).
+    # Guaranteed local fallback via edge-tts (hi-IN-MadhurNeural / hi-IN-SwaraNeural, -10% rate, 120ms/300ms pauses).
     if importlib.util.find_spec("edge_tts") is None:
         return None
 
@@ -2882,7 +3011,7 @@ def synthesize_hindi_lead_vocal_track(
     if ffmpeg_exe:
         seg_files: list[Path] = []
         try:
-            for idx, (clip_bytes, _) in enumerate(clips):
+            for idx, (clip_bytes, _, _) in enumerate(clips):
                 seg = dest_dir / f"lead-seg-{uuid4().hex}-{idx}.mp3"
                 seg.write_bytes(clip_bytes)
                 seg_files.append(seg)
@@ -2892,21 +3021,32 @@ def synthesize_hindi_lead_vocal_track(
             for seg in seg_files:
                 cmd.extend(["-i", str(seg)])
 
+            use_rb = _has_ffmpeg_rubberband(ffmpeg_exe)
             filters: list[str] = []
             concat_inputs: list[str] = []
-            for idx, (_, pause_sec) in enumerate(clips):
-                chain_parts = ["aformat=sample_rates=44100:channel_layouts=mono"]
-                if idx == 0 and opening_ms > 0:
-                    chain_parts.append(f"adelay={opening_ms}|{opening_ms}")
-                if pause_sec > 0.0:
-                    chain_parts.append(f"apad=pad_dur={pause_sec:.2f}")
-                label = f"[s{idx}]"
-                filters.append(f"[{idx}:a]{','.join(chain_parts)}{label}")
-                concat_inputs.append(label)
+            num_clips = len(clips)
+            for idx, (_, pause_sec, is_chorus) in enumerate(clips):
+                # Subtle Chaupai melodic arc: lift opening line, sustain middle lines, resolve downward on final line
+                if num_clips > 1 and idx == num_clips - 1:
+                    pitch_ratio = _CHAUPAI_PHRASE_PITCH_RATIOS[-1]
+                else:
+                    pitch_ratio = _CHAUPAI_PHRASE_PITCH_RATIOS[idx % len(_CHAUPAI_PHRASE_PITCH_RATIOS)]
+                line_nodes = _build_melodic_filter_nodes(
+                    input_pad=f"{idx}:a",
+                    output_pad=f"s{idx}",
+                    tag_prefix=f"ln{idx}",
+                    phrase_pitch_ratio=pitch_ratio,
+                    is_chorus=is_chorus,
+                    use_rubberband=use_rb,
+                    opening_ms=opening_ms if idx == 0 else 0,
+                    trailing_pause_sec=pause_sec,
+                )
+                filters.extend(line_nodes)
+                concat_inputs.append(f"[s{idx}]")
 
             filters.append(f"{''.join(concat_inputs)}concat=n={len(clips)}:v=0:a=1[out]")
             proc = subprocess.run(
-                cmd + ["-filter_complex", ";".join(filters), "-map", "[out]", "-ar", "44100", "-ac", "1", str(out_wav)],
+                cmd + ["-filter_complex", ";".join(filters), "-map", "[out]", "-ar", "44100", "-ac", "2", str(out_wav)],
                 capture_output=True,
                 text=True,
                 timeout=120,
@@ -2926,7 +3066,7 @@ def synthesize_hindi_lead_vocal_track(
 
     # Pure-bytes MP3 fallback when ffmpeg is absent
     out_mp3 = dest_dir / f"hindi-lead-vocal-{uuid4().hex}.mp3"
-    out_mp3.write_bytes(b"".join(chunk for chunk, _ in clips))
+    out_mp3.write_bytes(b"".join(chunk for chunk, _, _ in clips))
     if not _verify_non_silent_vocal_file(out_mp3):
         return None
     dur = _measure_audio_duration_seconds(out_mp3, fallback_lyrics=lyrics, opening_offset=opening_silence_sec)
@@ -2952,8 +3092,9 @@ def mix_vocal_over_instrumental(
     *,
     output_dir: Path,
     target_format: str = "mp3",
+    vocal_duration_seconds: float | None = None,
 ) -> Path | None:
-    """Mix Seed-VC converted Hindi vocal (+2.5dB, 3kHz boost) over instrumental (-3dB) with loudnorm."""
+    """Mix Hindi vocal (+2.5dB, 3kHz boost) over instrumental (-3dB), trimmed to vocal+3.5s with 2.5s fade-out."""
     if not vocal_path.is_file() or not instrumental_path.is_file():
         return None
     ffmpeg_exe = _find_ffmpeg_exe()
@@ -2967,15 +3108,23 @@ def mix_vocal_over_instrumental(
     out_path = output_dir / f"native-hindi-mixed-{uuid4().hex}.{fmt}"
     codec_args = _ffmpeg_codec_args(fmt)
 
+    vocal_end = float(vocal_duration_seconds or 0.0)
+    if vocal_end <= 0.0:
+        vocal_end = _measure_audio_duration_seconds(vocal_path)
+    target_end = round(max(4.0, vocal_end) + 3.5, 2)
+    fade_dur = round(min(2.5, max(0.5, target_end * 0.25)), 2)
+    fade_start = round(max(0.0, target_end - fade_dur), 2)
+    outro_trim_chain = f"atrim=0:{target_end:.2f},afade=t=out:st={fade_start:.2f}:d={fade_dur:.2f}"
+
     for filter_complex in (
         "[0:a]highpass=f=85,equalizer=f=3000:t=q:w=1.2:g=3.0,volume=2.5dB[v];"
         "[1:a]volume=-3dB[m];"
-        "[v][m]amix=inputs=2:duration=longest:dropout_transition=2:normalize=0,"
+        f"[v][m]amix=inputs=2:duration=longest:dropout_transition=2:normalize=0,{outro_trim_chain},"
         "acompressor=threshold=-16dB:ratio=2.2:attack=15:release=140,"
         "loudnorm=I=-14:TP=-1.0:LRA=9[out]",
         "[0:a]equalizer=f=3000:t=q:w=1.2:g=3.0,volume=2.5dB[v];"
         "[1:a]volume=-3dB[m];"
-        "[v][m]amix=inputs=2:duration=longest:normalize=0[out]",
+        f"[v][m]amix=inputs=2:duration=longest:normalize=0,{outro_trim_chain}[out]",
     ):
         cmd = [
             ffmpeg_exe,
@@ -5055,8 +5204,10 @@ def _run_native_hindi_pipeline_worker(
             inst_path,
             output_dir=work_dir,
             target_format=target_format,
+            vocal_duration_seconds=exact_vocal_dur,
         )
         final_path = mixed_path if (mixed_path is not None and mixed_path.is_file() and mixed_path.stat().st_size > 0) else vocal_path
+        final_duration = round(exact_vocal_dur + 3.5, 2) if mixed_path is not None else exact_vocal_dur
         if cache_key:
             final_path = _store_cached_song_entry(
                 cache_key,
@@ -5065,7 +5216,7 @@ def _run_native_hindi_pipeline_worker(
                 space_id=used_space,
                 model=model,
                 audio_format=target_format,
-                duration_seconds=inst_duration,
+                duration_seconds=final_duration,
             )
 
         audio_url = "/api/songs/audio?" + urlencode({"job_id": job_id})
@@ -5076,7 +5227,7 @@ def _run_native_hindi_pipeline_worker(
                 rec["audio_path"] = str(final_path)
                 rec["audio_url"] = audio_url
                 rec["space_id"] = used_space
-                rec["duration_seconds"] = inst_duration
+                rec["duration_seconds"] = final_duration
                 rec["progress_message"] = "Completed Native Hindi vocal + AI instrumental track."
                 rec["error"] = ""
                 rec["updated_at"] = time.time()

@@ -2387,15 +2387,19 @@ class SongsStudioUnitTests(unittest.TestCase):
                                                 time.sleep(0.05)
 
             self.assertEqual(final_state["status"], "succeeded")
-            # 1. Pure Hindi vocals via edge-tts at -10% cadence + 6s opening offset + 250ms inter-line pauses
+            # 1. Pure Hindi vocals via edge-tts at -10% cadence + 6s opening offset + 120ms/300ms pauses + singing melody DSP
             self.assertEqual(len(captured_tts), 3)
             self.assertEqual(captured_tts[0][:2], ("hi-IN-MadhurNeural", "-10%"))
             self.assertIn("बंदऊँ गुरु पद कंज", captured_tts[0][3])
             self.assertIn("कृपा सिंधु नर रूप हरि", captured_tts[1][3])
             all_cmds = " | ".join(" ".join(c) for c in ffmpeg_calls)
             self.assertIn("adelay=6000|6000", all_cmds)
-            self.assertIn("apad=pad_dur=0.25", all_cmds)
-            self.assertIn("apad=pad_dur=0.50", all_cmds)
+            self.assertIn("apad=pad_dur=0.12", all_cmds)
+            self.assertIn("apad=pad_dur=0.30", all_cmds)
+            self.assertIn("vibrato=f=5.2:d=0.32", all_cmds)
+            self.assertIn("equalizer=f=220:t=q:w=1.2:g=2.5", all_cmds)
+            self.assertIn("asetrate=44100*0.9919", all_cmds)
+            self.assertIn("adelay=22|22,aecho=0.8:0.75:45|90:0.28|0.18", all_cmds)
             # 2. Seed-VC ran on synthesized dry Hindi vocal without extra stem separation
             self.assertEqual(len(captured_seedvc_calls), 1)
             self.assertEqual(captured_seedvc_calls[0][1], "/predict_1")
@@ -2408,10 +2412,12 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertTrue(inst_args[0].startswith(songs_studio.INSTRUMENTAL_ACCOMPANIMENT_PROMPT))
             self.assertEqual(inst_args[1], "[inst]\n[instrumental]")
             self.assertGreaterEqual(inst_args[2], 16.0)
-            # 4. Final mix applied +2.5dB vocal + 3kHz boost over -3dB accompaniment with loudnorm
+            # 4. Final mix applied +2.5dB vocal + 3kHz boost over -3dB accompaniment, loudnorm, and outro trim (vocal_end+3.5s, 2.5s fade)
             self.assertIn("equalizer=f=3000:t=q:w=1.2:g=3.0,volume=2.5dB", all_cmds)
             self.assertIn("volume=-3dB", all_cmds)
+            self.assertIn("atrim=0:17.50,afade=t=out:st=15.00:d=2.50", all_cmds)
             self.assertIn("loudnorm=I=-14:TP=-1.0:LRA=9", all_cmds)
+            self.assertEqual(final_state["duration_seconds"], 17.5)
             mixed_bytes, media_type = songs_studio.read_hf_song_audio(job["job_id"])
             self.assertEqual(media_type, "audio/mpeg")
             self.assertIn(b"native-hindi-seedvc-mixed-mp3", mixed_bytes)
@@ -2584,6 +2590,31 @@ class SongsStudioUnitTests(unittest.TestCase):
                 self.assertTrue(any("volumedetect" in " ".join(c) for c in ffmpeg_calls))
                 audio_a, _ = songs_studio.read_hf_song_audio(job_a["job_id"])
                 self.assertIn(b"indic-parler-seedvc-mixed-mp3", audio_a)
+
+                # Verify _apply_devotional_singing_melody applies pitch contour, vibrato, chest EQ, and chorus layers
+                ffmpeg_mel_cmds = []
+
+                def fake_mel_ffmpeg(cmd, capture_output=True, text=True, timeout=120):
+                    ffmpeg_mel_cmds.append(cmd)
+                    if "-filters" in cmd:
+                        return SimpleNamespace(returncode=0, stdout="", stderr="")
+                    Path(cmd[-1]).write_bytes(parler_wav.read_bytes())
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg-mel"):
+                    with patch("app.songs_studio.subprocess.run", side_effect=fake_mel_ffmpeg):
+                        mel_out = songs_studio._apply_devotional_singing_melody(
+                            parler_wav,
+                            output_dir=tmp,
+                            is_chorus=True,
+                            phrase_pitch_ratio=1.022,
+                        )
+                self.assertTrue(mel_out.is_file())
+                mel_joined = " | ".join(" ".join(c) for c in ffmpeg_mel_cmds)
+                self.assertIn("asetrate=44100*1.0220", mel_joined)
+                self.assertIn("vibrato=f=5.2:d=0.32", mel_joined)
+                self.assertIn("equalizer=f=220:t=q:w=1.2:g=2.5", mel_joined)
+                self.assertIn("adelay=22|22,aecho=0.8:0.75:45|90:0.28|0.18", mel_joined)
 
                 # Step 2: When indic-parler-tts outputs SILENT audio (-91dB), verify immediate fallback to edge-tts (-10% rate, 250ms pauses)
                 class SilentParlerClient:
