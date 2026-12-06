@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import wave
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -64,6 +65,41 @@ EDGE_TTS_HINDI_MALE_VOICE = "hi-IN-MadhurNeural"
 EDGE_TTS_HINDI_FEMALE_VOICE = "hi-IN-SwaraNeural"
 EDGE_TTS_GUIDE_RATE = "-12%"
 EDGE_TTS_GUIDE_PITCH = "-4Hz"
+VOICE_CONTINUATION_PREFIX = (
+    "continue the exact same Indian singer voice, authentic North Indian Hindi pronunciation, "
+    "Hindustani raga melody, and acoustic bhajan style"
+)
+BUILTIN_VOICE_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "preset:male",
+        "name": "Deep Hindustani Male Bhajan Singer",
+        "category": "male",
+        "builtin": True,
+        "duration_sec": None,
+        "created_at": None,
+    },
+    {
+        "id": "preset:female",
+        "name": "Classical Indian Female Devotional",
+        "category": "female",
+        "builtin": True,
+        "duration_sec": None,
+        "created_at": None,
+    },
+    {
+        "id": "preset:duet",
+        "name": "Kirtan Duet Pair",
+        "category": "duet",
+        "builtin": True,
+        "duration_sec": None,
+        "created_at": None,
+    },
+]
+MAX_VOICE_PRESET_BYTES = 8 * 1024 * 1024
+MAX_VOICE_PRESET_DURATION_SEC = 30.0
+_VOICE_PRESETS_LOCK = threading.Lock()
+_DEFAULT_GITHUB_REPO = "swamisatyendranath/sanatan-facebook-automation"
+_DEFAULT_GITHUB_BRANCH = "premium-upgrade"
 STUDIO_MASTER_FILTER = (
     "highpass=f=60,"
     "equalizer=f=250:t=q:w=1.2:g=2.5,"
@@ -890,12 +926,402 @@ def materialize_data_uri_audio(
     return out_path
 
 
+def voice_presets_dir() -> Path:
+    """Return the persistent directory used to store saved singer reference presets."""
+    override = os.getenv("SONGS_VOICE_PRESETS_DIR", "").strip()
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parent.parent / "data" / "voice_presets"
+
+
+def _voice_presets_manifest_path(base_dir: Path | None = None) -> Path:
+    return (base_dir or voice_presets_dir()) / "presets.json"
+
+
+def _read_voice_presets_manifest_locked(base_dir: Path) -> list[dict[str, Any]]:
+    manifest = _voice_presets_manifest_path(base_dir)
+    if not manifest.is_file():
+        return []
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+        raw = payload.get("presets", []) if isinstance(payload, dict) else []
+        return [dict(item) for item in raw if isinstance(item, dict) and item.get("id")]
+    except Exception:
+        return []
+
+
+def _write_voice_presets_manifest_locked(base_dir: Path, saved: list[dict[str, Any]]) -> None:
+    base_dir.mkdir(parents=True, exist_ok=True)
+    manifest = _voice_presets_manifest_path(base_dir)
+    manifest.write_text(json.dumps({"presets": saved}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _slugify_voice_id(name: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")[:36] or "singer"
+    return f"voice-{cleaned}-{uuid4().hex[:6]}"
+
+
+def _has_supported_audio_signature(raw_bytes: bytes, ext: str = "") -> bool:
+    if len(raw_bytes) < 4:
+        return False
+    head = raw_bytes[:16]
+    if (
+        head.startswith(b"ID3")
+        or head[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"\xff\xf1", b"\xff\xf9")
+        or head.startswith(b"RIFF")
+        or head.startswith(b"OggS")
+        or head.startswith(b"fLaC")
+        or b"ftyp" in head[4:12]
+        or head.startswith(b"\x1aE\xdf\xa3")
+    ):
+        return True
+    return ext in ("wav", "mp3", "ogg", "m4a", "aac", "flac", "webm") and len(raw_bytes) >= 16 and b"RIFF" in head
+
+
+def _probe_audio_duration_sec(audio_path: Path, ffmpeg_exe: str | None = None) -> float:
+    if audio_path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(audio_path), "rb") as wf:
+                rate = wf.getframerate()
+                frames = wf.getnframes()
+                if rate > 0:
+                    return round(min(MAX_VOICE_PRESET_DURATION_SEC, frames / float(rate)), 2)
+        except Exception:
+            pass
+    exe = ffmpeg_exe or _find_ffmpeg_exe()
+    if exe:
+        try:
+            proc = subprocess.run([exe, "-i", str(audio_path)], capture_output=True, text=True, timeout=20)
+            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr or "")
+            if m:
+                hours, mins, secs = int(m.group(1)), int(m.group(2)), float(m.group(3))
+                total = hours * 3600 + mins * 60 + secs
+                return round(min(MAX_VOICE_PRESET_DURATION_SEC, total), 2)
+        except Exception:
+            pass
+    return 0.0
+
+
+def _decode_voice_preset_input(
+    *,
+    audio_base64: str = "",
+    raw_bytes: bytes | None = None,
+    filename: str = "",
+) -> tuple[bytes, str]:
+    ext = Path(filename).suffix.lstrip(".").lower() if filename else ""
+    if raw_bytes is not None:
+        data = raw_bytes
+    else:
+        cleaned = (audio_base64 or "").strip()
+        if not cleaned:
+            raise ValueError("Upload an audio file or provide audio_base64.")
+        if cleaned.startswith("data:") and ";base64," in cleaned:
+            header, encoded = cleaned.split(",", 1)
+            mime = header[5:].split(";", 1)[0].strip().lower()
+            ext = {
+                "audio/mpeg": "mp3",
+                "audio/mp3": "mp3",
+                "audio/wav": "wav",
+                "audio/x-wav": "wav",
+                "audio/ogg": "ogg",
+                "audio/mp4": "m4a",
+                "audio/x-m4a": "m4a",
+                "audio/aac": "aac",
+                "audio/flac": "flac",
+                "audio/x-flac": "flac",
+                "audio/webm": "webm",
+            }.get(mime, ext or "mp3")
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except Exception as exc:
+                raise ValueError("Invalid base64 audio payload.") from exc
+        else:
+            try:
+                data = base64.b64decode(cleaned, validate=True)
+            except Exception as exc:
+                raise ValueError("Invalid base64 audio payload.") from exc
+
+    if not data or len(data) > MAX_VOICE_PRESET_BYTES:
+        raise ValueError("Reference singer clip must be between 1 byte and 8 MB.")
+    if ext and ext not in ("mp3", "wav", "ogg", "m4a", "aac", "flac", "webm"):
+        raise ValueError("Supported voice preset formats: MP3, WAV, OGG, M4A, AAC, FLAC.")
+    if not _has_supported_audio_signature(data, ext):
+        raise ValueError("Uploaded file does not look like a valid MP3, WAV, OGG, or M4A audio clip.")
+    return data, (ext or "mp3")
+
+
+def _github_contents_request(
+    repo: str,
+    repo_path: str,
+    *,
+    token: str,
+    method: str = "GET",
+    body: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    url = f"https://api.github.com/repos/{repo}/contents/{repo_path.lstrip('/')}"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "User-Agent": "Sanatan-Studio/1.0",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    raw_body = json.dumps(body).encode("utf-8") if body is not None else None
+    if raw_body is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=raw_body, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=15.0) as resp:
+        text = resp.read().decode("utf-8")
+        return json.loads(text) if text else {}
+
+
+def _sync_voice_bank_to_github(
+    *,
+    audio_file: Path | None = None,
+    delete_filename: str | None = None,
+    manifest_path: Path,
+    commit_message: str,
+) -> bool:
+    """Best-effort sync of voice preset clips + manifest to GitHub when GITHUB_TOKEN is configured."""
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if not token:
+        return False
+    repo = os.getenv("GITHUB_REPO", "").strip() or _DEFAULT_GITHUB_REPO
+    branch = os.getenv("GITHUB_BRANCH", "").strip() or _DEFAULT_GITHUB_BRANCH
+    base_repo_dir = "studio/backend/data/voice_presets"
+
+    def _get_sha(rpath: str) -> str | None:
+        try:
+            existing = _github_contents_request(repo, f"{rpath}?ref={branch}", token=token, method="GET")
+            return existing.get("sha") if isinstance(existing, dict) else None
+        except Exception:
+            return None
+
+    try:
+        if audio_file and audio_file.is_file():
+            rpath = f"{base_repo_dir}/{audio_file.name}"
+            payload: dict[str, Any] = {
+                "message": commit_message,
+                "content": base64.b64encode(audio_file.read_bytes()).decode("ascii"),
+                "branch": branch,
+            }
+            sha = _get_sha(rpath)
+            if sha:
+                payload["sha"] = sha
+            _github_contents_request(repo, rpath, token=token, method="PUT", body=payload)
+        elif delete_filename:
+            rpath = f"{base_repo_dir}/{delete_filename}"
+            sha = _get_sha(rpath)
+            if sha:
+                _github_contents_request(
+                    repo,
+                    rpath,
+                    token=token,
+                    method="DELETE",
+                    body={"message": commit_message, "sha": sha, "branch": branch},
+                )
+
+        if manifest_path.is_file():
+            mpath = f"{base_repo_dir}/presets.json"
+            m_payload: dict[str, Any] = {
+                "message": f"{commit_message} (manifest)",
+                "content": base64.b64encode(manifest_path.read_bytes()).decode("ascii"),
+                "branch": branch,
+            }
+            m_sha = _get_sha(mpath)
+            if m_sha:
+                m_payload["sha"] = m_sha
+            _github_contents_request(repo, mpath, token=token, method="PUT", body=m_payload)
+        return True
+    except Exception:
+        return False
+
+
+def list_voice_presets() -> dict[str, Any]:
+    """Return built-in singer presets plus user-saved persistent voice presets."""
+    base_dir = voice_presets_dir()
+    with _VOICE_PRESETS_LOCK:
+        raw_saved = _read_voice_presets_manifest_locked(base_dir)
+        saved: list[dict[str, Any]] = []
+        for item in raw_saved:
+            fname = str(item.get("filename") or "").strip()
+            if fname and (base_dir / fname).is_file():
+                saved.append({
+                    "id": str(item["id"]),
+                    "name": str(item.get("name") or "Saved Indian Voice"),
+                    "category": str(item.get("category") or "male"),
+                    "duration_sec": item.get("duration_sec"),
+                    "created_at": item.get("created_at"),
+                    "builtin": False,
+                })
+    builtin = [dict(item) for item in BUILTIN_VOICE_PRESETS]
+    return {
+        "builtin": builtin,
+        "saved": saved,
+        "presets": [*builtin, *saved],
+    }
+
+
+def get_voice_preset_audio_path(preset_id: str) -> Path | None:
+    """Resolve a custom saved voice preset ID to its local normalized audio Path."""
+    cleaned = (preset_id or "").strip()
+    if cleaned.lower().startswith("saved:"):
+        cleaned = cleaned[6:].strip()
+    if not cleaned:
+        return None
+    base_dir = voice_presets_dir()
+    with _VOICE_PRESETS_LOCK:
+        for item in _read_voice_presets_manifest_locked(base_dir):
+            if str(item.get("id") or "") == cleaned:
+                fname = str(item.get("filename") or "").strip()
+                candidate = base_dir / fname if fname else None
+                if candidate and candidate.is_file() and candidate.stat().st_size > 0:
+                    return candidate
+    return None
+
+
+def read_voice_preset_audio(preset_id: str) -> tuple[bytes, str] | None:
+    """Return (bytes, media_type) for a custom saved voice preset."""
+    audio_path = get_voice_preset_audio_path(preset_id)
+    if audio_path is None:
+        return None
+    data = audio_path.read_bytes()
+    if not data:
+        return None
+    return data, detect_audio_media_type(audio_path, fallback_format=audio_path.suffix.lstrip(".") or "mp3")
+
+
+def save_voice_preset(
+    *,
+    name: str,
+    category: str = "male",
+    audio_base64: str = "",
+    raw_bytes: bytes | None = None,
+    filename: str = "",
+) -> dict[str, Any]:
+    """Normalize (<=30s, 44.1kHz, clean highpass/loudnorm via ffmpeg) and persist a custom singer preset."""
+    clean_name = " ".join((name or "").split()).strip()[:80]
+    if not clean_name:
+        raise ValueError("Enter a preset name (e.g. Awadhi Kirtan Male 1).")
+    clean_category = (category or "male").strip().lower()
+    if clean_category not in ("male", "female", "duet"):
+        raise ValueError("Voice preset category must be male, female, or duet.")
+
+    raw_data, src_ext = _decode_voice_preset_input(
+        audio_base64=audio_base64,
+        raw_bytes=raw_bytes,
+        filename=filename,
+    )
+    preset_id = _slugify_voice_id(clean_name)
+    base_dir = voice_presets_dir()
+    base_dir.mkdir(parents=True, exist_ok=True)
+    ffmpeg_exe = _find_ffmpeg_exe()
+
+    src_tmp = Path(tempfile.gettempdir()) / f"voice-upload-{uuid4().hex}.{src_ext}"
+    src_tmp.write_bytes(raw_data)
+    final_path: Path | None = None
+    duration_sec = 0.0
+    try:
+        if ffmpeg_exe:
+            normalized_mp3 = base_dir / f"{preset_id}.mp3"
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-i",
+                str(src_tmp),
+                "-t",
+                str(int(MAX_VOICE_PRESET_DURATION_SEC)),
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-af",
+                "highpass=f=60,loudnorm=I=-16:TP=-1.5:LRA=7",
+                "-acodec",
+                "libmp3lame",
+                "-b:a",
+                "192k",
+                str(normalized_mp3),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            if proc.returncode == 0 and normalized_mp3.is_file() and normalized_mp3.stat().st_size > 0:
+                final_path = normalized_mp3
+                duration_sec = _probe_audio_duration_sec(normalized_mp3, ffmpeg_exe=ffmpeg_exe)
+
+        if final_path is None:
+            fallback_path = base_dir / f"{preset_id}.{src_ext}"
+            fallback_path.write_bytes(raw_data)
+            final_path = fallback_path
+            duration_sec = _probe_audio_duration_sec(fallback_path, ffmpeg_exe=ffmpeg_exe)
+    finally:
+        src_tmp.unlink(missing_ok=True)
+
+    entry = {
+        "id": preset_id,
+        "name": clean_name,
+        "category": clean_category,
+        "filename": final_path.name,
+        "duration_sec": duration_sec,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "builtin": False,
+    }
+    with _VOICE_PRESETS_LOCK:
+        saved = _read_voice_presets_manifest_locked(base_dir)
+        saved.append(entry)
+        _write_voice_presets_manifest_locked(base_dir, saved)
+        manifest_path = _voice_presets_manifest_path(base_dir)
+
+    _sync_voice_bank_to_github(
+        audio_file=final_path,
+        manifest_path=manifest_path,
+        commit_message=f"Add saved singer voice preset: {clean_name}",
+    )
+
+    listing = list_voice_presets()
+    public_entry = {k: v for k, v in entry.items() if k != "filename"}
+    return {"preset": public_entry, **listing}
+
+
+def delete_voice_preset(preset_id: str) -> dict[str, Any]:
+    """Delete a custom saved singer voice preset by ID."""
+    cleaned = (preset_id or "").strip()
+    if cleaned.lower().startswith("saved:"):
+        cleaned = cleaned[6:].strip()
+    if cleaned.startswith("preset:") or cleaned in ("none", "custom", "upload", "auto", ""):
+        raise ValueError("Built-in singer presets cannot be deleted.")
+
+    base_dir = voice_presets_dir()
+    removed_filename: str | None = None
+    with _VOICE_PRESETS_LOCK:
+        saved = _read_voice_presets_manifest_locked(base_dir)
+        remaining: list[dict[str, Any]] = []
+        for item in saved:
+            if str(item.get("id") or "") == cleaned:
+                removed_filename = str(item.get("filename") or "").strip() or None
+            else:
+                remaining.append(item)
+        if removed_filename is None:
+            raise KeyError(f"Saved voice preset '{cleaned}' was not found.")
+        _write_voice_presets_manifest_locked(base_dir, remaining)
+        manifest_path = _voice_presets_manifest_path(base_dir)
+
+    if removed_filename:
+        (base_dir / removed_filename).unlink(missing_ok=True)
+    _sync_voice_bank_to_github(
+        delete_filename=removed_filename,
+        manifest_path=manifest_path,
+        commit_message=f"Remove saved singer voice preset: {cleaned}",
+    )
+
+    listing = list_voice_presets()
+    return {"deleted_id": cleaned, **listing}
+
+
 def resolve_ref_audio_url(
     ref_audio: str | None = None,
     *,
     vocal_mode: str = "auto",
 ) -> str | None:
-    """Resolve optional preset key, HTTP(S) URL, data URI, local path, or env default for singer ref audio."""
+    """Resolve saved preset ID, preset key, HTTP(S) URL, data URI, local path, or env default."""
     male_default = os.getenv("DEFAULT_INDIAN_MALE_REF_AUDIO_URL", "").strip()
     female_default = os.getenv("DEFAULT_INDIAN_FEMALE_REF_AUDIO_URL", "").strip()
     cleaned = (ref_audio or "").strip()
@@ -909,6 +1335,11 @@ def resolve_ref_audio_url(
         return female_default or None
     if lower in ("preset:duet", "kirtan-duet", "duet"):
         return male_default or female_default or None
+
+    saved_path = get_voice_preset_audio_path(cleaned)
+    if saved_path is not None:
+        return str(saved_path)
+
     if cleaned.startswith("data:audio/") and ";base64," in cleaned:
         local_ref = materialize_data_uri_audio(cleaned)
         return str(local_ref) if local_ref else None
@@ -1209,8 +1640,9 @@ def compose_song_prompt(
     language: str | None = None,
     lyrics: str = "",
     vocal_direction: str | None = None,
+    use_voice_continuation: bool = False,
 ) -> str:
-    """Combine caption, strict vocal mode, and classical North Indian bhajan conditioning."""
+    """Combine caption, strict vocal mode, voice continuation, and classical North Indian bhajan conditioning."""
     prompt = devanagari_to_hinglish((caption or "").strip())
     vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=lyrics)
     vocal = (vocal_style or "").strip()
@@ -1244,6 +1676,9 @@ def compose_song_prompt(
 
     if style and style.lower() not in prompt.lower():
         prompt = f"{prompt.rstrip('.')}. Style: {style}." if prompt else f"Style: {style}."
+
+    if use_voice_continuation and not instrumental and VOICE_CONTINUATION_PREFIX.lower() not in prompt.lower():
+        prompt = f"{VOICE_CONTINUATION_PREFIX}, {prompt}" if prompt else VOICE_CONTINUATION_PREFIX
     return prompt
 
 
@@ -1473,10 +1908,13 @@ def build_generation_args(
     seed: int | None = None,
     vocal_direction: str | None = None,
     ref_audio: str | None = None,
+    use_voice_continuation: bool | None = None,
 ) -> tuple[list[Any], dict[str, Any]]:
     """Build positional arguments for the target Space generation endpoint from /gradio_api/info."""
     schema = parse_generation_schema(api_info, vocal_style=vocal_direction or vocal_style, lyrics=lyrics)
     vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=lyrics)
+    ref_audio_url = resolve_ref_audio_url(ref_audio, vocal_mode=vocal_mode)
+    continuation_enabled = bool(ref_audio_url) if use_voice_continuation is None else bool(use_voice_continuation and ref_audio_url)
     full_prompt = compose_song_prompt(
         caption,
         vocal_style=vocal_style,
@@ -1484,6 +1922,7 @@ def build_generation_args(
         language=language,
         lyrics=lyrics,
         vocal_direction=vocal_direction,
+        use_voice_continuation=continuation_enabled,
     )
     native_hindi = _space_supports_native_hindi(schema, language or "hi")
     clean_lyrics = prepare_bhajan_lyrics(
@@ -1517,7 +1956,6 @@ def build_generation_args(
         )
     )
     negative_prompt = build_vocal_negative_tags(vocal_mode) if use_bhajan_negative else ""
-    ref_audio_url = resolve_ref_audio_url(ref_audio, vocal_mode=vocal_mode)
     ref_audio_arg = _to_gradio_file_arg(ref_audio_url) if ref_audio_url else None
 
     args: list[Any] = []
@@ -2578,6 +3016,7 @@ def submit_hf_song_job(
 
     explicit_ref_disabled = (ref_audio or "").strip().lower() in ("none", "off", "disable", "disabled")
     resolved_ref = resolve_ref_audio_url(ref_audio, vocal_mode=vocal_mode)
+    explicit_voice_clone_selected = bool(resolved_ref)
     should_synthesize_guide = (
         resolved_ref is None
         and not explicit_ref_disabled
@@ -2604,6 +3043,7 @@ def submit_hf_song_job(
         "audio_format": audio_format,
         "seed": fixed_seed,
         "ref_audio": resolved_ref,
+        "use_voice_continuation": explicit_voice_clone_selected,
     }
 
     if len(chunks) > 1:

@@ -378,13 +378,22 @@
 .song-field .song-title-input{height:44px;min-height:44px;max-height:44px;padding:0 13px;resize:none;line-height:normal}
 .song-field .song-direction-input{min-height:120px;height:148px;line-height:1.55}
 .song-field .song-lyrics-input{min-height:240px;height:280px;max-height:420px;overflow-y:auto;resize:vertical;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;line-height:1.6}
-.song-studio .voice-controls label{display:flex;flex-direction:column;gap:8px;min-width:0}
+.song-studio .voice-controls label,.song-ref-control>label{display:flex;flex-direction:column;gap:8px;min-width:0;font-size:10px;color:#aaa3a0}
+.song-ref-control{display:flex;flex-direction:column;gap:8px;min-width:0}
 .song-studio .voice-controls select{width:100%;min-width:0;height:40px;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:8px;padding:0 10px}
 .song-field-hint{font-size:10px;line-height:1.4;color:#a99a80}
 .song-field-hint code{color:#e1c17e}
 .song-ref-url-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
-.song-ref-url-wrap input{flex:1;min-width:160px;margin-top:0;height:40px;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:8px;padding:0 11px;font-size:12px}
+.song-ref-url-wrap input,.song-save-preset-fields input{flex:1;min-width:150px;margin-top:0;height:40px;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:8px;padding:0 11px;font-size:12px}
 .song-ref-url-wrap .song-file-input{padding:7px 10px;font-size:11px;line-height:1.4}
+.song-upload-voice-box,.song-saved-voice-card,.song-save-preset-bar{display:flex;flex-direction:column;gap:8px}
+.song-saved-voice-card,.song-save-preset-bar{padding:10px;border:1px solid #453827;border-radius:9px;background:#151310}
+.song-saved-voice-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.song-saved-voice-head strong{font-size:11px;color:#e4c88b}
+.song-delete-btn{border-color:#74453c;background:#261614;color:#eba79c}
+.song-save-preset-fields{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.song-save-preset-fields select{width:auto!important;min-width:96px;flex:0 0 auto}
+.song-save-voice-btn{min-height:40px;padding:0 12px;font-size:11px;white-space:nowrap}
 .song-presets{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px}
 .song-preset-btn{padding:7px 12px;font-size:11px;border-radius:999px;touch-action:manipulation}
 .song-preset-btn.active{border-color:#c9a45c;background:#302516;color:#f4d896;box-shadow:0 0 0 1px #c9a45c44}

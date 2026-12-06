@@ -1445,6 +1445,132 @@ class SongsStudioUnitTests(unittest.TestCase):
                 ["hf_secret_tok1", "hf_secret_tok2", "hf_secret_tok3", "hf_secret_tok4", "hf_secret_tok5"],
             )
 
+    def test_voice_bank_save_list_preview_delete_and_github_sync(self):
+        import base64
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bank_dir = Path(tmpdir) / "voice_presets"
+            sample_wav_buf = io.BytesIO()
+            with wave.open(sample_wav_buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(22050)
+                wf.writeframes(struct.pack("<h", 400) * (22050 * 4))  # 4s WAV
+            wav_b64_uri = "data:audio/wav;base64," + base64.b64encode(sample_wav_buf.getvalue()).decode("ascii")
+
+            ffmpeg_calls = []
+            github_calls = []
+
+            def fake_ffmpeg_run(cmd, capture_output=True, text=True, timeout=120):
+                ffmpeg_calls.append(cmd)
+                if "-i" in cmd and len(cmd) == 3:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="Duration: 00:00:18.50, start: 0.000000")
+                Path(cmd[-1]).write_bytes(b"ID3\x03\x00normalized-30s-mp3")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            def fake_github_urlopen(req, timeout=15.0):
+                body_raw = req.data.decode("utf-8") if req.data else ""
+                github_calls.append((req.get_method(), req.full_url, body_raw))
+                if req.get_method() == "GET":
+                    return _FakeUrlopenResponse(json.dumps({"sha": "abc123sha"}).encode("utf-8"))
+                return _FakeUrlopenResponse(json.dumps({"content": {"sha": "newsha"}}).encode("utf-8"))
+
+            with patch.dict(
+                os.environ,
+                {
+                    "SONGS_VOICE_PRESETS_DIR": str(bank_dir),
+                    "GITHUB_TOKEN": "ghp_test_secret_123",
+                    "GITHUB_REPO": "owner/repo",
+                    "GITHUB_BRANCH": "premium-upgrade",
+                },
+                clear=False,
+            ):
+                initial = songs_studio.list_voice_presets()
+                self.assertEqual(len(initial["builtin"]), 3)
+                self.assertEqual(initial["saved"], [])
+
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                    with patch("app.songs_studio.subprocess.run", side_effect=fake_ffmpeg_run):
+                        with patch("app.songs_studio.urllib.request.urlopen", side_effect=fake_github_urlopen):
+                            created = songs_studio.save_voice_preset(
+                                name="Awadhi Kirtan Male 1",
+                                category="male",
+                                audio_base64=wav_b64_uri,
+                                filename="awadhi.wav",
+                            )
+
+                saved_preset = created["preset"]
+                preset_id = saved_preset["id"]
+                self.assertTrue(preset_id.startswith("voice-awadhi-kirtan-male-1-"))
+                self.assertEqual(saved_preset["category"], "male")
+                self.assertEqual(saved_preset["duration_sec"], 18.5)
+                self.assertEqual(len(created["saved"]), 1)
+                self.assertTrue(any("-t" in cmd and "30" in cmd and "44100" in cmd for cmd in ffmpeg_calls))
+                self.assertTrue(any(method == "PUT" and "presets.json" in url for method, url, _ in github_calls))
+
+                # Preview read works
+                preview_data, media_type = songs_studio.read_voice_preset_audio(preset_id)
+                self.assertEqual(media_type, "audio/mpeg")
+                self.assertTrue(preview_data.startswith(b"ID3"))
+
+                # Selecting saved preset passes normalized file AND continuation prompt in both ACE-Step 1.5 & DiffRhythm
+                acestep_info = _sample_gradio_api_info()
+                acestep_args, acestep_meta = songs_studio.build_generation_args(
+                    acestep_info,
+                    caption="Hanuman Chalisa",
+                    lyrics="जय हनुमान ज्ञान गुन सागर",
+                    duration_seconds=120,
+                    vocal_direction="male",
+                    ref_audio=preset_id,
+                )
+                self.assertTrue(acestep_args[4].startswith(songs_studio.VOICE_CONTINUATION_PREFIX))
+                self.assertEqual(acestep_args[8]["path"], str(bank_dir / f"{preset_id}.mp3"))
+                self.assertEqual(acestep_meta["ref_audio"], str(bank_dir / f"{preset_id}.mp3"))
+
+                dr_info = {
+                    "named_endpoints": {
+                        "/infer_music": {
+                            "parameters": [
+                                {"label": "Lyrics", "parameter_name": "lrc", "python_type": {"type": "str"}, "component": "Textbox"},
+                                {"label": "Audio Prompt", "parameter_name": "audio_prompt", "python_type": {"type": "filepath"}, "component": "Audio"},
+                                {"label": "Text Prompt", "parameter_name": "text_prompt", "python_type": {"type": "str"}, "component": "Textbox"},
+                            ],
+                            "returns": [{"label": "Audio Result", "component": "Audio"}],
+                        }
+                    }
+                }
+                dr_args, _ = songs_studio.build_generation_args(
+                    dr_info,
+                    caption="Bhajan",
+                    lyrics="ॐ नमः शिवाय",
+                    duration_seconds=120,
+                    vocal_direction="male",
+                    ref_audio=preset_id,
+                )
+                self.assertEqual(dr_args[1]["path"], str(bank_dir / f"{preset_id}.mp3"))
+                self.assertTrue(dr_args[2].startswith(songs_studio.VOICE_CONTINUATION_PREFIX))
+
+                # Invalid non-audio payload rejected cleanly
+                with self.assertRaises(ValueError):
+                    songs_studio.save_voice_preset(
+                        name="Bad file",
+                        category="male",
+                        audio_base64="data:audio/mp3;base64," + base64.b64encode(b"plain-text-not-audio").decode("ascii"),
+                    )
+
+                # Built-in deletion rejected
+                with self.assertRaises(ValueError):
+                    songs_studio.delete_voice_preset("preset:male")
+
+                # Delete custom preset removes file and syncs GitHub deletion
+                github_calls.clear()
+                with patch("app.songs_studio.urllib.request.urlopen", side_effect=fake_github_urlopen):
+                    after_del = songs_studio.delete_voice_preset(preset_id)
+                self.assertEqual(after_del["deleted_id"], preset_id)
+                self.assertEqual(after_del["saved"], [])
+                self.assertFalse((bank_dir / f"{preset_id}.mp3").exists())
+                self.assertTrue(any(method == "DELETE" for method, _, _ in github_calls))
+
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
 class SongsStudioFastAPITests(unittest.TestCase):
@@ -1542,3 +1668,52 @@ class SongsStudioFastAPITests(unittest.TestCase):
                     payload = tokens_resp.json()
                     self.assertEqual(payload["token_count"], 2)
                     self.assertEqual(payload["mode"], "token-rotation")
+
+    def test_voice_presets_crud_routes_require_auth_and_persist(self):
+        import base64
+        from fastapi.testclient import TestClient
+        from app.main import app
+
+        token = "b" * 32
+        client = TestClient(app)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav_buf = io.BytesIO()
+            with wave.open(wav_buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(struct.pack("<h", 300) * 16000)
+            wav_uri = "data:audio/wav;base64," + base64.b64encode(wav_buf.getvalue()).decode("ascii")
+
+            with patch.dict(
+                os.environ,
+                {"STUDIO_ACCESS_TOKEN": token, "SONGS_VOICE_PRESETS_DIR": tmpdir, "GITHUB_TOKEN": ""},
+                clear=False,
+            ):
+                unauth = client.get("/api/songs/voice-presets")
+                self.assertEqual(unauth.status_code, 401)
+
+                headers = {"X-Studio-Access-Token": token}
+                listed = client.get("/api/songs/voice-presets", headers=headers)
+                self.assertEqual(listed.status_code, 200)
+                self.assertEqual(len(listed.json()["builtin"]), 3)
+                self.assertEqual(listed.json()["saved"], [])
+
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                    saved = client.post(
+                        "/api/songs/voice-presets",
+                        headers=headers,
+                        json={"name": "Kashi Temple Singer", "category": "male", "audio_base64": wav_uri},
+                    )
+                self.assertEqual(saved.status_code, 201)
+                preset_id = saved.json()["preset"]["id"]
+                self.assertEqual(len(saved.json()["saved"]), 1)
+
+                preview = client.get(f"/api/songs/voice-presets/{preset_id}/audio", headers=headers)
+                self.assertEqual(preview.status_code, 200)
+                self.assertTrue(preview.content.startswith(b"RIFF"))
+
+                deleted = client.delete(f"/api/songs/voice-presets/{preset_id}", headers=headers)
+                self.assertEqual(deleted.status_code, 200)
+                self.assertEqual(deleted.json()["saved"], [])

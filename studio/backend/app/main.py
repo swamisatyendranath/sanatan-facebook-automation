@@ -19,7 +19,7 @@ from typing import Literal
 from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Header, Depends
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import create_engine, text
@@ -1364,15 +1364,27 @@ from fastapi.responses import Response
 from .songs_studio import (
     acestep_config as _acestep_config,
     compose_song_prompt,
+    delete_voice_preset,
     get_hf_songs_status,
     get_hf_tokens_status,
+    get_voice_preset_audio_path,
     inspect_hf_space_endpoints,
     is_hf_song_job,
+    list_voice_presets,
     poll_hf_song_job,
     read_hf_song_audio,
+    read_voice_preset_audio,
     resolve_target_duration_seconds,
+    save_voice_preset,
     submit_hf_song_job,
 )
+
+
+class VoicePresetCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    category: Literal["male", "female", "duet"] = "male"
+    audio_base64: str = Field(min_length=1, max_length=12_000_000)
+    filename: str | None = Field(default=None, max_length=120)
 
 
 class SongGenerationRequest(BaseModel):
@@ -1422,6 +1434,88 @@ async def songs_provider_info() -> dict:
 async def songs_tokens_status() -> dict:
     """Return non-secret quota and rotation status across configured HF_TOKENS."""
     return await asyncio.to_thread(get_hf_tokens_status)
+
+
+@app.get("/api/songs/voice-presets")
+async def get_song_voice_presets() -> dict:
+    """Return built-in and persistent custom saved singer reference presets."""
+    return await asyncio.to_thread(list_voice_presets)
+
+
+@app.post("/api/songs/voice-presets", status_code=201)
+async def create_song_voice_preset(request: Request) -> dict:
+    """Normalize (<=30s, 44.1kHz) and persist a custom Indian singer reference audio clip."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    name = ""
+    category = "male"
+    audio_base64 = ""
+    raw_bytes: bytes | None = None
+    filename = ""
+
+    if "multipart/form-data" in content_type:
+        form_data = await request.form()
+        name = str(form_data.get("name") or "").strip()
+        category = str(form_data.get("category") or "male").strip().lower()
+        upload = form_data.get("file")
+        if upload is not None and hasattr(upload, "read"):
+            raw_bytes = await upload.read()
+            filename = str(getattr(upload, "filename", "") or "")
+        else:
+            audio_base64 = str(form_data.get("audio_base64") or "").strip()
+            filename = str(form_data.get("filename") or "").strip()
+    else:
+        try:
+            body_json = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid voice preset request body.") from exc
+        if not isinstance(body_json, dict):
+            raise HTTPException(status_code=400, detail="Voice preset payload must be a JSON object.")
+        parsed = VoicePresetCreateRequest(**body_json)
+        name = parsed.name
+        category = parsed.category
+        audio_base64 = parsed.audio_base64
+        filename = parsed.filename or ""
+
+    try:
+        return await asyncio.to_thread(
+            save_voice_preset,
+            name=name,
+            category=category,
+            audio_base64=audio_base64,
+            raw_bytes=raw_bytes,
+            filename=filename,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/songs/voice-presets/{preset_id}/audio")
+async def get_song_voice_preset_audio(preset_id: str) -> Response:
+    """Stream saved custom singer reference audio for preview playback."""
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,120}", preset_id):
+        raise HTTPException(status_code=400, detail="Invalid voice preset ID.")
+    audio_result = await asyncio.to_thread(read_voice_preset_audio, preset_id)
+    if audio_result is None:
+        raise HTTPException(status_code=404, detail="Saved singer voice preset was not found.")
+    audio_bytes, media_type = audio_result
+    return Response(
+        content=audio_bytes,
+        media_type=media_type,
+        headers={"Content-Disposition": "inline", "Cache-Control": "no-store"},
+    )
+
+
+@app.delete("/api/songs/voice-presets/{preset_id}")
+async def remove_song_voice_preset(preset_id: str) -> dict:
+    """Delete a custom saved singer reference preset."""
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,120}", preset_id):
+        raise HTTPException(status_code=400, detail="Invalid voice preset ID.")
+    try:
+        return await asyncio.to_thread(delete_voice_preset, preset_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/api/songs/status")
@@ -1474,12 +1568,14 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
                 raise HTTPException(status_code=422, detail="Uploaded reference audio file data is invalid.") from exc
             if not decoded or len(decoded) > 10_000_000:
                 raise HTTPException(status_code=413, detail="Reference singer audio must be smaller than 10 MB.")
+        elif get_voice_preset_audio_path(raw_ref) is not None:
+            pass
         else:
             parsed_ref = urlsplit(raw_ref)
             if parsed_ref.scheme not in ("http", "https") or not parsed_ref.netloc:
                 raise HTTPException(
                     status_code=422,
-                    detail="Reference singer audio must be an http(s) URL or uploaded audio file.",
+                    detail="Reference singer audio must be a saved preset, http(s) URL, or uploaded audio file.",
                 )
 
     raw_duration = payload.duration_seconds

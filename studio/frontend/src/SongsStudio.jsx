@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Download, History, LoaderCircle, Music2, RefreshCw, ShieldCheck, Sparkles, X } from "lucide-react";
+import { AudioLines, BookmarkPlus, Download, History, LoaderCircle, Music2, RefreshCw, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
 import { studioFetch, studioFetchBlobUrl } from "./studioApi.js";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -32,14 +32,10 @@ const VOCAL_DIRECTION_OPTIONS = [
   { value: "Instrumental only", label: "Instrumental only" },
 ];
 
-const REF_AUDIO_PRESETS = [
-  { value: "", label: "Auto (Hindi Vocal Pronunciation Guide)" },
-  { value: "preset:male", label: "Deep Hindustani Male Bhajan Singer" },
-  { value: "preset:female", label: "Classical Indian Female Devotional" },
-  { value: "preset:duet", label: "Kirtan Duet Pair" },
-  { value: "custom", label: "Custom Audio URL…" },
-  { value: "upload", label: "Upload Custom Singer Audio File…" },
-  { value: "none", label: "None (Pure Prompt / Model Voice)" },
+const BUILTIN_REF_PRESETS = [
+  { id: "preset:male", name: "Deep Hindustani Male Bhajan Singer", category: "male" },
+  { id: "preset:female", name: "Classical Indian Female Devotional", category: "female" },
+  { id: "preset:duet", name: "Kirtan Duet Pair", category: "duet" },
 ];
 
 const SANATAN_PRESETS = [
@@ -149,6 +145,14 @@ const initial = {
 export default function SongsStudio() {
   const [form, setForm] = useState(initial);
   const [activePresetId, setActivePresetId] = useState("");
+  const [builtinVoices, setBuiltinVoices] = useState(BUILTIN_REF_PRESETS);
+  const [savedVoices, setSavedVoices] = useState([]);
+  const [saveVoiceName, setSaveVoiceName] = useState("");
+  const [saveVoiceCategory, setSaveVoiceCategory] = useState("male");
+  const [voiceBankBusy, setVoiceBankBusy] = useState(false);
+  const [voiceBankMessage, setVoiceBankMessage] = useState("");
+  const [savedPreviewUrl, setSavedPreviewUrl] = useState("");
+  const savedPreviewRef = useRef("");
   const [provider, setProvider] = useState({
     checking: true,
     configured: false,
@@ -197,8 +201,25 @@ export default function SongsStudio() {
     }
   }
 
+  async function loadVoicePresets() {
+    try {
+      const response = await studioFetch(API + "/api/songs/voice-presets");
+      if (!response.ok) return;
+      const data = await response.json();
+      if (Array.isArray(data.builtin) && data.builtin.length) {
+        setBuiltinVoices(data.builtin);
+      }
+      if (Array.isArray(data.saved)) {
+        setSavedVoices(data.saved);
+      }
+    } catch {
+      // Keep built-in fallback list silently when offline or booting.
+    }
+  }
+
   useEffect(() => {
     checkProvider();
+    loadVoicePresets();
     const retry = window.setInterval(() => {
       if (document.visibilityState === "visible") checkProvider();
     }, 20000);
@@ -210,6 +231,9 @@ export default function SongsStudio() {
       window.clearInterval(retry);
       document.removeEventListener("visibilitychange", onVisible);
       pollRef.current = false;
+      if (savedPreviewRef.current && savedPreviewRef.current.startsWith("blob:")) {
+        URL.revokeObjectURL(savedPreviewRef.current);
+      }
       for (const item of tracksRef.current) {
         if (item?.audioUrl && item.audioUrl.startsWith("blob:")) {
           URL.revokeObjectURL(item.audioUrl);
@@ -217,6 +241,33 @@ export default function SongsStudio() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (savedPreviewRef.current && savedPreviewRef.current.startsWith("blob:")) {
+      URL.revokeObjectURL(savedPreviewRef.current);
+      savedPreviewRef.current = "";
+    }
+    setSavedPreviewUrl("");
+
+    const selectedSaved = savedVoices.find(item => item.id === form.ref_audio_preset);
+    if (!selectedSaved) return () => { active = false; };
+
+    studioFetchBlobUrl(API + "/api/songs/voice-presets/" + encodeURIComponent(selectedSaved.id) + "/audio")
+      .then(({ url }) => {
+        if (!active) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        savedPreviewRef.current = url;
+        setSavedPreviewUrl(url);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [form.ref_audio_preset, savedVoices]);
 
   function applyPreset(preset) {
     setActivePresetId(preset.id);
@@ -248,17 +299,23 @@ export default function SongsStudio() {
   function handleRefAudioFile(event) {
     const file = event.target.files?.[0];
     if (!file) return;
-    if (file.size > 9_500_000) {
-      setError("Reference singer audio file must be under 9.5 MB.");
+    if (file.size > 8_000_000) {
+      setError("Reference singer audio file must be 8 MB or smaller.");
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
       const dataUri = typeof reader.result === "string" ? reader.result : "";
       if (!dataUri.startsWith("data:audio/")) {
-        setError("Please choose a valid MP3, WAV, or OGG audio file.");
+        setError("Please choose a valid MP3, WAV, OGG, or M4A audio file.");
         return;
       }
+      const cleanDefaultName = file.name.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 64);
+      setSaveVoiceName(currentName => currentName || cleanDefaultName || "Indian Bhajan Singer");
+      if (["male", "female", "duet"].includes(form.vocal_style)) {
+        setSaveVoiceCategory(form.vocal_style);
+      }
+      setVoiceBankMessage("");
       setForm(current => ({
         ...current,
         ref_audio_preset: "upload",
@@ -268,6 +325,76 @@ export default function SongsStudio() {
       setError("");
     };
     reader.readAsDataURL(file);
+  }
+
+  async function saveVoicePresetToBank() {
+    if (!form.ref_audio_data) {
+      setError("Upload an audio clip first before saving.");
+      return;
+    }
+    const cleanName = saveVoiceName.trim();
+    if (!cleanName) {
+      setError("Enter a name for this saved singer voice (e.g. Awadhi Kirtan Male 1).");
+      return;
+    }
+    setVoiceBankBusy(true);
+    setError("");
+    setVoiceBankMessage("");
+    try {
+      const response = await studioFetch(API + "/api/songs/voice-presets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: cleanName,
+          category: saveVoiceCategory,
+          audio_base64: form.ref_audio_data,
+          filename: form.ref_audio_name || "singer.mp3",
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not save singer voice preset.");
+      if (Array.isArray(data.saved)) setSavedVoices(data.saved);
+      if (Array.isArray(data.builtin) && data.builtin.length) setBuiltinVoices(data.builtin);
+      if (data.preset?.id) {
+        setForm(current => ({
+          ...current,
+          ref_audio_preset: data.preset.id,
+          vocal_style: data.preset.category || current.vocal_style,
+          ref_audio_data: "",
+          ref_audio_name: "",
+        }));
+        setSaveVoiceName("");
+        setVoiceBankMessage(`Saved "${data.preset.name}" to dropdown.`);
+      }
+    } catch (e) {
+      setError(e.message || "Could not save singer voice preset.");
+    } finally {
+      setVoiceBankBusy(false);
+    }
+  }
+
+  async function deleteSavedVoicePreset(presetId) {
+    if (!presetId || voiceBankBusy) return;
+    setVoiceBankBusy(true);
+    setError("");
+    setVoiceBankMessage("");
+    try {
+      const response = await studioFetch(API + "/api/songs/voice-presets/" + encodeURIComponent(presetId), {
+        method: "DELETE",
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not delete saved voice preset.");
+      if (Array.isArray(data.saved)) setSavedVoices(data.saved);
+      setForm(current => ({
+        ...current,
+        ref_audio_preset: current.ref_audio_preset === presetId ? "" : current.ref_audio_preset,
+      }));
+      setVoiceBankMessage("Removed saved voice preset.");
+    } catch (e) {
+      setError(e.message || "Could not delete saved voice preset.");
+    } finally {
+      setVoiceBankBusy(false);
+    }
   }
 
   async function generate(event) {
@@ -521,12 +648,61 @@ export default function SongsStudio() {
             <option>Chanting with devotional chorus</option>
           </select>
         </label>
-        <label>Reference Singer Voice (Audio URL or Preset)
-          <select value={form.ref_audio_preset} onChange={e => setForm({ ...form, ref_audio_preset: e.target.value })}>
-            {REF_AUDIO_PRESETS.map(opt => (
-              <option key={opt.value || "auto"} value={opt.value}>{opt.label}</option>
-            ))}
+        <div className="song-ref-control">
+          <label htmlFor="song-ref-voice">Reference Singer Voice (Audio URL or Preset)</label>
+          <select
+            id="song-ref-voice"
+            value={form.ref_audio_preset}
+            onChange={e => {
+              const nextVal = e.target.value;
+              setVoiceBankMessage("");
+              const matchedSaved = savedVoices.find(item => item.id === nextVal);
+              setForm(current => ({
+                ...current,
+                ref_audio_preset: nextVal,
+                vocal_style: matchedSaved?.category || current.vocal_style,
+              }));
+            }}
+          >
+            <option value="">Auto (Hindi Vocal Pronunciation Guide)</option>
+            {savedVoices.length > 0 && (
+              <optgroup label="My Saved Indian Voices">
+                {savedVoices.map(preset => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.name} ({preset.category}{preset.duration_sec ? ` · ${Math.round(preset.duration_sec)}s` : ""})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <optgroup label="Built-in Presets">
+              {builtinVoices.map(preset => (
+                <option key={preset.id} value={preset.id}>{preset.name}</option>
+              ))}
+            </optgroup>
+            <optgroup label="Custom">
+              <option value="custom">Custom Audio URL…</option>
+              <option value="upload">Upload Custom Singer Audio File…</option>
+              <option value="none">None (Pure Prompt / Model Voice)</option>
+            </optgroup>
           </select>
+
+          {savedVoices.some(item => item.id === form.ref_audio_preset) && (
+            <div className="song-saved-voice-card">
+              <div className="song-saved-voice-head">
+                <strong>Saved Voice Preview</strong>
+                <button
+                  type="button"
+                  className="song-clear-btn song-delete-btn"
+                  onClick={() => deleteSavedVoicePreset(form.ref_audio_preset)}
+                  disabled={voiceBankBusy}
+                >
+                  <Trash2 size={12} /> Delete
+                </button>
+              </div>
+              {savedPreviewUrl && <audio controls src={savedPreviewUrl} style={{ width: "100%" }} />}
+            </div>
+          )}
+
           {form.ref_audio_preset === "custom" && (
             <div className="song-ref-url-wrap">
               <input
@@ -548,30 +724,67 @@ export default function SongsStudio() {
               )}
             </div>
           )}
+
           {form.ref_audio_preset === "upload" && (
-            <div className="song-ref-url-wrap">
-              <input
-                type="file"
-                accept="audio/*"
-                className="song-file-input"
-                onChange={handleRefAudioFile}
-              />
-              {form.ref_audio_name && (
-                <small className="song-field-hint">{form.ref_audio_name}</small>
-              )}
+            <div className="song-upload-voice-box">
+              <div className="song-ref-url-wrap">
+                <input
+                  type="file"
+                  accept="audio/*"
+                  className="song-file-input"
+                  onChange={handleRefAudioFile}
+                />
+                {form.ref_audio_name && (
+                  <small className="song-field-hint">{form.ref_audio_name}</small>
+                )}
+                {form.ref_audio_data && (
+                  <button
+                    type="button"
+                    className="song-clear-btn"
+                    onClick={() => setForm(current => ({ ...current, ref_audio_data: "", ref_audio_name: "" }))}
+                    aria-label="Clear uploaded reference audio"
+                  >
+                    <X size={12} /> Clear
+                  </button>
+                )}
+              </div>
+
               {form.ref_audio_data && (
-                <button
-                  type="button"
-                  className="song-clear-btn"
-                  onClick={() => setForm(current => ({ ...current, ref_audio_data: "", ref_audio_name: "" }))}
-                  aria-label="Clear uploaded reference audio"
-                >
-                  <X size={12} /> Clear
-                </button>
+                <div className="song-save-preset-bar">
+                  <audio controls src={form.ref_audio_data} style={{ width: "100%" }} />
+                  <div className="song-save-preset-fields">
+                    <input
+                      type="text"
+                      className="song-preset-name-input"
+                      value={saveVoiceName}
+                      onChange={e => setSaveVoiceName(e.target.value)}
+                      placeholder="e.g. Awadhi Kirtan Male 1"
+                      maxLength={80}
+                    />
+                    <select
+                      value={saveVoiceCategory}
+                      onChange={e => setSaveVoiceCategory(e.target.value)}
+                      aria-label="Voice preset category"
+                    >
+                      <option value="male">Male</option>
+                      <option value="female">Female</option>
+                      <option value="duet">Duet</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="secondary-btn song-save-voice-btn"
+                      onClick={saveVoicePresetToBank}
+                      disabled={voiceBankBusy}
+                    >
+                      <BookmarkPlus size={14} /> {voiceBankBusy ? "Saving…" : "Save to Dropdown"}
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           )}
-        </label>
+          {voiceBankMessage && <small className="song-field-hint">{voiceBankMessage}</small>}
+        </div>
         <label>Language
           <select value={form.language} onChange={e => setForm({ ...form, language: e.target.value })}>
             <option value="hi">Hindi</option>
