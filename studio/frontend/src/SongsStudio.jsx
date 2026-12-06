@@ -1,8 +1,92 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Download, LoaderCircle, Music2, RefreshCw, ShieldCheck } from "lucide-react";
+import { AudioLines, Download, History, LoaderCircle, Music2, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
 import { studioFetch, studioFetchBlobUrl } from "./studioApi.js";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+
+const DEFAULT_ENGINES = [
+  { id: "acestep-v15", label: "ACE-Step 1.5 Turbo (Hindi & Sanskrit Vocals)", reachable: true, supports_vocals: true },
+  { id: "acestep-v1", label: "ACE-Step v1 (Fast MP3 Vocals & Arrangement)", reachable: true, supports_vocals: true },
+  { id: "diffrhythm", label: "DiffRhythm 2 (Full-Arrangement Vocals)", reachable: true, supports_vocals: true },
+  { id: "musicgen-instrumental", label: "MusicGen / Instrumental (Bansuri, Tabla, Sitar)", reachable: true, supports_vocals: false },
+];
+
+const DURATION_OPTIONS = [
+  { value: 30, label: "0:30 minutes" },
+  { value: 45, label: "0:45 minutes" },
+  { value: 60, label: "1:00 minute" },
+  { value: 90, label: "1:30 minutes" },
+  { value: 120, label: "2:00 minutes" },
+  { value: 180, label: "3:00 minutes" },
+  { value: 300, label: "5:00 minutes" },
+  { value: 600, label: "10:00 (Full Chalisa)" },
+];
+
+const SANATAN_PRESETS = [
+  {
+    id: "hanuman-chalisa",
+    label: "Hanuman Chalisa / Veer Ras",
+    title: "Shri Hanuman Chalisa",
+    caption: "Powerful heroic Veer Ras Hanuman Chalisa recitation with resonant temple dhol, shankh, manjira, harmonium, and uplifting devotional chorus.",
+    vocal_style: "Powerful classical male vocal",
+    music_style: "Traditional temple bhajan with harmonium and tabla",
+    language: "hi",
+    duration_seconds: 600,
+    engine: "acestep-v15",
+    sampleLyrics: "[Doha]\nश्रीगुरु चरन सरोज रज, निज मनु मुकुरु सुधारि।\nबरनउँ रघुबर बिमल जसु, जो दायकु फल चारि॥\n\n[Chaupai]\nजय हनुमान ज्ञान गुन सागर।\nजय कपीस तिहुँ लोक उजागर॥",
+  },
+  {
+    id: "shiv-tandav",
+    label: "Shiv Tandav / Damru",
+    title: "Shiv Tandav Stotram",
+    caption: "Fierce cosmic Shiv Tandav rhythm with thunderous damru, deep temple dhol, shankh blasts, orchestral strings, and commanding Sanskrit vocal.",
+    vocal_style: "Powerful classical male vocal",
+    music_style: "Shiva tandav inspired powerful percussion",
+    language: "sa",
+    duration_seconds: 180,
+    engine: "acestep-v15",
+    sampleLyrics: "[Stotra 1]\nजटाटवीगलज्जलप्रवाहपावितस्थले\nगलेऽवलम्ब्य लम्बितां भुजङ्गतुङ्गमालिकाम्।\nडमड्डमड्डमड्डमन्निनादवड्डमर्वयं\nचकार चण्डताण्डवं तनोतु नः शिवः शिवम्॥",
+  },
+  {
+    id: "krishna-bansuri",
+    label: "Krishna Bansuri",
+    title: "Vrindavan Krishna Bansuri",
+    caption: "Serene Vrindavan evening meditation led by expressive bamboo bansuri flute, shimmering tanpura drone, gentle santoor, and soft tabla.",
+    vocal_style: "Instrumental only",
+    music_style: "Soft meditation with bansuri and tanpura",
+    language: "hi",
+    duration_seconds: 180,
+    engine: "musicgen-instrumental",
+    sampleLyrics: "[Instrumental]",
+  },
+  {
+    id: "temple-aarti",
+    label: "Temple Aarti",
+    title: "Sandhya Maha Aarti",
+    caption: "Joyful evening Sanatan temple aarti with brass ghanti bells, rhythmic manjira cymbals, dholak, harmonium, and warm congregational chorus.",
+    vocal_style: "Group devotional chorus",
+    music_style: "Traditional temple bhajan with harmonium and tabla",
+    language: "hi",
+    duration_seconds: 180,
+    engine: "acestep-v15",
+    sampleLyrics: "[Mukhda]\nओम जय जगदीश हरे, स्वामी जय जगदीश हरे।\nभक्त जनों के संकट, क्षण में दूर करे॥",
+  },
+  {
+    id: "vedic-mantra",
+    label: "Vedic Mantra Ambient",
+    title: "Vedic Shanti Mantra",
+    caption: "Deep sacred Vedic chanting over warm tanpura resonance, Himalayan singing bowls, soft temple acoustics, and calm meditative pace.",
+    vocal_style: "Chanting with devotional chorus",
+    music_style: "Chanting with devotional chorus",
+    language: "sa",
+    duration_seconds: 120,
+    engine: "acestep-v15",
+    sampleLyrics: "[Mantra]\nॐ असतो मा सद्गमय।\nतमसो मा ज्योतिर्गमय।\nमृत्योर्मा अमृतं गमय।\nॐ शान्तिः शान्तिः शान्तिः॥",
+  },
+];
+
+const PRESET_LYRICS_SET = new Set(SANATAN_PRESETS.map(item => item.sampleLyrics.trim()));
+
 function formatFromMime(mimeType, fallback = "mp3") {
   if (mimeType === "audio/wav" || mimeType === "audio/x-wav") return "wav";
   if (mimeType === "audio/flac" || mimeType === "audio/x-flac") return "flac";
@@ -10,33 +94,57 @@ function formatFromMime(mimeType, fallback = "mp3") {
   if (mimeType === "audio/ogg") return "ogg";
   return fallback;
 }
+
 function fileSlug(value, fallback = "sanatan-bhajan") {
-  return String(value || "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 64) || fallback;
+  return String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 64) || fallback;
 }
+
 function fileStamp() {
-  const d=new Date();
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}-${String(d.getMinutes()).padStart(2,"0")}-${String(d.getSeconds()).padStart(2,"0")}`;
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}-${String(d.getMinutes()).padStart(2, "0")}-${String(d.getSeconds()).padStart(2, "0")}`;
 }
-const initial = { title: "", caption: "A premium devotional bhajan with a soulful Indian classical melody, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.", lyrics: "", duration_seconds: 180, language: "hi", model: "acestep-v15-turbo", vocal_style: "Warm Indian male lead vocal", music_style: "Indian classical devotional bhajan", audio_format: "mp3" };
+
+function formatDurationLabel(seconds) {
+  const sec = Number(seconds) || 0;
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
+
+const initial = {
+  title: "",
+  caption: "A premium devotional bhajan with a soulful Indian classical melody, harmonium, bansuri, tabla and tanpura, gradual cinematic build, clear devotional pronunciation.",
+  lyrics: "",
+  duration_seconds: 180,
+  language: "hi",
+  engine: "acestep-v15",
+  model: "acestep-v15",
+  vocal_style: "Warm Indian male lead vocal",
+  music_style: "Indian classical devotional bhajan",
+  audio_format: "mp3",
+};
 
 export default function SongsStudio() {
   const [form, setForm] = useState(initial);
-  const [provider, setProvider] = useState({ checking: true, configured: false, reachable: false, models: [], default_model: "", message: "Checking the music engine…" });
+  const [provider, setProvider] = useState({
+    checking: true,
+    configured: false,
+    reachable: false,
+    engines: DEFAULT_ENGINES,
+    models: [],
+    default_model: "acestep-v15",
+    message: "Checking music engines…",
+  });
   const [job, setJob] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [audioUrl, setAudioUrl] = useState("");
   const [resultFormat, setResultFormat] = useState("mp3");
+  const [tracks, setTracks] = useState([]);
   const pollRef = useRef(false);
-  const audioObjectUrlRef = useRef("");
+  const tracksRef = useRef([]);
 
-  function replaceAudioUrl(nextUrl = "") {
-    if (audioObjectUrlRef.current && audioObjectUrlRef.current.startsWith("blob:")) {
-      URL.revokeObjectURL(audioObjectUrlRef.current);
-    }
-    audioObjectUrlRef.current = nextUrl;
-    setAudioUrl(nextUrl);
-  }
+  useEffect(() => {
+    tracksRef.current = tracks;
+  }, [tracks]);
 
   async function checkProvider() {
     setProvider(current => ({ ...current, checking: true }));
@@ -44,15 +152,26 @@ export default function SongsStudio() {
       const response = await studioFetch(API + "/api/songs/status");
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not check music engine.");
-      setProvider({ ...data, checking: false });
-      if (Array.isArray(data.models) && data.models.length) {
-        const names = data.models.map(item => typeof item === "string" ? item : item?.name).filter(Boolean);
-        setForm(current => ({ ...current, model: names.includes("acestep-v15-xl-turbo") ? "acestep-v15-xl-turbo" : (data.default_model && names.includes(data.default_model) ? data.default_model : (names.includes(current.model) ? current.model : names[0])) }));
-      }
+      const engines = Array.isArray(data.engines) && data.engines.length ? data.engines : DEFAULT_ENGINES;
+      setProvider({ ...data, engines, checking: false });
+      setForm(current => {
+        const ids = engines.map(item => item.id);
+        const nextEngine = ids.includes(current.engine)
+          ? current.engine
+          : (data.default_model && ids.includes(data.default_model) ? data.default_model : ids[0]);
+        return { ...current, engine: nextEngine, model: nextEngine };
+      });
     } catch (e) {
-      setProvider(current => ({ ...current, checking: false, message: current.reachable ? "Temporary status-check failure; the last successful connection is retained and the Studio will retry automatically." : (e.message || "Music engine status unavailable.") }));
+      setProvider(current => ({
+        ...current,
+        checking: false,
+        message: current.reachable
+          ? "Temporary status-check failure; the last successful connection is retained and the Studio will retry automatically."
+          : (e.message || "Music engine status unavailable."),
+      }));
     }
   }
+
   useEffect(() => {
     checkProvider();
     const retry = window.setInterval(() => {
@@ -66,24 +185,55 @@ export default function SongsStudio() {
       window.clearInterval(retry);
       document.removeEventListener("visibilitychange", onVisible);
       pollRef.current = false;
-      replaceAudioUrl("");
+      for (const item of tracksRef.current) {
+        if (item?.audioUrl && item.audioUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(item.audioUrl);
+        }
+      }
     };
   }, []);
+
+  function applyPreset(preset) {
+    setForm(current => {
+      const currentTrimmed = current.lyrics.trim();
+      const shouldReplaceLyrics = !currentTrimmed || PRESET_LYRICS_SET.has(currentTrimmed);
+      return {
+        ...current,
+        title: preset.title,
+        caption: preset.caption,
+        vocal_style: preset.vocal_style,
+        music_style: preset.music_style,
+        language: preset.language,
+        duration_seconds: preset.duration_seconds,
+        engine: preset.engine,
+        model: preset.engine,
+        lyrics: shouldReplaceLyrics ? preset.sampleLyrics : current.lyrics,
+      };
+    });
+    setError("");
+  }
 
   async function generate(event) {
     event.preventDefault();
     if (!form.lyrics.trim()) { setError("Please add your bhajan lyrics first."); return; }
-    setBusy(true); setError(""); setJob(null); replaceAudioUrl(""); setResultFormat(form.audio_format || "mp3"); pollRef.current = true;
+    setBusy(true); setError(""); setJob(null); setAudioUrl(""); setResultFormat(form.audio_format || "mp3"); pollRef.current = true;
     try {
       const response = await studioFetch(API + "/api/songs/generate", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, caption: `${form.caption.trim()}. Vocal character: ${form.vocal_style}. Arrangement: ${form.music_style}.`, duration_seconds: Number(form.duration_seconds) })
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...form,
+          engine: form.engine,
+          model: form.engine,
+          caption: `${form.caption.trim()}. Vocal character: ${form.vocal_style}. Arrangement: ${form.music_style}.`,
+          duration_seconds: Number(form.duration_seconds),
+        }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Song generation could not start.");
       setJob(data);
       let attempts = 0;
-      while (pollRef.current && attempts < 180) {
+      while (pollRef.current && attempts < 450) {
         await new Promise(resolve => window.setTimeout(resolve, 2000));
         if (!pollRef.current) break;
         const statusResponse = await studioFetch(API + "/api/songs/jobs/" + encodeURIComponent(data.job_id));
@@ -96,39 +246,213 @@ export default function SongsStudio() {
             URL.revokeObjectURL(url);
             break;
           }
-          setResultFormat(formatFromMime(mimeType, form.audio_format || "mp3"));
-          replaceAudioUrl(url);
+          const finalFmt = formatFromMime(mimeType, form.audio_format || "mp3");
+          setResultFormat(finalFmt);
+          setAudioUrl(url);
+          const engineObj = (provider.engines || DEFAULT_ENGINES).find(item => item.id === (status.engine || form.engine));
+          const trackTitle = form.title.trim() || "Devotional Song";
+          const downloadName = `${fileSlug(form.title || form.caption || form.lyrics)}_${form.language || "audio"}_${fileStamp()}.${finalFmt}`;
+          setTracks(prev => [
+            {
+              id: data.job_id,
+              title: trackTitle,
+              engineLabel: engineObj?.label || status.engine || form.engine,
+              duration_seconds: Number(form.duration_seconds),
+              format: finalFmt,
+              audioUrl: url,
+              downloadName,
+              createdAt: new Date().toLocaleTimeString(),
+            },
+            ...prev,
+          ]);
           break;
         }
         if (status.status === "failed") throw new Error(status.error || "The music model could not complete this song.");
         attempts += 1;
       }
-      if (attempts >= 180) throw new Error("This generation is taking longer than expected. Your job may still be running; check again later.");
-    } catch (e) { setError(e.message || "Song generation failed."); }
-    finally { setBusy(false); pollRef.current = false; }
+      if (attempts >= 450) throw new Error("This generation is taking longer than expected. Your job may still be running; check again later.");
+    } catch (e) {
+      setError(e.message || "Song generation failed.");
+    } finally {
+      setBusy(false);
+      pollRef.current = false;
+    }
   }
 
+  const engines = Array.isArray(provider.engines) && provider.engines.length ? provider.engines : DEFAULT_ENGINES;
+  const totalParts = Number(job?.total_parts || 1);
+  const currentPart = Math.min(totalParts, Math.max(1, Number(job?.current_part || 1)));
+  const progressPercent = totalParts > 1 ? Math.round((currentPart / totalParts) * 100) : 0;
+
   return <section className="content voice-studio song-studio">
-    <div className="page-heading"><div className="eyebrow"><span/> MUSIC PRODUCTION</div><h1>Songs <em>Studio.</em></h1><p>Create original devotional songs with editable lyrics, music direction and long-form duration.</p></div>
-    <div className="voice-status-row"><div><Music2 size={20}/><div><strong>{provider.reachable ? "ACE-Step music engine reachable" : provider.configured ? "Music engine configured, offline" : "Music engine not connected"}</strong><span>{provider.message}</span></div></div><button className="secondary-btn" type="button" onClick={checkProvider} disabled={provider.checking}><RefreshCw size={14}/>{provider.checking ? "Checking…" : "Check engine"}</button></div>
-    <form className="form-panel" onSubmit={generate}>
-      <div className="voice-section-title"><AudioLines size={18}/><strong>Song brief</strong></div>
-      <div className="song-fields"><div className="song-field"><label htmlFor="song-title">Song title (for your download)</label><input id="song-title" className="voice-textarea song-title-input" value={form.title} onChange={e=>setForm({...form,title:e.target.value})} placeholder="e.g. Mahadev Shambhu"/><label htmlFor="song-direction">Music direction</label><textarea id="song-direction" className="voice-textarea song-direction-input" value={form.caption} onChange={e=>setForm({...form,caption:e.target.value})} maxLength={2000} required/></div>
-      <div className="song-field"><label htmlFor="song-lyrics">Bhajan lyrics</label><textarea id="song-lyrics" className="voice-textarea song-lyrics-input" value={form.lyrics} onChange={e=>setForm({...form,lyrics:e.target.value})} placeholder={"[Mukhda]\nयहाँ अपने भजन के बोल लिखें…\n\n[Antara 1]\n…"} maxLength={12000} required/></div></div>
-      <div className="voice-controls">
-        <label>Vocal direction<select value={form.vocal_style} onChange={e=>setForm({...form,vocal_style:e.target.value})}><option>Warm Indian male lead vocal</option><option>Soft Indian female lead vocal</option><option>Male and female devotional duet</option><option>Powerful classical male vocal</option><option>Gentle female classical vocal</option><option>Group devotional chorus</option><option>Instrumental only</option></select></label>
-        <label>Music style<select value={form.music_style} onChange={e=>setForm({...form,music_style:e.target.value})}><option>Indian classical devotional bhajan</option><option>Traditional temple bhajan with harmonium and tabla</option><option>Cinematic orchestral devotional</option><option>Shiva tandav inspired powerful percussion</option><option>Soft meditation with bansuri and tanpura</option><option>Folk devotional with dholak and manjira</option><option>Acoustic soulful bhajan</option><option>Chanting with devotional chorus</option></select></label>
-        <label>Language<select value={form.language} onChange={e=>setForm({...form,language:e.target.value})}><option value="hi">Hindi</option><option value="sa">Sanskrit</option><option value="en">English</option></select></label>
-        <label>Duration<select value={form.duration_seconds} onChange={e=>setForm({...form,duration_seconds:Number(e.target.value)})}>{[60,120,180,240,300,360,420,480,540,600].map(n=><option key={n} value={n}>{Math.floor(n/60)}:{String(n%60).padStart(2,"0")} minutes</option>)}</select></label>
-        <label>File format<select value={form.audio_format} onChange={e=>setForm({...form,audio_format:e.target.value})}><option value="mp3">MP3</option><option value="wav">WAV (larger file)</option></select></label>
-        <label>Music model<select value={form.model} onChange={e=>setForm({...form,model:e.target.value})}>{(provider.models || []).map(item => { const name = typeof item === "string" ? item : item?.name; return name ? <option key={name} value={name}>{name === "acestep-v15-xl-turbo" ? "ACE-Step 1.5 XL Turbo" : name === "acestep-v15-xl-sft" ? "ACE-Step 1.5 XL SFT" : name === "acestep-v15-xl-base" ? "ACE-Step 1.5 XL Base" : name}</option> : null; })}</select></label>
+    <div className="page-heading">
+      <div className="eyebrow"><span /> MUSIC PRODUCTION</div>
+      <h1>Songs <em>Studio.</em></h1>
+      <p>Create original devotional songs up to 10 minutes with multi-engine failover, chunked stitching, and Sanatan presets.</p>
+    </div>
+
+    <div className="voice-status-row">
+      <div>
+        <Music2 size={20} />
+        <div>
+          <strong>{provider.reachable ? "Multi-engine music studio ready" : provider.configured ? "Music engines offline" : "Music engine not connected"}</strong>
+          <span>{provider.message}</span>
+        </div>
       </div>
-      <button className="primary-btn voice-generate" type="submit" disabled={busy || !provider.reachable}><Music2 size={16}/>{busy ? "Generating your song…" : "Generate devotional song"}</button>
-      {!provider.reachable && <div className="service-warning" role="status"><strong>Song engine needs reconnection.</strong><br/>{provider.message || "The in-app ACE-Step provider is not connected yet. External browser generation is not used by this Studio."}<br/><span>No paid provider or automatic fallback is used.</span></div>}
-      {busy && <div className="voice-status-row"><div><LoaderCircle className="spin" size={18}/><div><strong>{job?.status || "Submitting job"}</strong><span>{job?.queue_position ? "Queue position: " + job.queue_position : "The Studio is tracking your generation job."}</span></div></div></div>}
+      <button className="secondary-btn" type="button" onClick={checkProvider} disabled={provider.checking}>
+        <RefreshCw size={14} />{provider.checking ? "Checking…" : "Check engines"}
+      </button>
+    </div>
+
+    <form className="form-panel" onSubmit={generate}>
+      <div className="voice-section-title"><Sparkles size={18} /><strong>Sanatan style presets</strong></div>
+      <div className="song-presets">
+        {SANATAN_PRESETS.map(preset => (
+          <button key={preset.id} type="button" className="secondary-btn song-preset-btn" onClick={() => applyPreset(preset)} disabled={busy}>
+            {preset.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="voice-section-title"><AudioLines size={18} /><strong>Song brief</strong></div>
+      <div className="song-fields">
+        <div className="song-field">
+          <label htmlFor="song-title">Song title (for your download)</label>
+          <input id="song-title" className="voice-textarea song-title-input" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} placeholder="e.g. Mahadev Shambhu" />
+          <label htmlFor="song-direction">Music direction</label>
+          <textarea id="song-direction" className="voice-textarea song-direction-input" value={form.caption} onChange={e => setForm({ ...form, caption: e.target.value })} maxLength={2000} required />
+        </div>
+        <div className="song-field">
+          <label htmlFor="song-lyrics">Bhajan lyrics</label>
+          <textarea id="song-lyrics" className="voice-textarea song-lyrics-input" value={form.lyrics} onChange={e => setForm({ ...form, lyrics: e.target.value })} placeholder={"[Mukhda]\nयहाँ अपने भजन के बोल लिखें…\n\n[Antara 1]\n…"} maxLength={12000} required />
+        </div>
+      </div>
+
+      <div className="voice-controls">
+        <label>Vocal direction
+          <select value={form.vocal_style} onChange={e => setForm({ ...form, vocal_style: e.target.value })}>
+            <option>Warm Indian male lead vocal</option>
+            <option>Soft Indian female lead vocal</option>
+            <option>Male and female devotional duet</option>
+            <option>Powerful classical male vocal</option>
+            <option>Gentle female classical vocal</option>
+            <option>Group devotional chorus</option>
+            <option>Chanting with devotional chorus</option>
+            <option>Instrumental only</option>
+          </select>
+        </label>
+        <label>Music style
+          <select value={form.music_style} onChange={e => setForm({ ...form, music_style: e.target.value })}>
+            <option>Indian classical devotional bhajan</option>
+            <option>Traditional temple bhajan with harmonium and tabla</option>
+            <option>Cinematic orchestral devotional</option>
+            <option>Shiva tandav inspired powerful percussion</option>
+            <option>Soft meditation with bansuri and tanpura</option>
+            <option>Folk devotional with dholak and manjira</option>
+            <option>Acoustic soulful bhajan</option>
+            <option>Chanting with devotional chorus</option>
+          </select>
+        </label>
+        <label>Language
+          <select value={form.language} onChange={e => setForm({ ...form, language: e.target.value })}>
+            <option value="hi">Hindi</option>
+            <option value="sa">Sanskrit</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+        <label>Duration
+          <select value={form.duration_seconds} onChange={e => setForm({ ...form, duration_seconds: Number(e.target.value) })}>
+            {DURATION_OPTIONS.map(opt => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        </label>
+        <label>File format
+          <select value={form.audio_format} onChange={e => setForm({ ...form, audio_format: e.target.value })}>
+            <option value="mp3">MP3</option>
+            <option value="wav">WAV (lossless)</option>
+          </select>
+        </label>
+        <label>AI Music Engine
+          <select value={form.engine} onChange={e => setForm({ ...form, engine: e.target.value, model: e.target.value })}>
+            {engines.map(eng => (
+              <option key={eng.id} value={eng.id}>
+                {eng.label}{eng.reachable === false ? " (auto-failover)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <button className="primary-btn voice-generate" type="submit" disabled={busy || !provider.reachable}>
+        <Music2 size={16} />{busy ? "Generating your song…" : "Generate devotional song"}
+      </button>
+
+      {!provider.reachable && (
+        <div className="service-warning" role="status">
+          <strong>Song engine needs reconnection.</strong><br />
+          {provider.message || "The in-app music engines are not connected yet."}<br />
+          <span>No paid provider is used.</span>
+        </div>
+      )}
+
+      {busy && (
+        <div className="voice-status-row song-progress-card">
+          <div>
+            <LoaderCircle className="spin" size={18} />
+            <div style={{ width: "100%" }}>
+              <strong>
+                {totalParts > 1 ? `Part ${currentPart}/${totalParts} · ` : ""}
+                {job?.status || "Submitting job"}
+              </strong>
+              <span>
+                {job?.progress_message || (job?.queue_position ? "Queue position: " + job.queue_position : "Tracking multi-engine generation…")}
+              </span>
+              {totalParts > 1 && (
+                <div className="song-progress-bar" aria-label={`Part ${currentPart} of ${totalParts}`}>
+                  <div className="song-progress-fill" style={{ width: `${progressPercent}%` }} />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {error && <p className="notice" role="alert">{error}</p>}
-      {audioUrl && <div className="plan-block"><label>YOUR GENERATED SONG</label><audio controls src={audioUrl} style={{width:"100%"}}/><a className="secondary-btn" href={audioUrl} download={`${fileSlug(form.title || form.caption || form.lyrics)}_${form.language || "audio"}_${fileStamp()}.${resultFormat}`}><Download size={14}/> Download {resultFormat.toUpperCase()}</a></div>}
-      <p className="service-warning"><ShieldCheck size={13}/> Vocal direction is a prompt to the model, not a guaranteed singer identity. Listen to each result before publishing. Free-first provider connection; no paid fallback is used.</p>
+
+      {audioUrl && (
+        <div className="plan-block">
+          <label>YOUR GENERATED SONG</label>
+          <audio controls src={audioUrl} style={{ width: "100%" }} />
+          <a className="secondary-btn" href={audioUrl} download={`${fileSlug(form.title || form.caption || form.lyrics)}_${form.language || "audio"}_${fileStamp()}.${resultFormat}`}>
+            <Download size={14} /> Download {resultFormat.toUpperCase()}
+          </a>
+        </div>
+      )}
+
+      {tracks.length > 0 && (
+        <div className="plan-block song-history">
+          <label><History size={13} /> GENERATED TRACKS HISTORY ({tracks.length})</label>
+          <div className="song-history-list">
+            {tracks.map(track => (
+              <div key={track.id} className="song-history-item">
+                <div className="song-history-meta">
+                  <strong>{track.title}</strong>
+                  <span>{track.engineLabel} · {formatDurationLabel(track.duration_seconds)} · {track.format.toUpperCase()} · {track.createdAt}</span>
+                </div>
+                <audio controls src={track.audioUrl} style={{ width: "100%" }} />
+                <a className="secondary-btn" href={track.audioUrl} download={track.downloadName}>
+                  <Download size={13} /> Download {track.format.toUpperCase()}
+                </a>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <p className="service-warning">
+        <ShieldCheck size={13} /> Long tracks (&gt;2 min) are generated in consistent stanza chunks with automatic Space/token failover and stitched with smooth crossfades. Listen before publishing.
+      </p>
     </form>
   </section>;
 }

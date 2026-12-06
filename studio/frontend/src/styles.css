@@ -371,5 +371,15 @@
 .song-lyrics-input{height:180px!important}
 .song-studio .voice-controls label{display:flex;flex-direction:column;gap:8px;min-width:0}
 .song-studio .voice-controls select{width:100%;min-width:0;height:40px;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:8px;padding:0 10px}
+.song-presets{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px}
+.song-preset-btn{padding:7px 12px;font-size:11px;border-radius:999px}
+.song-progress-card>div{width:100%}
+.song-progress-bar{margin-top:8px;height:6px;width:100%;border-radius:999px;background:#232026;overflow:hidden}
+.song-progress-fill{height:100%;background:linear-gradient(90deg,#c9a45c,#e8ca8b);transition:width .35s ease}
+.song-history-list{display:grid;gap:12px;margin-top:8px}
+.song-history-item{display:grid;gap:8px;padding:12px;border:1px solid #39363a;border-radius:9px;background:#0f0f13}
+.song-history-meta{display:flex;flex-direction:column;gap:3px}
+.song-history-meta strong{color:#eee9df;font-size:12px}
+.song-history-meta span{color:#a99a80;font-size:10px}
 @media(max-width:900px){.song-fields{grid-template-columns:1fr}}
 @media(max-width:650px){.song-fields{gap:14px}.song-studio .voice-controls{grid-template-columns:1fr}}

@@ -3,8 +3,11 @@ import importlib.util
 import io
 import json
 import os
+import struct
 import tempfile
+import time
 import unittest
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -378,7 +381,7 @@ class SongsStudioUnitTests(unittest.TestCase):
                             created = songs_studio.submit_hf_song_job(
                                 caption="Devotional bhajan",
                                 lyrics="हर हर महादेव",
-                                duration_seconds=180,
+                                duration_seconds=90,
                                 language="hi",
                                 model="acestep-v15-xl-turbo",
                                 vocal_style="Group devotional chorus",
@@ -749,13 +752,268 @@ class SongsStudioUnitTests(unittest.TestCase):
                             first_poll = songs_studio.poll_hf_song_job(created["job_id"])
                             second_poll = songs_studio.poll_hf_song_job(created["job_id"])
 
-            self.assertEqual(visited_spaces, ["Reubencf/Kiku-ACE-Step-15", "Sukhjitraja/ACE-Step"])
+            self.assertEqual(visited_spaces, ["Reubencf/Kiku-ACE-Step-15", "Reubencf/Kiku-ACE-Step"])
             self.assertEqual(first_poll["status"], "queued")
             self.assertEqual(second_poll["status"], "succeeded")
             self.assertEqual(second_poll["audio_url"], f"/api/songs/audio?job_id={created['job_id']}")
             audio_bytes, media_type = songs_studio.read_hf_song_audio(created["job_id"])
             self.assertEqual(media_type, "audio/mpeg")
             self.assertTrue(audio_bytes.startswith(b"ID3"))
+
+    def test_split_lyrics_into_chunks_for_600s_hanuman_chalisa(self):
+        short_chunks = songs_studio.split_lyrics_into_chunks("ॐ नमः शिवाय", 90)
+        self.assertEqual(len(short_chunks), 1)
+        self.assertEqual(short_chunks[0]["duration_seconds"], 90.0)
+
+        stanzas = [f"[Chaupai {i}]\nजय हनुमान ज्ञान गुन सागर {i}\nजय कपीस तिहुँ लोक उजागर {i}" for i in range(1, 13)]
+        full_lyrics = "\n\n".join(stanzas)
+        long_chunks = songs_studio.split_lyrics_into_chunks(full_lyrics, 600)
+        self.assertGreaterEqual(len(long_chunks), 5)
+        for chunk in long_chunks:
+            self.assertGreaterEqual(chunk["duration_seconds"], 90.0)
+            self.assertLessEqual(chunk["duration_seconds"], 120.0)
+            self.assertTrue(chunk["lyrics"].strip())
+        combined = "\n".join(chunk["lyrics"] for chunk in long_chunks)
+        for i in range(1, 13):
+            self.assertIn(f"[Chaupai {i}]", combined)
+
+    def test_hf_tokens_list_and_quota_rotation(self):
+        with patch.dict(os.environ, {"HF_TOKENS": "hf_one, hf_two , hf_one", "HF_TOKEN": "hf_three"}, clear=False):
+            self.assertEqual(songs_studio.hf_tokens_list(), ["hf_one", "hf_two", "hf_three"])
+
+        info = {
+            "named_endpoints": {
+                "/song": {
+                    "parameters": [
+                        {"label": "Style", "parameter_name": "style", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Length (-1 lets the model choose)", "parameter_name": "duration", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Seed", "parameter_name": "seed", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Tempo, key and metre (JSON, optional)", "parameter_name": "meta_json", "python_type": {"type": "str"}, "component": "Textbox"},
+                    ],
+                    "returns": [{"label": "Status", "component": "Textbox"}, {"label": "Song", "component": "Audio"}],
+                }
+            }
+        }
+        seen_tokens = []
+
+        class QuotaThenSuccessJob:
+            def __init__(self, tok):
+                self.tok = tok
+
+            def status(self):
+                return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+            def done(self):
+                return True
+
+            def result(self, timeout=None):
+                if self.tok == "hf_tok1":
+                    raise RuntimeError("You have exceeded your ZeroGPU quota")
+                return ("ok", self.audio_path)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav_path = Path(tmpdir) / "ok.wav"
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(22050)
+                wf.writeframes(b"\x00\x00\x00\x00" * 1000)
+
+            class FakeClient:
+                def __init__(self, src, token=None, hf_token=None, **kwargs):
+                    self.tok = token or hf_token
+                    seen_tokens.append(self.tok)
+
+                def submit(self, *args, api_name=None):
+                    job = QuotaThenSuccessJob(self.tok)
+                    job.audio_path = str(wav_path)
+                    return job
+
+                def close(self):
+                    pass
+
+            with patch.dict(os.environ, {"HF_TOKENS": "hf_tok1,hf_tok2", "HF_TOKEN": ""}, clear=False):
+                with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                    with patch("app.songs_studio.fetch_gradio_api_info", return_value=info):
+                        with patch("gradio_client.Client", FakeClient):
+                            out_path, used_space, _ = songs_studio._execute_single_chunk_with_failover(
+                                candidates=["Reubencf/Kiku-ACE-Step-15"],
+                                request_params={"caption": "Bhajan", "lyrics": "ॐ", "duration_seconds": 30, "seed": 77},
+                                hf_token=None,
+                                work_dir=Path(tmpdir),
+                            )
+            self.assertEqual(seen_tokens, ["hf_tok1", "hf_tok2"])
+            self.assertEqual(used_space, "Reubencf/Kiku-ACE-Step-15")
+            self.assertTrue(out_path.is_file())
+
+    def test_multi_engine_mapping_diffrhythm_and_musicgen(self):
+        dr_info = {
+            "named_endpoints": {
+                "/infer_music": {
+                    "parameters": [
+                        {"label": "Lyrics", "parameter_name": "lrc", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Audio Prompt", "parameter_name": "audio_prompt", "python_type": {"type": "filepath"}, "component": "Audio"},
+                        {"label": "Text Prompt", "parameter_name": "text_prompt", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Seed", "parameter_name": "seed", "parameter_has_default": True, "parameter_default": 0, "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Randomize seed", "parameter_name": "randomize_seed", "parameter_has_default": True, "parameter_default": True, "python_type": {"type": "bool"}, "component": "Checkbox"},
+                        {"label": "Output Format", "parameter_name": "file_type", "parameter_has_default": True, "parameter_default": "mp3", "type": {"type": "string", "enum": ["wav", "mp3", "ogg"]}, "python_type": {"type": "str"}, "component": "Dropdown"},
+                    ],
+                    "returns": [{"label": "Audio Result", "component": "Audio"}],
+                }
+            }
+        }
+        dr_args, dr_meta = songs_studio.build_generation_args(
+            dr_info,
+            caption="Devotional bhajan",
+            lyrics="ॐ नमः शिवाय",
+            duration_seconds=90,
+            seed=1234,
+            audio_format="mp3",
+        )
+        self.assertEqual(dr_meta["api_name"], "/infer_music")
+        self.assertIn("[start]", dr_args[0])
+        self.assertEqual(dr_args[3], 1234)
+        self.assertFalse(dr_args[4])
+        self.assertEqual(dr_args[5], "mp3")
+
+        mg_info = {
+            "named_endpoints": {
+                "/generate_audio": {
+                    "parameters": [
+                        {"label": "Prompt", "parameter_name": "text_prompt", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Audio length in seconds", "parameter_name": "audio_length_in_s", "parameter_has_default": True, "parameter_default": 15, "python_type": {"type": "float"}, "component": "Slider"},
+                        {"label": "Streaming interval in seconds", "parameter_name": "play_steps_in_s", "parameter_has_default": True, "parameter_default": 1.5, "python_type": {"type": "float"}, "component": "Slider"},
+                        {"label": "Seed for random generations", "parameter_name": "seed", "parameter_has_default": True, "parameter_default": 5, "python_type": {"type": "float"}, "component": "Slider"},
+                    ],
+                    "returns": [{"label": "Generated Music", "component": "Audio"}],
+                }
+            }
+        }
+        mg_args, mg_meta = songs_studio.build_generation_args(
+            mg_info,
+            caption="Krishna bansuri",
+            lyrics="[Instrumental]",
+            duration_seconds=45,
+            seed=42,
+        )
+        self.assertEqual(mg_meta["api_name"], "/generate_audio")
+        self.assertEqual(mg_args[1], 30.0)
+        self.assertEqual(mg_args[2], 1.5)
+        self.assertTrue(1 <= mg_args[3] <= 10)
+
+    def test_stitch_audio_chunks_pure_python_wave_crossfade_and_ffmpeg_path(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            chunks = []
+            sample_rate = 16000
+            frames_per_chunk = sample_rate * 2  # 2 seconds
+            for val in (1000, -1000):
+                p = tmp / f"chunk_{val}.wav"
+                with wave.open(str(p), "wb") as wf:
+                    wf.setnchannels(2)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sample_rate)
+                    wf.writeframes(struct.pack("<hh", val, val) * frames_per_chunk)
+                chunks.append(p)
+
+            with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                stitched = songs_studio.stitch_audio_chunks(chunks, output_dir=tmp, target_format="wav", crossfade_seconds=0.5)
+            self.assertTrue(stitched.is_file())
+            with wave.open(str(stitched), "rb") as out_wf:
+                self.assertEqual(out_wf.getnchannels(), 2)
+                self.assertEqual(out_wf.getframerate(), sample_rate)
+                # 2s + 2s - 0.5s overlap = 3.5s
+                self.assertEqual(out_wf.getnframes(), int(sample_rate * 3.5))
+
+            captured_cmds = []
+
+            def fake_run(cmd, capture_output=True, text=True, timeout=240):
+                captured_cmds.append(cmd)
+                Path(cmd[-1]).write_bytes(b"ID3\x03\x00stitched-mp3")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                with patch("app.songs_studio.subprocess.run", side_effect=fake_run):
+                    mp3_out = songs_studio.stitch_audio_chunks(chunks, output_dir=tmp, target_format="mp3", crossfade_seconds=1.5)
+            self.assertTrue(mp3_out.is_file())
+            self.assertIn("acrossfade=d=1.50:c1=tri:c2=tri", " ".join(captured_cmds[0]))
+
+    def test_multichunk_job_worker_generates_consistent_seed_parts_and_stitches(self):
+        kiku_info = {
+            "named_endpoints": {
+                "/song": {
+                    "parameters": [
+                        {"label": "Style", "parameter_name": "style", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Length (-1 lets the model choose)", "parameter_name": "duration", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Seed", "parameter_name": "seed", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Tempo, key and metre (JSON, optional)", "parameter_name": "meta_json", "python_type": {"type": "str"}, "component": "Textbox"},
+                    ],
+                    "returns": [{"label": "Status", "component": "Textbox"}, {"label": "Song", "component": "Audio"}],
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            chunk_wav = Path(tmpdir) / "part.wav"
+            with wave.open(str(chunk_wav), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(struct.pack("<hh", 500, 500) * 16000)
+
+            submitted_seeds = []
+
+            class FakeJob:
+                def status(self):
+                    return SimpleNamespace(code="IN_QUEUE", rank=1)
+
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    return ("ok", str(chunk_wav))
+
+            class FakeClient:
+                def __init__(self, src, **kwargs):
+                    pass
+
+                def submit(self, *args, api_name=None):
+                    submitted_seeds.append(args[3])
+                    return FakeJob()
+
+                def close(self):
+                    pass
+
+            lyrics = "[Chaupai 1]\nLine A\n\n[Chaupai 2]\nLine B\n\n[Chaupai 3]\nLine C"
+            with patch.dict(os.environ, {"ACESTEP_SPACE_ID": "", "HF_TOKEN": ""}, clear=False):
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                    with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                        with patch("app.songs_studio.fetch_gradio_api_info", return_value=kiku_info):
+                            with patch("gradio_client.Client", FakeClient):
+                                created = songs_studio.submit_hf_song_job(
+                                    caption="Hanuman Chalisa",
+                                    lyrics=lyrics,
+                                    duration_seconds=300,
+                                    engine="acestep-v15",
+                                    seed=999,
+                                    audio_format="wav",
+                                )
+                                self.assertEqual(created["total_parts"], 3)
+                                final_state = None
+                                for _ in range(50):
+                                    final_state = songs_studio.poll_hf_song_job(created["job_id"])
+                                    if final_state["status"] in ("succeeded", "failed"):
+                                        break
+                                    time.sleep(0.05)
+
+            self.assertIsNotNone(final_state)
+            self.assertEqual(final_state["status"], "succeeded")
+            self.assertEqual(final_state["total_parts"], 3)
+            self.assertEqual(submitted_seeds, [999, 999, 999])
+            audio_bytes, media_type = songs_studio.read_hf_song_audio(created["job_id"])
+            self.assertEqual(media_type, "audio/wav")
+            self.assertTrue(audio_bytes.startswith(b"RIFF"))
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")

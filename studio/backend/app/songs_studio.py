@@ -1,27 +1,95 @@
-"""Songs Studio provider helpers for ACE-Step 1.5 (Hugging Face Space + optional REST override)."""
+"""Songs Studio provider helpers for multi-engine Hugging Face Spaces, chunking, and crossfade stitching."""
 from __future__ import annotations
 
+import concurrent.futures
 import importlib.util
 import inspect
 import json
+import math
 import os
+import random
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 from uuid import uuid4
 
 DEFAULT_HF_SONGS_SPACE = "Reubencf/Kiku-ACE-Step-15"
-DEFAULT_HF_FALLBACK_SPACES = ("Sukhjitraja/ACE-Step", "Reubencf/Kiku-ACE-Step")
-HF_PROVIDER_NAME = "ACE-Step 1.5 (Hugging Face Space)"
+DEFAULT_HF_FALLBACK_SPACES = ("Sukhjitraja/ACE-Step", "Reubencf/Kiku-ACE-Step", "ASLP-lab/DiffRhythm2")
+HF_PROVIDER_NAME = "Sanatan Multi-Engine Music Studio (Hugging Face Spaces)"
+
+DEFAULT_CHUNK_TARGET_SECONDS = 105
+MAX_SINGLE_CHUNK_SECONDS = 120
+CROSSFADE_SECONDS = 1.5
 _JOB_TTL_SECONDS = 7200
 _MAX_TRACKED_JOBS = 50
 
+ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
+    "acestep-v15": {
+        "id": "acestep-v15",
+        "label": "ACE-Step 1.5 Turbo (Hindi & Sanskrit Vocals)",
+        "spaces": ("Reubencf/Kiku-ACE-Step-15", "Reubencf/Kiku-ACE-Step"),
+        "default_model": "acestep-v15-turbo",
+        "supports_vocals": True,
+        "max_chunk_seconds": 120,
+    },
+    "acestep-v1": {
+        "id": "acestep-v1",
+        "label": "ACE-Step v1 (Fast MP3 Vocals & Arrangement)",
+        "spaces": ("Sukhjitraja/ACE-Step", "Reubencf/Kiku-ACE-Step"),
+        "default_model": "ace-step-v1",
+        "supports_vocals": True,
+        "max_chunk_seconds": 120,
+    },
+    "diffrhythm": {
+        "id": "diffrhythm",
+        "label": "DiffRhythm 2 (Full-Arrangement Vocals)",
+        "spaces": ("ASLP-lab/DiffRhythm2", "Reubencf/Kiku-ACE-Step-15"),
+        "default_model": "diffrhythm-2",
+        "supports_vocals": True,
+        "max_chunk_seconds": 120,
+    },
+    "musicgen-instrumental": {
+        "id": "musicgen-instrumental",
+        "label": "MusicGen / Instrumental (Bansuri, Tabla, Sitar)",
+        "spaces": ("sanchit-gandhi/musicgen-streaming", "aach456/music-gen-ai", "Reubencf/Kiku-ACE-Step-15"),
+        "default_model": "musicgen-instrumental",
+        "supports_vocals": False,
+        "max_chunk_seconds": 30,
+    },
+}
+
+_ENGINE_ALIASES: dict[str, str] = {
+    "acestep-v15": "acestep-v15",
+    "acestep-v15-turbo": "acestep-v15",
+    "acestep-v15-xl-turbo": "acestep-v15",
+    "acestep-v15-xl-sft": "acestep-v15",
+    "acestep-v15-xl-base": "acestep-v15",
+    "acestep-v1": "acestep-v1",
+    "ace-step-v1": "acestep-v1",
+    "diffrhythm": "diffrhythm",
+    "diffrhythm2": "diffrhythm",
+    "diffrhythm-2": "diffrhythm",
+    "yue": "diffrhythm",
+    "musicgen-instrumental": "musicgen-instrumental",
+    "musicgen": "musicgen-instrumental",
+    "musicgen-large": "musicgen-instrumental",
+    "musicgen-stereo-large": "musicgen-instrumental",
+}
+
 _JOBS_LOCK = threading.Lock()
 _SONGS_JOBS: dict[str, dict[str, Any]] = {}
+_TOKEN_LOCK = threading.Lock()
+_TOKEN_CURSOR = 0
 
 
 def acestep_config() -> tuple[str, str]:
@@ -30,6 +98,49 @@ def acestep_config() -> tuple[str, str]:
         os.getenv("ACESTEP_API_BASE_URL", "").strip().rstrip("/"),
         os.getenv("ACESTEP_API_KEY", "").strip(),
     )
+
+
+def resolve_engine_id(engine_or_model: str | None) -> str:
+    """Resolve an engine or legacy model identifier to a supported engine key."""
+    cleaned = (engine_or_model or "").strip().lower()
+    return _ENGINE_ALIASES.get(cleaned, "acestep-v15")
+
+
+def hf_tokens_list(hf_token: str | None = None) -> list[str]:
+    """Return deduplicated list of configured Hugging Face tokens (HF_TOKENS or HF_TOKEN)."""
+    if hf_token is not None:
+        cleaned = hf_token.strip()
+        return [cleaned] if cleaned else []
+
+    raw_multi = os.getenv("HF_TOKENS", "")
+    tokens = [part.strip() for part in raw_multi.split(",") if part.strip()]
+    single = os.getenv("HF_TOKEN", "").strip()
+    if single and single not in tokens:
+        tokens.append(single)
+
+    deduped: list[str] = []
+    for tok in tokens:
+        if tok not in deduped:
+            deduped.append(tok)
+    return deduped
+
+
+def hf_token_value(hf_token: str | None = None) -> str:
+    """Return explicit or primary configured Hugging Face token if set."""
+    tokens = hf_tokens_list(hf_token)
+    return tokens[0] if tokens else ""
+
+
+def next_hf_token(offset: int = 0) -> str:
+    """Return a rotating Hugging Face token from HF_TOKENS/HF_TOKEN when available."""
+    global _TOKEN_CURSOR
+    tokens = hf_tokens_list()
+    if not tokens:
+        return ""
+    with _TOKEN_LOCK:
+        idx = (_TOKEN_CURSOR + offset) % len(tokens)
+        _TOKEN_CURSOR = (_TOKEN_CURSOR + 1) % len(tokens)
+    return tokens[idx]
 
 
 def songs_space_id() -> str:
@@ -41,33 +152,35 @@ def songs_space_id() -> str:
     )
 
 
-def songs_space_candidates(space_id: str | None = None) -> list[str]:
-    """Return ordered Hugging Face Space IDs (primary followed by verified fallbacks)."""
+def songs_space_candidates(
+    space_id: str | None = None,
+    *,
+    engine: str | None = None,
+) -> list[str]:
+    """Return ordered Hugging Face Space IDs for the chosen engine with automatic fallbacks."""
     if space_id:
         return [space_id.strip()]
+
     override = os.getenv("ACESTEP_SPACE_ID", "").strip() or os.getenv("HF_SONGS_SPACE", "").strip()
     fallback_env = os.getenv("ACESTEP_FALLBACK_SPACES", "").strip()
     if override:
         raw_list = [override] + ([s.strip() for s in fallback_env.split(",") if s.strip()] if fallback_env else [])
     else:
-        fallbacks = (
+        resolved_engine = resolve_engine_id(engine)
+        engine_spaces = list(ENGINE_DEFINITIONS[resolved_engine]["spaces"])
+        extra_fallbacks = (
             [s.strip() for s in fallback_env.split(",") if s.strip()]
             if fallback_env
             else list(DEFAULT_HF_FALLBACK_SPACES)
         )
-        raw_list = [DEFAULT_HF_SONGS_SPACE, *fallbacks]
+        # If musicgen-instrumental is explicitly selected, only include vocal Spaces as final fallback.
+        raw_list = [*engine_spaces, *extra_fallbacks]
 
     deduped: list[str] = []
     for item in raw_list:
         if item and item not in deduped:
             deduped.append(item)
     return deduped
-
-
-def hf_token_value(hf_token: str | None = None) -> str:
-    """Return explicit or environment Hugging Face token if set."""
-    raw = os.getenv("HF_TOKEN", "") if hf_token is None else hf_token
-    return raw.strip()
 
 
 def space_id_to_url(space_id: str) -> str:
@@ -90,7 +203,7 @@ def fetch_gradio_api_info(
     hf_token: str | None = None,
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    """Fetch /gradio_api/info from the ACE-Step Hugging Face Space using urllib."""
+    """Fetch /gradio_api/info from a Hugging Face Space using urllib."""
     resolved_space = space_id or songs_space_id()
     base_url = space_id_to_url(resolved_space)
     token = hf_token_value(hf_token)
@@ -163,6 +276,15 @@ def parse_generation_schema(
     elif isinstance(named.get("/generation_wrapper"), dict) and isinstance(named["/generation_wrapper"].get("parameters"), list):
         api_name = "/generation_wrapper"
         endpoint = named["/generation_wrapper"]
+    elif isinstance(named.get("/infer_music"), dict) and isinstance(named["/infer_music"].get("parameters"), list):
+        api_name = "/infer_music"
+        endpoint = named["/infer_music"]
+    elif isinstance(named.get("/generate_audio"), dict) and isinstance(named["/generate_audio"].get("parameters"), list):
+        api_name = "/generate_audio"
+        endpoint = named["/generate_audio"]
+    elif isinstance(named.get("/generate_music"), dict) and isinstance(named["/generate_music"].get("parameters"), list):
+        api_name = "/generate_music"
+        endpoint = named["/generate_music"]
     elif isinstance(named.get("/generate"), dict) and isinstance(named["/generate"].get("parameters"), list):
         api_name = "/generate"
         endpoint = named["/generate"]
@@ -170,7 +292,7 @@ def parse_generation_schema(
         api_name = "/__call__"
         endpoint = named["/__call__"]
     else:
-        raise ValueError("ACE-Step Space generation endpoint was not found in /gradio_api/info.")
+        raise ValueError("Supported generation endpoint was not found in /gradio_api/info.")
 
     parameters: list[dict[str, Any]] = [p for p in endpoint["parameters"] if isinstance(p, dict)]
     models: list[str] = []
@@ -188,19 +310,25 @@ def parse_generation_schema(
             default_model = str(default) if default else (models[0] if models else None)
         elif label == "Vocal Language" and enum_vals:
             languages = enum_vals
-        elif label == "Audio Format" and enum_vals:
+        elif (label in ("Audio Format", "Output Format") or pname == "file_type") and enum_vals:
             audio_formats = enum_vals
 
     if api_name in ("/song", "/instrumental") and not models:
         models = ["acestep-v15-turbo"]
         default_model = "acestep-v15-turbo"
-        if not audio_formats:
-            audio_formats = ["wav"]
+        audio_formats = audio_formats or ["wav"]
+    elif api_name == "/infer_music" and not models:
+        models = ["diffrhythm-2"]
+        default_model = "diffrhythm-2"
+        audio_formats = audio_formats or ["mp3", "wav", "ogg"]
+    elif api_name in ("/generate_audio", "/generate_music") and not models:
+        models = ["musicgen-instrumental"]
+        default_model = "musicgen-instrumental"
+        audio_formats = audio_formats or ["wav"]
     elif api_name in ("/__call__", "/generate") and not models:
         models = ["ace-step-v1"]
         default_model = "ace-step-v1"
-        if not audio_formats:
-            audio_formats = ["wav"] if api_name == "/generate" else ["mp3"]
+        audio_formats = audio_formats or (["wav"] if api_name == "/generate" else ["mp3"])
 
     return {
         "api_name": api_name,
@@ -366,6 +494,12 @@ def is_uninitialized_model_error(message: str) -> bool:
     )
 
 
+def is_quota_error_message(message: str) -> bool:
+    """Return True if an error indicates ZeroGPU or Hugging Face rate/quota exhaustion."""
+    lower = (message or "").lower()
+    return any(needle in lower for needle in ("zerogpu", "quota", "exceeded", "rate limit", "too many requests", "429"))
+
+
 def compose_song_prompt(
     caption: str,
     vocal_style: str | None = None,
@@ -386,6 +520,15 @@ def compose_song_prompt(
         prompt = f"{prompt.rstrip('.')}. Style: {style}." if prompt else f"Style: {style}."
 
     return prompt
+
+
+def _format_diffrhythm_lyrics(lyrics: str) -> str:
+    cleaned = (lyrics or "").strip()
+    if not cleaned:
+        return "[start]\n[verse]\n[outro]"
+    if re.search(r"\[(start|verse|chorus|intro|outro)\]", cleaned, flags=re.IGNORECASE):
+        return cleaned
+    return f"[start]\n[verse]\n{cleaned}\n[outro]"
 
 
 def resolve_space_audio_format(
@@ -419,6 +562,74 @@ def resolve_space_vocal_language(
     return supported[0]
 
 
+def split_lyrics_into_chunks(
+    lyrics: str,
+    duration_seconds: int | float,
+    *,
+    max_chunk_seconds: int = MAX_SINGLE_CHUNK_SECONDS,
+    target_chunk_seconds: int = DEFAULT_CHUNK_TARGET_SECONDS,
+    crossfade_seconds: float = CROSSFADE_SECONDS,
+) -> list[dict[str, Any]]:
+    """Split long song requests at stanza/line boundaries into balanced ~90-120s chunks."""
+    total_duration = max(10.0, float(duration_seconds))
+    cleaned_lyrics = (lyrics or "").strip()
+    if total_duration <= max_chunk_seconds:
+        return [{"part": 1, "total_parts": 1, "lyrics": cleaned_lyrics, "duration_seconds": total_duration}]
+
+    effective_target = min(max_chunk_seconds, max(20, target_chunk_seconds))
+    num_chunks = max(2, math.ceil(total_duration / effective_target))
+    raw_per_chunk = (total_duration + (num_chunks - 1) * crossfade_seconds) / num_chunks
+    per_chunk_duration = round(min(float(max_chunk_seconds), max(15.0, raw_per_chunk)), 1)
+
+    if _is_instrumental_request(None, cleaned_lyrics):
+        return [
+            {
+                "part": idx + 1,
+                "total_parts": num_chunks,
+                "lyrics": cleaned_lyrics or "[Instrumental]",
+                "duration_seconds": per_chunk_duration,
+            }
+            for idx in range(num_chunks)
+        ]
+
+    # Split first by blank lines or section headers like [Mukhda], [Antara 1], [Verse], [Chorus].
+    blocks = [
+        blk.strip()
+        for blk in re.split(r"\n\s*\n+|(?=\[(?:verse|chorus|bridge|mukhda|antara|chaupai|doha|intro|outro|stanza)[^\]]*\])", cleaned_lyrics, flags=re.IGNORECASE)
+        if blk and blk.strip()
+    ]
+    if len(blocks) < num_chunks:
+        lines = [ln.strip() for ln in cleaned_lyrics.splitlines() if ln.strip()]
+        units = lines if len(lines) >= num_chunks else blocks
+    else:
+        units = blocks
+
+    if not units:
+        units = [cleaned_lyrics]
+
+    if len(units) < num_chunks:
+        # Very short lyrics (e.g. a single mantra): reuse across chunks cleanly.
+        buckets = [[cleaned_lyrics] for _ in range(num_chunks)]
+    else:
+        buckets: list[list[str]] = []
+        total_units = len(units)
+        for idx in range(num_chunks):
+            start = (idx * total_units) // num_chunks
+            end = ((idx + 1) * total_units) // num_chunks
+            segment = units[start:end] or [units[min(start, total_units - 1)]]
+            buckets.append(segment)
+
+    return [
+        {
+            "part": idx + 1,
+            "total_parts": num_chunks,
+            "lyrics": "\n".join(bucket).strip() or cleaned_lyrics,
+            "duration_seconds": per_chunk_duration,
+        }
+        for idx, bucket in enumerate(buckets)
+    ]
+
+
 def build_generation_args(
     api_info: dict[str, Any],
     *,
@@ -430,6 +641,7 @@ def build_generation_args(
     vocal_style: str | None = None,
     music_style: str | None = None,
     audio_format: str = "mp3",
+    seed: int | None = None,
 ) -> tuple[list[Any], dict[str, Any]]:
     """Build positional arguments for the target Space generation endpoint from /gradio_api/info."""
     schema = parse_generation_schema(api_info, vocal_style=vocal_style, lyrics=lyrics)
@@ -443,6 +655,7 @@ def build_generation_args(
     chosen_language = resolve_space_vocal_language(language, schema["languages"])
     chosen_format = resolve_space_audio_format(audio_format, schema["audio_formats"])
     duration_value = float(duration_seconds)
+    resolved_seed = int(seed) if seed is not None and int(seed) >= 0 else -1
 
     args: list[Any] = []
     api_name = schema["api_name"]
@@ -460,13 +673,46 @@ def build_generation_args(
             elif pname == "duration" or label.startswith("Length"):
                 value = duration_value
             elif pname == "seed" or label == "Seed":
-                value = -1
+                value = resolved_seed
             elif pname == "meta_json":
                 value = ""
             elif pname == "steps":
                 value = 8
             elif pname == "guidance":
                 value = 7
+        elif api_name == "/infer_music":
+            if pname == "lrc" or label == "Lyrics":
+                value = _format_diffrhythm_lyrics(clean_lyrics)
+            elif pname == "text_prompt" or label == "Text Prompt":
+                value = full_prompt
+            elif pname == "seed" or label == "Seed":
+                value = max(0, resolved_seed) if resolved_seed >= 0 else 0
+            elif pname == "randomize_seed" or label == "Randomize seed":
+                value = resolved_seed < 0
+            elif pname == "file_type" or label == "Output Format":
+                value = chosen_format
+            elif pname == "Music_Duration" or "Duration" in label:
+                value = min(285.0, max(10.0, duration_value))
+            elif pname == "audio_prompt":
+                value = None
+        elif api_name == "/generate_audio":
+            if pname == "text_prompt" or label == "Prompt":
+                value = full_prompt
+            elif pname == "audio_length_in_s" or "Audio length" in label:
+                value = min(30.0, max(5.0, duration_value))
+            elif pname == "play_steps_in_s":
+                value = 1.5
+            elif pname == "seed":
+                value = ((resolved_seed % 10) + 1) if resolved_seed >= 0 else 5
+        elif api_name == "/generate_music":
+            if pname == "prompt" or label == "Music Description":
+                value = full_prompt
+            elif pname == "duration_seconds" or "Duration" in label:
+                value = min(30.0, max(5.0, duration_value))
+            elif pname == "use_gpu":
+                value = True
+            elif pname == "unconditional":
+                value = False
         elif api_name == "/generate":
             if pname == "prompt" or label == "Style":
                 value = full_prompt
@@ -475,7 +721,7 @@ def build_generation_args(
             elif pname == "duration" or label.startswith("Length"):
                 value = duration_value
             elif pname == "seed" or label == "Seed":
-                value = -1
+                value = resolved_seed
         elif api_name == "/__call__":
             if pname == "audio_duration" or label == "Audio Duration":
                 value = duration_value
@@ -483,6 +729,8 @@ def build_generation_args(
                 value = full_prompt
             elif pname == "lyrics" or label == "Lyrics":
                 value = clean_lyrics
+            elif pname == "manual_seeds" and resolved_seed >= 0:
+                value = str(resolved_seed)
         else:
             if pname == "selected_model" or label == "models":
                 value = chosen_model
@@ -507,9 +755,9 @@ def build_generation_args(
             elif label == "Thinking":
                 value = True
             elif label == "Random Seed":
-                value = True
+                value = resolved_seed < 0
             elif label == "Seed":
-                value = "-1"
+                value = str(resolved_seed) if resolved_seed >= 0 else "-1"
             elif enum_vals == ["text2music", "repaint", "cover"]:
                 value = "text2music"
 
@@ -526,7 +774,12 @@ def build_generation_args(
     return args, metadata
 
 
-def create_gradio_client(space_id: str | None = None, hf_token: str | None = None):
+def create_gradio_client(
+    space_id: str | None = None,
+    hf_token: str | None = None,
+    *,
+    download_files: bool | str | None = None,
+):
     """Instantiate gradio_client.Client, passing hf_token when HF_TOKEN is set."""
     from gradio_client import Client
 
@@ -540,6 +793,8 @@ def create_gradio_client(space_id: str | None = None, hf_token: str | None = Non
         kwargs["verbose"] = False
     if "max_workers" in sig_params:
         kwargs["max_workers"] = 4
+    if download_files is not None and ("download_files" in sig_params or has_var_kw):
+        kwargs["download_files"] = download_files
 
     if token:
         # gradio_client 1.x uses hf_token; gradio_client 2.x renamed it to token.
@@ -580,56 +835,356 @@ def inspect_hf_space_endpoints(space_id: str | None = None, hf_token: str | None
                 "returns": details.get("returns", []),
             })
     return {
-        "provider": "ACE-Step v1.5 Hugging Face ZeroGPU",
+        "provider": "Sanatan Multi-Engine Hugging Face ZeroGPU",
         "reachable": True,
         "endpoints": endpoints,
     }
 
 
+def _probe_single_space(space_id: str, hf_token: str | None = None) -> tuple[bool, dict[str, Any] | None, str]:
+    try:
+        api_info = fetch_gradio_api_info(space_id=space_id, hf_token=hf_token, timeout=10.0)
+        schema = parse_generation_schema(api_info)
+        return True, schema, ""
+    except urllib.error.HTTPError as exc:
+        return False, None, f"HTTP {exc.code}"
+    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+        return False, None, type(exc).__name__
+
+
 def get_hf_songs_status(space_id: str | None = None, hf_token: str | None = None) -> dict[str, Any]:
-    """Check public ACE-Step Space availability and available models via /gradio_api/info."""
-    candidates = songs_space_candidates(space_id)
+    """Check availability across all verified music engines and fallback Spaces."""
     if importlib.util.find_spec("gradio_client") is None:
         return {
             "configured": False,
             "reachable": False,
             "provider": HF_PROVIDER_NAME,
             "models": [],
+            "engines": [],
             "default_model": None,
             "message": "gradio_client dependency is not installed on the backend.",
         }
 
-    token_active = bool(hf_token_value(hf_token))
-    auth_note = " Authenticated with HF_TOKEN." if token_active else " Public ZeroGPU queue."
-    last_message = f"Hugging Face Space {candidates[0]} is temporarily unreachable."
+    tokens = hf_tokens_list(hf_token)
+    override = os.getenv("ACESTEP_SPACE_ID", "").strip() or os.getenv("HF_SONGS_SPACE", "").strip()
 
-    for candidate in candidates:
-        try:
-            api_info = fetch_gradio_api_info(space_id=candidate, hf_token=hf_token, timeout=15.0)
-            schema = parse_generation_schema(api_info)
-            fallback_note = f" ({len(candidates) - 1} fallback Space(s) configured.)" if len(candidates) > 1 else ""
-            return {
-                "configured": True,
-                "reachable": True,
-                "provider": HF_PROVIDER_NAME,
-                "space_id": candidate,
-                "models": schema["models"],
-                "default_model": schema["default_model"],
-                "message": f"Hugging Face Space {candidate} is reachable.{auth_note}{fallback_note}",
-            }
-        except urllib.error.HTTPError as exc:
-            last_message = f"Hugging Face Space {candidate} returned HTTP {exc.code}."
-        except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
-            last_message = f"Hugging Face Space {candidate} is temporarily unreachable ({type(exc).__name__})."
+    if space_id or override:
+        candidates = songs_space_candidates(space_id)
+        for candidate in candidates:
+            ok, schema, err = _probe_single_space(candidate, hf_token=tokens[0] if tokens else None)
+            if ok and schema:
+                return {
+                    "configured": True,
+                    "reachable": True,
+                    "provider": HF_PROVIDER_NAME,
+                    "space_id": candidate,
+                    "models": schema["models"],
+                    "engines": [
+                        {
+                            "id": "acestep-v15",
+                            "label": f"Custom Space ({candidate})",
+                            "reachable": True,
+                            "supports_vocals": True,
+                        }
+                    ],
+                    "default_model": schema["default_model"],
+                    "ffmpeg_ready": bool(_find_ffmpeg_exe()),
+                    "token_count": len(tokens),
+                    "message": f"Configured Space {candidate} is reachable.",
+                }
+        return {
+            "configured": True,
+            "reachable": False,
+            "provider": HF_PROVIDER_NAME,
+            "models": [],
+            "engines": [],
+            "default_model": None,
+            "message": f"Configured Space {candidates[0]} is temporarily unreachable.",
+        }
 
+    # Probe primary space of each engine concurrently for fast status response.
+    engine_results: dict[str, tuple[bool, str]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(ENGINE_DEFINITIONS)) as pool:
+        futures = {
+            pool.submit(_probe_single_space, cfg["spaces"][0], tokens[0] if tokens else None): engine_id
+            for engine_id, cfg in ENGINE_DEFINITIONS.items()
+        }
+        for future, engine_id in futures.items():
+            try:
+                ok, _, err = future.result(timeout=12.0)
+                engine_results[engine_id] = (ok, err)
+            except Exception as exc:
+                engine_results[engine_id] = (False, type(exc).__name__)
+
+    engines_payload = []
+    any_reachable = False
+    for engine_id, cfg in ENGINE_DEFINITIONS.items():
+        reachable, _ = engine_results.get(engine_id, (False, ""))
+        if not reachable:
+            # Check secondary Space for this engine if primary failed.
+            for alt_space in cfg["spaces"][1:]:
+                alt_ok, _, _ = _probe_single_space(alt_space, tokens[0] if tokens else None)
+                if alt_ok:
+                    reachable = True
+                    break
+        if reachable:
+            any_reachable = True
+        engines_payload.append({
+            "id": engine_id,
+            "label": cfg["label"],
+            "reachable": reachable,
+            "supports_vocals": cfg["supports_vocals"],
+        })
+
+    auth_note = f" {len(tokens)} HF token(s) active." if tokens else " Public ZeroGPU queue."
     return {
         "configured": True,
-        "reachable": False,
+        "reachable": any_reachable,
         "provider": HF_PROVIDER_NAME,
-        "models": [],
-        "default_model": None,
-        "message": last_message,
+        "space_id": DEFAULT_HF_SONGS_SPACE,
+        "models": list(ENGINE_DEFINITIONS.keys()),
+        "engines": engines_payload,
+        "default_model": "acestep-v15",
+        "ffmpeg_ready": bool(_find_ffmpeg_exe()),
+        "token_count": len(tokens),
+        "message": (
+            f"Multi-engine Hugging Face Spaces ready with automatic failover.{auth_note}"
+            if any_reachable
+            else "All Hugging Face music Spaces are temporarily unreachable."
+        ),
     }
+
+
+def _find_ffmpeg_exe() -> str | None:
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        if bundled and Path(bundled).is_file():
+            return bundled
+    except Exception:
+        pass
+    return None
+
+
+def _download_hls_playlist_audio(m3u8_url: str, output_dir: Path, hf_token: str | None = None) -> str:
+    """Download an HLS .m3u8 stream's .aac segments into a local audio file."""
+    headers = {"User-Agent": "Sanatan-Studio/1.0"}
+    token = hf_token_value(hf_token)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    req = urllib.request.Request(m3u8_url, headers=headers)
+    with urllib.request.urlopen(req, timeout=30.0) as resp:
+        playlist_text = resp.read().decode("utf-8", errors="replace")
+
+    base_dir = m3u8_url.rsplit("/", 1)[0]
+    segments = [line.strip() for line in playlist_text.splitlines() if line.strip() and not line.startswith("#")]
+    if not segments:
+        raise ValueError("HLS playlist contained no audio segments.")
+
+    aac_path = output_dir / f"hls-{uuid4().hex}.aac"
+    with aac_path.open("wb") as out_fp:
+        for seg in segments:
+            seg_url = seg if seg.startswith(("http://", "https://")) else f"{base_dir}/{seg}"
+            seg_req = urllib.request.Request(seg_url, headers=headers)
+            with urllib.request.urlopen(seg_req, timeout=30.0) as seg_resp:
+                out_fp.write(seg_resp.read())
+
+    if aac_path.stat().st_size == 0:
+        raise ValueError("Downloaded HLS audio stream was empty.")
+
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if ffmpeg_exe:
+        wav_path = output_dir / f"hls-{uuid4().hex}.wav"
+        proc = subprocess.run(
+            [ffmpeg_exe, "-y", "-i", str(aac_path), "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", str(wav_path)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if proc.returncode == 0 and wav_path.is_file() and wav_path.stat().st_size > 0:
+            return str(wav_path)
+    return str(aac_path)
+
+
+def _normalize_pcm_frames(
+    frames: bytes,
+    *,
+    src_rate: int,
+    src_channels: int,
+    src_width: int,
+    dst_rate: int,
+    dst_channels: int = 2,
+) -> list[tuple[int, int]]:
+    """Pure-Python PCM normalization to 16-bit stereo samples at dst_rate (Python 3.14 safe)."""
+    if src_width not in (1, 2, 4):
+        raise ValueError(f"Unsupported WAV sample width: {src_width}")
+    frame_size = src_width * src_channels
+    total_frames = len(frames) // frame_size
+    if total_frames == 0:
+        return []
+
+    stereo_samples: list[tuple[int, int]] = []
+    for idx in range(total_frames):
+        offset = idx * frame_size
+        ch_vals: list[int] = []
+        for ch in range(src_channels):
+            pos = offset + ch * src_width
+            if src_width == 1:
+                val = (frames[pos] - 128) * 256
+            elif src_width == 2:
+                val = struct.unpack_from("<h", frames, pos)[0]
+            else:
+                val = struct.unpack_from("<i", frames, pos)[0] >> 16
+            ch_vals.append(val)
+        left = ch_vals[0]
+        right = ch_vals[1] if src_channels >= 2 else ch_vals[0]
+        stereo_samples.append((left, right) if dst_channels == 2 else (left, left))
+
+    if src_rate == dst_rate or not stereo_samples:
+        return stereo_samples
+
+    out_len = max(1, int(round(len(stereo_samples) * dst_rate / src_rate)))
+    resampled: list[tuple[int, int]] = []
+    max_src = len(stereo_samples) - 1
+    for i in range(out_len):
+        src_pos = i * (len(stereo_samples) - 1) / max(1, out_len - 1) if out_len > 1 else 0.0
+        lo = int(src_pos)
+        hi = min(max_src, lo + 1)
+        frac = src_pos - lo
+        l0, r0 = stereo_samples[lo]
+        l1, r1 = stereo_samples[hi]
+        resampled.append((int(l0 + (l1 - l0) * frac), int(r0 + (r1 - r0) * frac)))
+    return resampled
+
+
+def _stitch_wav_chunks_pure_python(
+    chunk_paths: list[Path],
+    output_path: Path,
+    crossfade_seconds: float = CROSSFADE_SECONDS,
+) -> Path:
+    """Stitch WAV chunks with linear crossfade using Python's built-in wave module."""
+    decoded: list[tuple[int, list[tuple[int, int]]]] = []
+    target_rate = 44100
+    for idx, path in enumerate(chunk_paths):
+        with wave.open(str(path), "rb") as wf:
+            rate = wf.getframerate()
+            channels = wf.getnchannels()
+            width = wf.getsampwidth()
+            raw = wf.readframes(wf.getnframes())
+        if idx == 0 and rate >= 8000:
+            target_rate = rate
+        decoded.append((rate, _normalize_pcm_frames(raw, src_rate=rate, src_channels=channels, src_width=width, dst_rate=target_rate)))
+
+    merged: list[tuple[int, int]] = list(decoded[0][1])
+    fade_frames = max(0, int(target_rate * crossfade_seconds))
+
+    for _, next_samples in decoded[1:]:
+        if not next_samples:
+            continue
+        overlap = min(fade_frames, len(merged) // 3, len(next_samples) // 3)
+        if overlap > 0:
+            tail = merged[-overlap:]
+            head = next_samples[:overlap]
+            blended: list[tuple[int, int]] = []
+            for i in range(overlap):
+                w_next = (i + 1) / (overlap + 1)
+                w_prev = 1.0 - w_next
+                l_val = max(-32768, min(32767, int(tail[i][0] * w_prev + head[i][0] * w_next)))
+                r_val = max(-32768, min(32767, int(tail[i][1] * w_prev + head[i][1] * w_next)))
+                blended.append((l_val, r_val))
+            merged = merged[:-overlap] + blended + next_samples[overlap:]
+        else:
+            merged.extend(next_samples)
+
+    pcm_bytes = bytearray()
+    for left, right in merged:
+        pcm_bytes.extend(struct.pack("<hh", left, right))
+
+    with wave.open(str(output_path), "wb") as out_wf:
+        out_wf.setnchannels(2)
+        out_wf.setsampwidth(2)
+        out_wf.setframerate(target_rate)
+        out_wf.writeframes(bytes(pcm_bytes))
+
+    return output_path
+
+
+def _stitch_with_ffmpeg(
+    ffmpeg_exe: str,
+    chunk_paths: list[Path],
+    output_path: Path,
+    *,
+    target_format: str,
+    crossfade_seconds: float = CROSSFADE_SECONDS,
+) -> bool:
+    cmd = [ffmpeg_exe, "-y"]
+    for p in chunk_paths:
+        cmd.extend(["-i", str(p)])
+
+    if len(chunk_paths) == 1:
+        filter_args: list[str] = []
+    else:
+        filters: list[str] = []
+        prev = "[0:a]"
+        for idx in range(1, len(chunk_paths)):
+            out_label = f"[a{idx}]" if idx < len(chunk_paths) - 1 else "[aout]"
+            filters.append(f"{prev}[{idx}:a]acrossfade=d={crossfade_seconds:.2f}:c1=tri:c2=tri{out_label}")
+            prev = out_label
+        filter_args = ["-filter_complex", ";".join(filters), "-map", "[aout]"]
+
+    fmt = target_format.lower()
+    if fmt == "mp3":
+        codec_args = ["-acodec", "libmp3lame", "-q:a", "2"]
+    elif fmt == "flac":
+        codec_args = ["-acodec", "flac"]
+    else:
+        codec_args = ["-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"]
+
+    proc = subprocess.run(cmd + filter_args + codec_args + [str(output_path)], capture_output=True, text=True, timeout=240)
+    return proc.returncode == 0 and output_path.is_file() and output_path.stat().st_size > 0
+
+
+def stitch_audio_chunks(
+    chunk_paths: list[Path],
+    *,
+    output_dir: Path,
+    target_format: str = "mp3",
+    crossfade_seconds: float = CROSSFADE_SECONDS,
+) -> Path:
+    """Stitch one or more audio chunks with smooth crossfade into the target format."""
+    if not chunk_paths:
+        raise ValueError("No generated audio chunks to stitch.")
+
+    fmt = (target_format or "mp3").strip().lower()
+    if fmt not in ("mp3", "wav", "flac"):
+        fmt = "wav"
+
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if len(chunk_paths) == 1:
+        single = chunk_paths[0]
+        if single.suffix.lower() == f".{fmt}" or not ffmpeg_exe:
+            return single
+        out_single = output_dir / f"stitched-{uuid4().hex}.{fmt}"
+        if _stitch_with_ffmpeg(ffmpeg_exe, [single], out_single, target_format=fmt, crossfade_seconds=0.0):
+            return out_single
+        return single
+
+    if ffmpeg_exe:
+        out_ff = output_dir / f"stitched-{uuid4().hex}.{fmt}"
+        if _stitch_with_ffmpeg(ffmpeg_exe, chunk_paths, out_ff, target_format=fmt, crossfade_seconds=crossfade_seconds):
+            return out_ff
+
+    # Pure-Python WAV crossfade fallback (requires WAV chunks; convert or validate).
+    if all(detect_audio_media_type(p, fallback_format=p.suffix.lstrip(".")) == "audio/wav" for p in chunk_paths):
+        out_wav = output_dir / f"stitched-{uuid4().hex}.wav"
+        return _stitch_wav_chunks_pure_python(chunk_paths, out_wav, crossfade_seconds=crossfade_seconds)
+
+    raise RuntimeError("Audio stitching requires ffmpeg to crossfade non-WAV audio formats.")
 
 
 def _close_client_safely(client: Any) -> None:
@@ -677,49 +1232,235 @@ def _submit_on_candidate_list(
     hf_token: str | None = None,
 ) -> dict[str, Any]:
     """Submit a generation job to the first working Space from candidates[start_index:]."""
+    tokens = hf_tokens_list(hf_token)
+    token_choices = tokens or [None]
     last_exc: Exception | None = None
+
     for idx in range(start_index, len(candidates)):
         candidate = candidates[idx]
-        client = None
-        try:
-            api_info = fetch_gradio_api_info(space_id=candidate, hf_token=hf_token, timeout=20.0)
-            args, metadata = build_generation_args(api_info, **request_params)
-            api_name = metadata["api_name"]
-            already_initialized = is_space_already_initialized(space_id=candidate, hf_token=hf_token)
-
-            client = create_gradio_client(space_id=candidate, hf_token=hf_token)
-            init_status = ""
-            if not already_initialized:
-                try:
-                    init_status = initialize_hf_space_service(client, api_info, model=metadata["model"]) or ""
-                except Exception as exc:
-                    init_status = str(exc).strip()[:300]
-            gradio_job = client.submit(*args, api_name=api_name)
-
-            queue_position = None
+        for tok in token_choices:
+            client = None
             try:
-                queue_position = getattr(gradio_job.status(), "rank", None)
-            except Exception:
-                pass
+                api_info = fetch_gradio_api_info(space_id=candidate, hf_token=tok, timeout=20.0)
+                args, metadata = build_generation_args(api_info, **request_params)
+                api_name = metadata["api_name"]
+                already_initialized = is_space_already_initialized(space_id=candidate, hf_token=tok)
+                use_download = False if api_name == "/generate_audio" else None
 
-            return {
-                "candidate_index": idx,
-                "space_id": candidate,
-                "client": client,
-                "gradio_job": gradio_job,
-                "api_info": api_info,
-                "api_name": api_name,
-                "generation_args": args,
-                "metadata": metadata,
-                "init_status": init_status,
-                "queue_position": queue_position,
-            }
-        except Exception as exc:
-            _close_client_safely(client)
-            last_exc = exc
+                client = create_gradio_client(space_id=candidate, hf_token=tok, download_files=use_download)
+                init_status = ""
+                if not already_initialized:
+                    try:
+                        init_status = initialize_hf_space_service(client, api_info, model=metadata["model"]) or ""
+                    except Exception as exc:
+                        init_status = str(exc).strip()[:300]
+                gradio_job = client.submit(*args, api_name=api_name)
+
+                queue_position = None
+                try:
+                    queue_position = getattr(gradio_job.status(), "rank", None)
+                except Exception:
+                    pass
+
+                return {
+                    "candidate_index": idx,
+                    "space_id": candidate,
+                    "client": client,
+                    "gradio_job": gradio_job,
+                    "api_info": api_info,
+                    "api_name": api_name,
+                    "generation_args": args,
+                    "metadata": metadata,
+                    "init_status": init_status,
+                    "queue_position": queue_position,
+                    "hf_token_used": tok or "",
+                }
+            except Exception as exc:
+                _close_client_safely(client)
+                last_exc = exc
+                if not is_quota_error_message(str(exc)):
+                    break
 
     assert last_exc is not None
     raise last_exc
+
+
+def _resolve_chunk_output_to_file(
+    result: Any,
+    *,
+    api_name: str,
+    hf_token: str | None,
+    work_dir: Path,
+) -> tuple[Path | None, str]:
+    """Resolve a Gradio job result into a local audio Path (handling HLS .m3u8 streams)."""
+    if api_name == "/generate_audio":
+        first = result[0] if isinstance(result, (list, tuple)) and result else result
+        if isinstance(first, dict) and isinstance(first.get("url"), str) and ".m3u8" in first["url"]:
+            local_path = _download_hls_playlist_audio(first["url"], work_dir, hf_token=hf_token)
+            return Path(local_path), ""
+
+    audio_path, status_text = extract_generated_audio_path(result)
+    if audio_path:
+        return Path(audio_path), status_text
+    return None, status_text
+
+
+def _execute_single_chunk_with_failover(
+    *,
+    candidates: list[str],
+    request_params: dict[str, Any],
+    hf_token: str | None,
+    work_dir: Path,
+    on_progress: Any = None,
+) -> tuple[Path, str, str]:
+    """Generate one audio chunk sequentially, rotating tokens/Spaces on quota or runtime error."""
+    tokens = hf_tokens_list(hf_token)
+    token_choices: list[str | None] = list(tokens) if tokens else [None]
+    last_error = "No working music Space could complete this chunk."
+
+    for candidate in candidates:
+        for tok in token_choices:
+            client = None
+            try:
+                api_info = fetch_gradio_api_info(space_id=candidate, hf_token=tok, timeout=20.0)
+                args, metadata = build_generation_args(api_info, **request_params)
+                api_name = metadata["api_name"]
+                already_initialized = is_space_already_initialized(space_id=candidate, hf_token=tok)
+                use_download = False if api_name == "/generate_audio" else None
+
+                client = create_gradio_client(space_id=candidate, hf_token=tok, download_files=use_download)
+                if not already_initialized:
+                    try:
+                        initialize_hf_space_service(client, api_info, model=metadata["model"])
+                    except Exception:
+                        pass
+
+                retried_init = False
+                while True:
+                    gradio_job = client.submit(*args, api_name=api_name)
+                    while not gradio_job.done():
+                        if on_progress:
+                            try:
+                                qpos = getattr(gradio_job.status(), "rank", None)
+                                on_progress(candidate, qpos)
+                            except Exception:
+                                pass
+                        time.sleep(1.5)
+
+                    result = gradio_job.result(timeout=0)
+                    chunk_path, status_text = _resolve_chunk_output_to_file(
+                        result, api_name=api_name, hf_token=tok, work_dir=work_dir
+                    )
+                    if chunk_path is not None:
+                        return chunk_path, candidate, metadata["model"]
+
+                    err_msg = status_text or f"{candidate} returned no audio output."
+                    if not retried_init and is_uninitialized_model_error(err_msg) and parse_init_schema(api_info):
+                        retried_init = True
+                        initialize_hf_space_service(client, api_info, model=metadata["model"])
+                        continue
+                    raise RuntimeError(err_msg)
+            except Exception as exc:
+                last_error = format_hf_job_error(exc, has_token=bool(tok))
+                if not is_quota_error_message(last_error):
+                    break
+            finally:
+                _close_client_safely(client)
+
+    raise RuntimeError(last_error)
+
+
+def _run_multichunk_job_worker(
+    job_id: str,
+    *,
+    chunks: list[dict[str, Any]],
+    base_request_params: dict[str, Any],
+    candidates: list[str],
+    seed: int,
+    target_format: str,
+    hf_token: str | None,
+) -> None:
+    """Background worker that generates multi-part chunks sequentially and crossfade-stitches them."""
+    work_dir = Path(tempfile.mkdtemp(prefix=f"sanatan-song-{job_id}-"))
+    chunk_files: list[Path] = []
+    total_parts = len(chunks)
+    last_space = candidates[0] if candidates else DEFAULT_HF_SONGS_SPACE
+    last_model = base_request_params.get("model", "acestep-v15-turbo")
+
+    try:
+        for chunk in chunks:
+            part_num = int(chunk["part"])
+            with _JOBS_LOCK:
+                record = _SONGS_JOBS.get(job_id)
+                if record is None:
+                    return
+                record["status"] = "running"
+                record["current_part"] = part_num
+                record["total_parts"] = total_parts
+                record["progress_message"] = f"Generating part {part_num} of {total_parts}..."
+                record["updated_at"] = time.time()
+
+            chunk_params = {
+                **base_request_params,
+                "lyrics": chunk["lyrics"],
+                "duration_seconds": chunk["duration_seconds"],
+                "seed": seed,
+            }
+
+            def _update_part_progress(active_space: str, queue_pos: int | None) -> None:
+                with _JOBS_LOCK:
+                    rec = _SONGS_JOBS.get(job_id)
+                    if rec is not None:
+                        rec["space_id"] = active_space
+                        rec["queue_position"] = queue_pos
+                        rec["progress_message"] = f"Generating part {part_num} of {total_parts} ({active_space})..."
+                        rec["updated_at"] = time.time()
+
+            chunk_path, used_space, used_model = _execute_single_chunk_with_failover(
+                candidates=candidates,
+                request_params=chunk_params,
+                hf_token=hf_token,
+                work_dir=work_dir,
+                on_progress=_update_part_progress,
+            )
+            chunk_files.append(chunk_path)
+            last_space = used_space
+            last_model = used_model
+
+        with _JOBS_LOCK:
+            record = _SONGS_JOBS.get(job_id)
+            if record is not None:
+                record["progress_message"] = f"Stitching {total_parts} parts with smooth crossfade..."
+                record["queue_position"] = None
+                record["updated_at"] = time.time()
+
+        final_path = stitch_audio_chunks(
+            chunk_files,
+            output_dir=work_dir,
+            target_format=target_format,
+            crossfade_seconds=CROSSFADE_SECONDS,
+        )
+        audio_url = "/api/songs/audio?" + urlencode({"job_id": job_id})
+        with _JOBS_LOCK:
+            record = _SONGS_JOBS.get(job_id)
+            if record is not None:
+                record["status"] = "succeeded"
+                record["audio_path"] = str(final_path)
+                record["audio_url"] = audio_url
+                record["space_id"] = last_space
+                record["model"] = last_model
+                record["progress_message"] = f"Completed all {total_parts} parts."
+                record["error"] = ""
+                record["updated_at"] = time.time()
+    except Exception as exc:
+        err_msg = format_hf_job_error(exc, has_token=bool(hf_tokens_list(hf_token)))
+        with _JOBS_LOCK:
+            record = _SONGS_JOBS.get(job_id)
+            if record is not None:
+                record["status"] = "failed"
+                record["error"] = err_msg[:500]
+                record["progress_message"] = "Generation failed."
+                record["updated_at"] = time.time()
 
 
 def submit_hf_song_job(
@@ -729,14 +1470,31 @@ def submit_hf_song_job(
     duration_seconds: int | float,
     language: str = "hi",
     model: str = "acestep-v15-turbo",
+    engine: str | None = None,
     vocal_style: str | None = None,
     music_style: str | None = None,
     audio_format: str = "mp3",
+    seed: int | None = None,
     space_id: str | None = None,
     hf_token: str | None = None,
 ) -> dict[str, Any]:
-    """Submit a non-blocking song generation job to the primary ACE-Step Space with fallback."""
-    candidates = songs_space_candidates(space_id)
+    """Submit a song generation job (single-part direct or multi-part chunked + stitched)."""
+    resolved_engine = resolve_engine_id(engine or model)
+    candidates = songs_space_candidates(space_id, engine=resolved_engine)
+    fixed_seed = int(seed) if seed is not None and int(seed) >= 0 else random.randint(1, 2_147_483_647)
+    engine_cfg = ENGINE_DEFINITIONS[resolved_engine]
+    max_chunk_sec = int(engine_cfg.get("max_chunk_seconds", MAX_SINGLE_CHUNK_SECONDS))
+    if not engine_cfg["supports_vocals"] and not _is_instrumental_request(vocal_style, lyrics):
+        # Respect instrumental-only engines cleanly even if lyrics were left filled.
+        vocal_style = vocal_style or "Instrumental only"
+
+    chunks = split_lyrics_into_chunks(
+        lyrics,
+        duration_seconds,
+        max_chunk_seconds=max_chunk_sec,
+        target_chunk_seconds=min(DEFAULT_CHUNK_TARGET_SECONDS, max_chunk_sec),
+    )
+
     request_params = {
         "caption": caption,
         "lyrics": lyrics,
@@ -746,11 +1504,75 @@ def submit_hf_song_job(
         "vocal_style": vocal_style,
         "music_style": music_style,
         "audio_format": audio_format,
+        "seed": fixed_seed,
+    }
+
+    if len(chunks) > 1:
+        job_id = f"hf-{uuid4().hex}"
+        now = time.time()
+        with _JOBS_LOCK:
+            _prune_old_jobs_locked(now)
+            _SONGS_JOBS[job_id] = {
+                "job_id": job_id,
+                "multichunk": True,
+                "gradio_job": None,
+                "client": None,
+                "engine": resolved_engine,
+                "space_id": candidates[0],
+                "candidate_spaces": candidates,
+                "candidate_index": 0,
+                "request_params": request_params,
+                "hf_token": hf_token_value(hf_token),
+                "model": engine_cfg["default_model"],
+                "audio_format": audio_format,
+                "duration_seconds": float(duration_seconds),
+                "current_part": 1,
+                "total_parts": len(chunks),
+                "progress_message": f"Starting part 1 of {len(chunks)}...",
+                "queue_position": None,
+                "created_at": now,
+                "updated_at": now,
+                "status": "queued",
+                "error": "",
+                "audio_path": None,
+                "audio_url": None,
+            }
+
+        worker = threading.Thread(
+            target=_run_multichunk_job_worker,
+            args=(job_id,),
+            kwargs={
+                "chunks": chunks,
+                "base_request_params": request_params,
+                "candidates": candidates,
+                "seed": fixed_seed,
+                "target_format": audio_format,
+                "hf_token": hf_token,
+            },
+            daemon=True,
+        )
+        worker.start()
+        return {
+            "job_id": job_id,
+            "status": "queued",
+            "queue_position": None,
+            "current_part": 1,
+            "total_parts": len(chunks),
+            "progress_message": f"Starting part 1 of {len(chunks)}...",
+            "engine": resolved_engine,
+            "provider": HF_PROVIDER_NAME,
+        }
+
+    # Single-chunk fast path (preserves direct Gradio Job polling).
+    single_params = {
+        **request_params,
+        "lyrics": chunks[0]["lyrics"],
+        "duration_seconds": chunks[0]["duration_seconds"],
     }
     submission = _submit_on_candidate_list(
         candidates,
         start_index=0,
-        request_params=request_params,
+        request_params=single_params,
         hf_token=hf_token,
     )
     metadata = submission["metadata"]
@@ -761,13 +1583,15 @@ def submit_hf_song_job(
         _prune_old_jobs_locked(now)
         _SONGS_JOBS[job_id] = {
             "job_id": job_id,
+            "multichunk": False,
             "gradio_job": submission["gradio_job"],
             "client": submission["client"],
+            "engine": resolved_engine,
             "space_id": submission["space_id"],
             "candidate_spaces": candidates,
             "candidate_index": submission["candidate_index"],
-            "request_params": request_params,
-            "hf_token": hf_token_value(hf_token),
+            "request_params": single_params,
+            "hf_token": submission.get("hf_token_used") or hf_token_value(hf_token),
             "api_info": submission["api_info"],
             "api_name": submission["api_name"],
             "generation_args": submission["generation_args"],
@@ -776,6 +1600,10 @@ def submit_hf_song_job(
             "model": metadata["model"],
             "audio_format": metadata["audio_format"],
             "duration_seconds": metadata["duration_seconds"],
+            "current_part": 1,
+            "total_parts": 1,
+            "progress_message": f"Generating on {submission['space_id']}...",
+            "queue_position": submission["queue_position"],
             "created_at": now,
             "updated_at": now,
             "status": "queued",
@@ -788,6 +1616,10 @@ def submit_hf_song_job(
         "job_id": job_id,
         "status": "queued",
         "queue_position": submission["queue_position"],
+        "current_part": 1,
+        "total_parts": 1,
+        "progress_message": f"Generating on {submission['space_id']}...",
+        "engine": resolved_engine,
         "provider": HF_PROVIDER_NAME,
     }
 
@@ -806,7 +1638,7 @@ def _extract_filepath_from_item(item: Any) -> str | None:
 
 
 def extract_generated_audio_path(result: Any) -> tuple[str | None, str]:
-    """Extract the first generated audio filepath and any status text from /generation_wrapper output."""
+    """Extract the first generated audio filepath and any status text from Gradio output."""
     if isinstance(result, (str, Path, dict)):
         path = _extract_filepath_from_item(result)
         return (path if path and Path(path).is_file() and Path(path).stat().st_size > 0 else None), ""
@@ -821,7 +1653,6 @@ def extract_generated_audio_path(result: Any) -> tuple[str | None, str]:
         status_text = result[9].strip()
 
     candidates: list[Any] = []
-    # Outputs 0..7 are Sample 1..8 Audio components; output 8 is All Generated Files list.
     candidates.extend(result[:8])
     if len(result) > 8 and isinstance(result[8], (list, tuple)):
         candidates.extend(result[8])
@@ -842,8 +1673,25 @@ def format_hf_job_error(exc: Exception, has_token: bool) -> str:
     raw = str(exc).strip() or type(exc).__name__
     lower = raw.lower()
     if ("zerogpu" in lower or "quota" in lower) and not has_token:
-        return f"{raw[:380]} Configure HF_TOKEN on the backend to use your Hugging Face ZeroGPU quota."
+        return f"{raw[:380]} Configure HF_TOKEN or HF_TOKENS on the backend for higher ZeroGPU quota."
     return raw[:500]
+
+
+def _job_response_dict(record: dict[str, Any], *, queue_position: int | None = None) -> dict[str, Any]:
+    return {
+        "job_id": record["job_id"],
+        "status": record["status"],
+        "queue_position": queue_position if queue_position is not None else record.get("queue_position"),
+        "current_part": record.get("current_part", 1),
+        "total_parts": record.get("total_parts", 1),
+        "progress_message": record.get("progress_message", ""),
+        "engine": record.get("engine"),
+        "space_id": record.get("space_id"),
+        "error": record["error"],
+        "audio_url": record["audio_url"],
+        "duration_seconds": record["duration_seconds"],
+        "model": record["model"],
+    }
 
 
 def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
@@ -852,16 +1700,8 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
         record = _SONGS_JOBS.get(job_id)
         if record is None:
             return None
-        if record["status"] in ("succeeded", "failed"):
-            return {
-                "job_id": job_id,
-                "status": record["status"],
-                "queue_position": None,
-                "error": record["error"],
-                "audio_url": record["audio_url"],
-                "duration_seconds": record["duration_seconds"],
-                "model": record["model"],
-            }
+        if record.get("multichunk") or record["status"] in ("succeeded", "failed"):
+            return _job_response_dict(record)
         gradio_job = record["gradio_job"]
         client = record.get("client")
         retried_init = bool(record.get("retried_init"))
@@ -882,11 +1722,17 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
         final_status = "failed"
         try:
             result = gradio_job.result(timeout=0)
-            audio_path, status_text = extract_generated_audio_path(result)
-            if audio_path:
+            resolved_path, status_text = _resolve_chunk_output_to_file(
+                result,
+                api_name=api_name,
+                hf_token=hf_token,
+                work_dir=Path(tempfile.gettempdir()),
+            )
+            if resolved_path is not None:
+                audio_path = str(resolved_path)
                 final_status = "succeeded"
             else:
-                error_msg = status_text or "ACE-Step completed without returning an audio file."
+                error_msg = status_text or "Music model completed without returning an audio file."
         except Exception as exc:
             error_msg = format_hf_job_error(exc, has_token=bool(hf_token_value(hf_token)))
 
@@ -921,15 +1767,7 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
                         record["status"] = "queued"
                         record["error"] = ""
                         record["updated_at"] = time.time()
-                        return {
-                            "job_id": job_id,
-                            "status": "queued",
-                            "queue_position": queue_position,
-                            "error": "",
-                            "audio_url": None,
-                            "duration_seconds": record["duration_seconds"],
-                            "model": record["model"],
-                        }
+                        return _job_response_dict(record, queue_position=queue_position)
             except Exception as retry_exc:
                 error_msg = f"{error_msg} (Retry after init failed: {format_hf_job_error(retry_exc, has_token=bool(hf_token_value(hf_token)))})"
                 client = retry_client
@@ -964,17 +1802,10 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
                         record["model"] = fb_meta["model"]
                         record["audio_format"] = fb_meta["audio_format"]
                         record["status"] = "queued"
+                        record["progress_message"] = f"Switched to fallback Space {fallback['space_id']}..."
                         record["error"] = ""
                         record["updated_at"] = time.time()
-                        return {
-                            "job_id": job_id,
-                            "status": "queued",
-                            "queue_position": fallback["queue_position"],
-                            "error": "",
-                            "audio_url": None,
-                            "duration_seconds": record["duration_seconds"],
-                            "model": record["model"],
-                        }
+                        return _job_response_dict(record, queue_position=fallback["queue_position"])
             except Exception as fallback_exc:
                 error_msg = f"{error_msg} (Fallback Space failed: {format_hf_job_error(fallback_exc, has_token=bool(hf_token_value(hf_token)))})"
 
@@ -991,17 +1822,10 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
                 record["error"] = error_msg[:500]
                 record["audio_path"] = audio_path
                 record["audio_url"] = audio_url
+                record["progress_message"] = "Song ready." if final_status == "succeeded" else "Generation failed."
                 record["client"] = None
                 record["updated_at"] = time.time()
-                return {
-                    "job_id": job_id,
-                    "status": final_status,
-                    "queue_position": None,
-                    "error": record["error"],
-                    "audio_url": audio_url,
-                    "duration_seconds": record["duration_seconds"],
-                    "model": record["model"],
-                }
+                return _job_response_dict(record)
         return None
 
     queue_position = None
@@ -1026,16 +1850,9 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
             return None
         record["status"] = mapped_status
         record["error"] = error_msg
+        record["queue_position"] = queue_position
         record["updated_at"] = time.time()
-        return {
-            "job_id": job_id,
-            "status": mapped_status,
-            "queue_position": queue_position,
-            "error": error_msg,
-            "audio_url": None,
-            "duration_seconds": record["duration_seconds"],
-            "model": record["model"],
-        }
+        return _job_response_dict(record, queue_position=queue_position)
 
 
 def detect_audio_media_type(file_path: Path, fallback_format: str = "mp3") -> str:
@@ -1052,6 +1869,8 @@ def detect_audio_media_type(file_path: Path, fallback_format: str = "mp3") -> st
         return "audio/ogg"
     if header.startswith(b"ID3") or header[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
         return "audio/mpeg"
+    if header[:2] in (b"\xff\xf1", b"\xff\xf9"):
+        return "audio/aac"
 
     suffix = file_path.suffix.lower()
     if suffix == ".flac":
@@ -1060,6 +1879,8 @@ def detect_audio_media_type(file_path: Path, fallback_format: str = "mp3") -> st
         return "audio/wav"
     if suffix == ".ogg":
         return "audio/ogg"
+    if suffix == ".aac":
+        return "audio/aac"
     if suffix == ".mp3" or fallback_format.lower() == "mp3":
         return "audio/mpeg"
     return f"audio/{fallback_format.lower()}"

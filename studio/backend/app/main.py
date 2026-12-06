@@ -1379,10 +1379,12 @@ class SongGenerationRequest(BaseModel):
     lyrics: str = Field(min_length=1, max_length=12000)
     duration_seconds: int = Field(default=180, ge=10, le=600)
     language: Literal["hi", "sa", "en"] = "hi"
-    model: str = Field(default="acestep-v15-turbo", max_length=80)
+    model: str = Field(default="acestep-v15", max_length=80)
+    engine: str | None = Field(default=None, max_length=80)
     vocal_style: str | None = Field(default=None, max_length=200)
     music_style: str | None = Field(default=None, max_length=200)
     audio_format: Literal["mp3", "wav", "flac"] = "mp3"
+    seed: int | None = Field(default=None, ge=-1, le=2147483647)
 
 
 def _acestep_headers(key: str) -> dict:
@@ -1463,9 +1465,11 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
                 duration_seconds=payload.duration_seconds,
                 language=payload.language,
                 model=payload.model,
+                engine=payload.engine,
                 vocal_style=payload.vocal_style,
                 music_style=payload.music_style,
                 audio_format=payload.audio_format,
+                seed=payload.seed,
             )
         except urllib.error.HTTPError as exc:
             detail = "ACE-Step Space queue is full. Please try again later." if exc.code == 429 else (
