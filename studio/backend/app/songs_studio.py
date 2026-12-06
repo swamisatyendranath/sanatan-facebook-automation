@@ -68,7 +68,7 @@ EDGE_TTS_GUIDE_RATE = "-12%"
 EDGE_TTS_GUIDE_PITCH = "-4Hz"
 LOCAL_SYNTH_VOCAL_RATE = "-12%"
 LOCAL_SYNTH_VOCAL_PITCH = "-2Hz"
-NATIVE_LEAD_EDGE_TTS_RATE = "-10%"
+NATIVE_LEAD_EDGE_TTS_RATE = "-18%"
 NATIVE_LEAD_EDGE_TTS_PITCH = "-2Hz"
 MIN_VALID_VOCAL_BYTES = 4096
 MIN_VALID_VOCAL_MAX_DB = -45.0
@@ -76,7 +76,7 @@ LOCAL_BHAJAN_PROVIDER_NAME = "Unlimited Offline Bhajan Engine (No Quota)"
 NATIVE_HINDI_OPENING_SILENCE_SEC = 6.0
 INSTRUMENTAL_ACCOMPANIMENT_PROMPT = (
     "purely instrumental Indian temple bhajan accompaniment, NO vocals, NO singing, NO humming, "
-    "harmonium melody, dholak Kaharwa rhythm, bronze manjeera, tanpura drone"
+    "harmonium melody, warm bansuri flute, dholak Kaharwa rhythm, bronze manjeera, tanpura drone"
 )
 INSTRUMENTAL_ACCOMPANIMENT_LYRICS = "[inst]\n[instrumental]"
 VOWEL_HUMMING_GUIDE_LYRICS = "[intro]\n[verse]\nAa aa aa, la la la, aa aa aa\n[chorus]\nAa aa aa, ra ma na, aa aa aa"
@@ -89,12 +89,12 @@ VOICE_CONTINUATION_PREFIX = (
 SEED_VC_SPACES = ("Plachta/Seed-VC", "mmwmm/Seed-VC")
 INDIC_VOICE_SPACES = ("ai4bharat/IndicF5", "ai4bharat/indic-parler-tts")
 INDIC_PARLER_MALE_DESCRIPTION = (
-    "Rohit speaks in a warm, slow, resonant North Indian devotional bhajan cadence with clear Hindi pronunciation. "
-    "The recording is very high quality with no background noise."
+    "Rohit sings slowly with a single consistent, warm, resonant male North Indian devotional bhajan voice "
+    "and clear Hindi pronunciation. Solo male speaker only with no background noise."
 )
 INDIC_PARLER_FEMALE_DESCRIPTION = (
-    "Divya speaks in a sweet, calm, devotional North Indian bhajan cadence. "
-    "The recording is very high quality with no background noise."
+    "Divya sings slowly with a single consistent, sweet, calm female North Indian devotional bhajan voice "
+    "and clear Hindi pronunciation. Solo female speaker only with no background noise."
 )
 DEFAULT_INDICF5_REF_TEXT = "श्री गुरु चरन सरोज रज निज मनु मुकुरु सुधारि"
 _MAX_SPACE_ATTEMPTS = 2
@@ -2494,13 +2494,13 @@ def _verify_non_silent_vocal_file(
 
 
 def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list[tuple[str, str, float, bool]]:
-    """Split Devanagari lyrics cleanly by newline / । / ॥ with 120ms inter-line (300ms stanza) pauses."""
+    """Split Devanagari lyrics cleanly by newline / । / ॥ while locking solo vocalist across all sections."""
     tagged = apply_duet_section_tags(lyrics) if vocal_mode == "duet" else strip_descriptive_bracket_instructions(lyrics)
     if not tagged:
         return []
     tagged = _normalize_archaic_hindi_clusters(tagged)
-    default_voice = EDGE_TTS_HINDI_FEMALE_VOICE if vocal_mode == "female" else EDGE_TTS_HINDI_MALE_VOICE
-    current_voice = default_voice
+    locked_voice = EDGE_TTS_HINDI_FEMALE_VOICE if vocal_mode == "female" else EDGE_TTS_HINDI_MALE_VOICE
+    current_voice = locked_voice
     current_is_chorus = False
     parsed_lines: list[tuple[str, str, bool, bool]] = []
     pending_section_break = False
@@ -2518,11 +2518,16 @@ def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list
                     current_voice = EDGE_TTS_HINDI_FEMALE_VOICE
                 elif "male" in low:
                     current_voice = EDGE_TTS_HINDI_MALE_VOICE
-            if any(tok in low for tok in ("chorus", "mukhda")):
+            else:
+                current_voice = locked_voice
+            if any(tok in low for tok in ("chorus", "mukhda", "hook")):
                 current_is_chorus = True
-            elif any(tok in low for tok in ("verse", "doha", "chaupai", "antara", "stanza")):
+            elif any(tok in low for tok in ("verse", "bridge", "doha", "chaupai", "antara", "stanza", "outro", "pre-chorus", "stotra", "mantra")):
                 current_is_chorus = False
-            if parsed_lines and any(tok in low for tok in ("verse", "chorus", "mukhda", "antara", "doha", "chaupai", "male", "female")):
+            if parsed_lines and any(
+                tok in low
+                for tok in ("verse", "chorus", "bridge", "mukhda", "antara", "doha", "chaupai", "outro", "pre-chorus", "stotra", "mantra", "male", "female")
+            ):
                 pending_section_break = True
             continue
         spoken = strip_descriptive_bracket_instructions(line)
@@ -2531,12 +2536,13 @@ def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list
         clauses = [c.strip() for c in re.split(r"[।\u0964\u0965॥]+", spoken) if c.strip()]
         if not clauses:
             clauses = [spoken]
+        line_voice = current_voice if vocal_mode == "duet" else locked_voice
         for clause_idx, clause in enumerate(clauses):
             if parsed_lines and pending_section_break and clause_idx == 0:
                 prev_v, prev_t, _, prev_ch = parsed_lines[-1]
                 parsed_lines[-1] = (prev_v, prev_t, True, prev_ch)
                 pending_section_break = False
-            parsed_lines.append((current_voice, clause, False, current_is_chorus))
+            parsed_lines.append((line_voice, clause, False, current_is_chorus))
 
     if not parsed_lines:
         return []
@@ -2552,7 +2558,12 @@ def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list
     return out
 
 
-_CHAUPAI_PHRASE_PITCH_RATIOS = (1.022, 1.005, 1.015, 0.978)
+# Expressive Hindustani Raag melodic intervals between phrases: +35c, +70c, +15c, -40c
+_CHAUPAI_PHRASE_CENTS = (35.0, 70.0, 15.0, -40.0)
+_CHAUPAI_PHRASE_PITCH_RATIOS = tuple(round(2.0 ** (c / 1200.0), 4) for c in _CHAUPAI_PHRASE_CENTS)
+_SINGING_VIBRATO_FILTER = "vibrato=f=5.5:d=0.35"
+_TEMPLE_HALL_REVERB_FILTER = "aecho=0.8:0.82:55|110:0.30|0.20"
+_VOCAL_TAIL_ATEMPO = 0.84
 _FFMPEG_RUBBERBAND_CACHE: dict[str, bool] = {}
 
 
@@ -2569,58 +2580,110 @@ def _has_ffmpeg_rubberband(ffmpeg_exe: str) -> bool:
     return supported
 
 
+def _pitch_filter_expr(ratio: float, use_rubberband: bool) -> str:
+    clamped = max(0.84, min(1.24, float(ratio or 1.0)))
+    return (
+        f"rubberband=pitch={clamped:.4f}"
+        if use_rubberband
+        else f"asetrate=44100*{clamped:.4f},atempo={1.0 / clamped:.4f},aresample=44100"
+    )
+
+
 def _build_melodic_filter_nodes(
     *,
     input_pad: str,
     output_pad: str,
     tag_prefix: str,
-    phrase_pitch_ratio: float = 1.015,
+    phrase_pitch_ratio: float = _CHAUPAI_PHRASE_PITCH_RATIOS[0],
+    prev_pitch_ratio: float | None = None,
+    segment_duration_sec: float | None = None,
     is_chorus: bool = False,
     use_rubberband: bool = False,
     opening_ms: int = 0,
     trailing_pause_sec: float = 0.0,
 ) -> list[str]:
-    """Build devotional chaupai singing melody DSP nodes (pitch curve, vibrato, chest resonance, temple chorus)."""
-    ratio = max(0.85, min(1.20, float(phrase_pitch_ratio or 1.0)))
-    pitch_filter = (
-        f"rubberband=pitch={ratio:.4f}"
-        if use_rubberband
-        else f"asetrate=44100*{ratio:.4f},atempo={1.0 / ratio:.4f},aresample=44100"
-    )
+    """Build expressive raag singing nodes (portamento glide, 0.84 tail stretch, 5.5Hz vibrato, temple hall reverb)."""
+    ratio = max(0.84, min(1.24, float(phrase_pitch_ratio or 1.0)))
+    nodes: list[str] = []
+
     pad_tail = ""
     if opening_ms > 0:
         pad_tail += f",adelay={opening_ms}|{opening_ms}"
     if trailing_pause_sec > 0.0:
         pad_tail += f",apad=pad_dur={trailing_pause_sec:.2f}"
 
-    base_chain = (
-        f"aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,"
-        f"{pitch_filter},"
-        f"vibrato=f=5.2:d=0.32,"
-        f"equalizer=f=220:t=q:w=1.2:g=2.5,"
-        f"equalizer=f=3000:t=q:w=1.2:g=3.0"
-    )
+    seg_dur = float(segment_duration_sec or 0.0)
+    prepped_pad = input_pad
+    if seg_dur >= 0.90:
+        tail_dur = min(0.75, seg_dur * 0.34)
+        tail_start = max(0.35, seg_dur - tail_dur)
+        glide_end = min(tail_start - 0.12, 0.24) if (prev_pitch_ratio is not None and abs(prev_pitch_ratio - ratio) >= 0.008 and tail_start >= 0.50) else 0.0
+
+        hd_in = f"{tag_prefix}_hin"
+        tl_in = f"{tag_prefix}_tin"
+        hd_out = f"{tag_prefix}_hout"
+        tl_out = f"{tag_prefix}_tout"
+        stitched = f"{tag_prefix}_st"
+
+        if glide_end >= 0.08:
+            mid_ratio = 0.5 * (float(prev_pitch_ratio) + ratio)
+            gl_in = f"{tag_prefix}_gin"
+            gl_out = f"{tag_prefix}_gout"
+            nodes.extend([
+                f"[{input_pad}]asplit=3[{gl_in}][{hd_in}][{tl_in}]",
+                f"[{gl_in}]atrim=start=0.000:end={glide_end:.3f},asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,{_pitch_filter_expr(mid_ratio, use_rubberband)}[{gl_out}]",
+                f"[{hd_in}]atrim=start={glide_end:.3f}:end={tail_start:.3f},asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,{_pitch_filter_expr(ratio, use_rubberband)}[{hd_out}]",
+                f"[{tl_in}]atrim=start={tail_start:.3f},asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,{_pitch_filter_expr(ratio, use_rubberband)},atempo={_VOCAL_TAIL_ATEMPO:.2f}[{tl_out}]",
+                f"[{gl_out}][{hd_out}][{tl_out}]concat=n=3:v=0:a=1[{stitched}]",
+            ])
+        else:
+            nodes.extend([
+                f"[{input_pad}]asplit=2[{hd_in}][{tl_in}]",
+                f"[{hd_in}]atrim=start=0.000:end={tail_start:.3f},asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,{_pitch_filter_expr(ratio, use_rubberband)}[{hd_out}]",
+                f"[{tl_in}]atrim=start={tail_start:.3f},asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,{_pitch_filter_expr(ratio, use_rubberband)},atempo={_VOCAL_TAIL_ATEMPO:.2f}[{tl_out}]",
+                f"[{hd_out}][{tl_out}]concat=n=2:v=0:a=1[{stitched}]",
+            ])
+        prepped_pad = stitched
+        base_chain = (
+            f"aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"{_SINGING_VIBRATO_FILTER},"
+            f"equalizer=f=220:t=q:w=1.2:g=2.5,"
+            f"equalizer=f=3000:t=q:w=1.2:g=3.0,"
+            f"{_TEMPLE_HALL_REVERB_FILTER}"
+        )
+    else:
+        base_chain = (
+            f"aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"{_pitch_filter_expr(ratio, use_rubberband)},"
+            f"{_SINGING_VIBRATO_FILTER},"
+            f"equalizer=f=220:t=q:w=1.2:g=2.5,"
+            f"equalizer=f=3000:t=q:w=1.2:g=3.0,"
+            f"{_TEMPLE_HALL_REVERB_FILTER}"
+        )
 
     if not is_chorus:
-        return [f"[{input_pad}]{base_chain}{pad_tail}[{output_pad}]"]
+        nodes.append(f"[{prepped_pad}]{base_chain}{pad_tail}[{output_pad}]")
+        return nodes
 
+    # Subtle same-vocalist temple hall doubling on chorus/mukhda sections without changing speaker timbre
     base_label = f"{tag_prefix}_base"
     lead_in = f"{tag_prefix}_li"
     grp_in = f"{tag_prefix}_gi"
     lead_out = f"{tag_prefix}_lo"
     grp_out = f"{tag_prefix}_go"
     chorus_pitch = (
-        "rubberband=pitch=0.9919"
+        "rubberband=pitch=0.9960"
         if use_rubberband
-        else "asetrate=44100*0.9919,atempo=1.0082,aresample=44100"
+        else "asetrate=44100*0.9960,atempo=1.0040,aresample=44100"
     )
-    return [
-        f"[{input_pad}]{base_chain}[{base_label}]",
+    nodes.extend([
+        f"[{prepped_pad}]{base_chain}[{base_label}]",
         f"[{base_label}]asplit[{lead_in}][{grp_in}]",
-        f"[{lead_in}]volume=0.88[{lead_out}]",
-        f"[{grp_in}]{chorus_pitch},adelay=22|22,aecho=0.8:0.75:45|90:0.28|0.18,volume=0.55[{grp_out}]",
+        f"[{lead_in}]volume=0.90[{lead_out}]",
+        f"[{grp_in}]{chorus_pitch},adelay=18|18,volume=0.42[{grp_out}]",
         f"[{lead_out}][{grp_out}]amix=inputs=2:duration=first:normalize=0{pad_tail}[{output_pad}]",
-    ]
+    ])
+    return nodes
 
 
 def _apply_devotional_singing_melody(
@@ -2628,20 +2691,23 @@ def _apply_devotional_singing_melody(
     *,
     output_dir: Path,
     is_chorus: bool = False,
-    phrase_pitch_ratio: float = 1.015,
+    phrase_pitch_ratio: float = _CHAUPAI_PHRASE_PITCH_RATIOS[0],
+    segment_duration_sec: float | None = None,
 ) -> Path:
-    """Apply expressive raag chaupai pitch contour, 5.2Hz vibrato, chest EQ, and optional kirtan chorus."""
+    """Apply expressive raag singing pitch contour, vowel-tail stretch, 5.5Hz vibrato, EQ, and temple hall reverb."""
     ffmpeg_exe = _find_ffmpeg_exe()
     if not ffmpeg_exe or not audio_path.is_file():
         return audio_path
     output_dir.mkdir(parents=True, exist_ok=True)
     out_wav = output_dir / f"melody-vocal-{uuid4().hex}.wav"
     use_rb = _has_ffmpeg_rubberband(ffmpeg_exe)
+    dur_val = segment_duration_sec if segment_duration_sec is not None else _measure_audio_duration_seconds(audio_path)
     nodes = _build_melodic_filter_nodes(
         input_pad="0:a",
         output_pad="out",
         tag_prefix="mel",
         phrase_pitch_ratio=phrase_pitch_ratio,
+        segment_duration_sec=dur_val,
         is_chorus=is_chorus,
         use_rubberband=use_rb,
     )
@@ -3028,16 +3094,24 @@ def synthesize_hindi_lead_vocal_track(
             concat_inputs: list[str] = []
             num_clips = len(clips)
             for idx, (_, pause_sec, is_chorus) in enumerate(clips):
-                # Subtle Chaupai melodic arc: lift opening line, sustain middle lines, resolve downward on final line
+                # Expressive Hindustani Raag phrase arc (+35c, +70c, +15c, -40c) with smooth portamento + 0.84 tail stretch
                 if num_clips > 1 and idx == num_clips - 1:
                     pitch_ratio = _CHAUPAI_PHRASE_PITCH_RATIOS[-1]
                 else:
                     pitch_ratio = _CHAUPAI_PHRASE_PITCH_RATIOS[idx % len(_CHAUPAI_PHRASE_PITCH_RATIOS)]
+                prev_ratio = (
+                    _CHAUPAI_PHRASE_PITCH_RATIOS[(idx - 1) % len(_CHAUPAI_PHRASE_PITCH_RATIOS)]
+                    if idx > 0
+                    else None
+                )
+                seg_dur = _measure_audio_duration_seconds(seg_files[idx])
                 line_nodes = _build_melodic_filter_nodes(
                     input_pad=f"{idx}:a",
                     output_pad=f"s{idx}",
                     tag_prefix=f"ln{idx}",
                     phrase_pitch_ratio=pitch_ratio,
+                    prev_pitch_ratio=prev_ratio,
+                    segment_duration_sec=seg_dur,
                     is_chorus=is_chorus,
                     use_rubberband=use_rb,
                     opening_ms=opening_ms if idx == 0 else 0,
@@ -3152,7 +3226,7 @@ def build_hindustani_raag_f0_curve(
     caption: str = "",
     frame_period_ms: float = 5.0,
 ) -> Any:
-    """Generate a deterministic Raag Bhupali / Yaman devotional F0 contour with meend, gamak, and 5.2Hz vibrato."""
+    """Generate a deterministic Raag Bhupali / Yaman devotional F0 contour with meend glides and 5.5Hz vibrato."""
     n = max(1, int(num_frames))
     low_cap = (caption or "").lower()
     use_yaman = any(tok in low_cap for tok in ("yaman", "kalyan", "evening", "aarti", "krishna", "radha"))
@@ -3174,16 +3248,16 @@ def build_hindustani_raag_f0_curve(
         next_idx = min(note_count - 1, note_idx + 1)
         cur_ratio = swaras[note_idx]
         nxt_ratio = swaras[next_idx]
-        # Sustain first 65% of each note; glide smoothly (meend) across final 35%
-        if frac > 0.65 and note_idx < note_count - 1:
-            u = (frac - 0.65) / 0.35
+        # Sustain first 60% of each swara; glide smoothly (portamento/meend) across final 40%
+        if frac > 0.60 and note_idx < note_count - 1:
+            u = (frac - 0.60) / 0.40
             smooth = u * u * (3.0 - 2.0 * u)
             ratio = cur_ratio + (nxt_ratio - cur_ratio) * smooth
-            gamak = 1.0 + 0.010 * math.sin(2.0 * math.pi * 7.2 * t_sec)
+            gamak = 1.0 + 0.011 * math.sin(2.0 * math.pi * 7.2 * t_sec)
         else:
             ratio = cur_ratio
             gamak = 1.0
-        vibrato = 1.0 + 0.016 * math.sin(2.0 * math.pi * 5.2 * t_sec)
+        vibrato = 1.0 + 0.018 * math.sin(2.0 * math.pi * 5.5 * t_sec)
         vals.append(base_sa * ratio * gamak * vibrato)
 
     try:
@@ -3383,28 +3457,34 @@ def _apply_ffmpeg_numpy_singing_melody_transfer(
 
     filter_parts: list[str] = []
     concat_labels: list[str] = []
+    prev_ratio: float | None = None
     for k in range(num_slices):
         t0 = k * slice_dur
         t1 = dur_sec if k == num_slices - 1 else (k + 1) * slice_dur
         i0 = min(len(mel_vals) - 1, int((k / float(num_slices)) * len(mel_vals)))
         i1 = max(i0 + 1, min(len(mel_vals), int(((k + 1) / float(num_slices)) * len(mel_vals))))
         slice_hz = sum(mel_vals[i0:i1]) / float(i1 - i0)
-        ratio = max(0.84, min(1.24, slice_hz / max(65.0, src_med_f0)))
-        pitch_node = (
-            f"rubberband=pitch={ratio:.4f}"
-            if use_rb
-            else f"asetrate=44100*{ratio:.4f},atempo={1.0 / ratio:.4f},aresample=44100"
-        )
+        # Blend continuous contour with expressive +35c/+70c/+15c/-40c Hindustani phrase arc
+        phrase_arc = _CHAUPAI_PHRASE_PITCH_RATIOS[k % len(_CHAUPAI_PHRASE_PITCH_RATIOS)]
+        raw_ratio = (slice_hz / max(65.0, src_med_f0)) * phrase_arc
+        # Smooth portamento glide between adjacent phrase ratios
+        if prev_ratio is not None:
+            raw_ratio = 0.72 * raw_ratio + 0.28 * prev_ratio
+        ratio = max(0.84, min(1.24, raw_ratio))
+        prev_ratio = ratio
+        pitch_node = _pitch_filter_expr(ratio, use_rb)
+        # Gently stretch phrase-ending syllables/vowels smoothly on cadence boundaries
+        tail_stretch = f",atempo={_VOCAL_TAIL_ATEMPO:.2f}" if (k == num_slices - 1 and slice_dur >= 0.40) else ""
         lbl = f"sl{k}"
         filter_parts.append(
             f"[0:a]atrim=start={t0:.3f}:end={t1:.3f},asetpts=PTS-STARTPTS,"
-            f"aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,{pitch_node}[{lbl}]"
+            f"aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,{pitch_node}{tail_stretch}[{lbl}]"
         )
         concat_labels.append(f"[{lbl}]")
 
     filter_parts.append(f"{''.join(concat_labels)}concat=n={num_slices}:v=0:a=1[pitched]")
     filter_parts.append(
-        "[pitched]vibrato=f=5.2:d=0.32,equalizer=f=220:t=q:w=1.2:g=2.5,equalizer=f=3000:t=q:w=1.2:g=3.0[out]"
+        f"[pitched]{_SINGING_VIBRATO_FILTER},equalizer=f=220:t=q:w=1.2:g=2.5,equalizer=f=3000:t=q:w=1.2:g=3.0,{_TEMPLE_HALL_REVERB_FILTER}[out]"
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -3562,12 +3642,15 @@ def generate_vowel_humming_guide_and_bed(
     except Exception:
         return None, None
 
-    vocal_stem, inst_stem, _ = separate_song_vocals_and_instrumental(
+    vocal_stem, inst_stem, used_hf = separate_song_vocals_and_instrumental(
         guide_mix,
         work_dir=work_dir,
         hf_timeout=25.0,
     )
-    return vocal_stem, inst_stem
+    # Never mix raw "Aa aa aa" guide vocal into the background via leaky ffmpeg mid/side cancellation:
+    # only keep inst_stem when neural Demucs/UVR separation cleanly removed vocals (used_hf is truthy).
+    clean_inst = inst_stem if (used_hf and inst_stem is not None and inst_stem.is_file() and inst_stem.stat().st_size > 0) else None
+    return vocal_stem, clean_inst
 
 
 def mix_vocal_over_instrumental(
@@ -5674,17 +5757,6 @@ def _run_native_hindi_pipeline_worker(
             )
             if _verify_non_silent_vocal_file(converted_vocal):
                 vocal_path = converted_vocal  # Keep verified non-silent Seed-VC vocal; else fall back
-
-        if re.search(r"\[(?:chorus|mukhda)[^\]]*\]", lyrics or "", flags=re.IGNORECASE):
-            # Re-ensure temple chorus group shimmer if pyworld or Seed-VC produced mono output
-            chorused = _apply_devotional_singing_melody(
-                vocal_path,
-                output_dir=work_dir,
-                is_chorus=True,
-                phrase_pitch_ratio=1.0,
-            )
-            if _verify_non_silent_vocal_file(chorused):
-                vocal_path = chorused
 
         if not _verify_non_silent_vocal_file(vocal_path):
             raise RuntimeError("Generated Hindi vocal track was silent or empty; refusing to return instrumental-only audio.")

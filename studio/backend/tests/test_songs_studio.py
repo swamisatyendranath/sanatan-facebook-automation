@@ -2391,19 +2391,19 @@ class SongsStudioUnitTests(unittest.TestCase):
                                                     time.sleep(0.05)
 
             self.assertEqual(final_state["status"], "succeeded")
-            # 1. Pure Hindi vocals via edge-tts at -10% cadence + 6s opening offset + 120ms/300ms pauses + singing melody DSP
+            # 1. Pure Hindi vocals via edge-tts at -18% cadence + 6s opening offset + 120ms/300ms pauses + singing melody DSP
             self.assertEqual(len(captured_tts), 3)
-            self.assertEqual(captured_tts[0][:2], ("hi-IN-MadhurNeural", "-10%"))
+            self.assertEqual(captured_tts[0][:2], ("hi-IN-MadhurNeural", "-18%"))
             self.assertIn("बंदऊँ गुरु पद कंज", captured_tts[0][3])
             self.assertIn("कृपा सिंधु नर रूप हरि", captured_tts[1][3])
             all_cmds = " | ".join(" ".join(c) for c in ffmpeg_calls)
             self.assertIn("adelay=6000|6000", all_cmds)
             self.assertIn("apad=pad_dur=0.12", all_cmds)
             self.assertIn("apad=pad_dur=0.30", all_cmds)
-            self.assertIn("vibrato=f=5.2:d=0.32", all_cmds)
+            self.assertIn("vibrato=f=5.5:d=0.35", all_cmds)
             self.assertIn("equalizer=f=220:t=q:w=1.2:g=2.5", all_cmds)
-            self.assertIn("asetrate=44100*0.9919", all_cmds)
-            self.assertIn("adelay=22|22,aecho=0.8:0.75:45|90:0.28|0.18", all_cmds)
+            self.assertIn("asetrate=44100*0.9960", all_cmds)
+            self.assertIn("aecho=0.8:0.82:55|110:0.30|0.20", all_cmds)
             # 2. Seed-VC ran on synthesized dry Hindi vocal without extra stem separation
             self.assertEqual(len(captured_seedvc_calls), 1)
             self.assertEqual(captured_seedvc_calls[0][1], "/predict_1")
@@ -2613,16 +2613,18 @@ class SongsStudioUnitTests(unittest.TestCase):
                             parler_wav,
                             output_dir=tmp,
                             is_chorus=True,
-                            phrase_pitch_ratio=1.022,
+                            phrase_pitch_ratio=1.0204,
+                            segment_duration_sec=3.0,
                         )
                 self.assertTrue(mel_out.is_file())
                 mel_joined = " | ".join(" ".join(c) for c in ffmpeg_mel_cmds)
-                self.assertIn("asetrate=44100*1.0220", mel_joined)
-                self.assertIn("vibrato=f=5.2:d=0.32", mel_joined)
+                self.assertIn("asetrate=44100*1.0204", mel_joined)
+                self.assertIn("atempo=0.84", mel_joined)
+                self.assertIn("vibrato=f=5.5:d=0.35", mel_joined)
                 self.assertIn("equalizer=f=220:t=q:w=1.2:g=2.5", mel_joined)
-                self.assertIn("adelay=22|22,aecho=0.8:0.75:45|90:0.28|0.18", mel_joined)
+                self.assertIn("aecho=0.8:0.82:55|110:0.30|0.20", mel_joined)
 
-                # Step 2: When indic-parler-tts outputs SILENT audio (-91dB), verify immediate fallback to edge-tts (-10% rate, 250ms pauses)
+                # Step 2: When indic-parler-tts outputs SILENT audio (-91dB), verify immediate fallback to edge-tts (-18% rate, 250ms pauses)
                 class SilentParlerClient:
                     def __init__(self, src, token=None, hf_token=None, **kwargs):
                         self.src = src
@@ -2659,7 +2661,7 @@ class SongsStudioUnitTests(unittest.TestCase):
                 self.assertTrue(res_c[0].is_file())
                 self.assertGreater(res_c[0].stat().st_size, 4096)
                 self.assertEqual(len(edge_calls), 2)  # split cleanly on । / ॥
-                self.assertEqual(edge_calls[0][:2], ("hi-IN-MadhurNeural", "-10%"))
+                self.assertEqual(edge_calls[0][:2], ("hi-IN-MadhurNeural", "-18%"))
 
                 # Engine status exposes ai4bharat-indic in UI engine list
                 with patch("app.songs_studio.importlib.util.find_spec", return_value=object()):
@@ -3063,9 +3065,76 @@ class SongsStudioUnitTests(unittest.TestCase):
             joined_fb = " | ".join(" ".join(c) for c in ffmpeg_fallback_cmds)
             self.assertIn("atrim=start=", joined_fb)
             self.assertIn("concat=n=4:v=0:a=1[pitched]", joined_fb)
-            self.assertIn("vibrato=f=5.2:d=0.32", joined_fb)
+            self.assertIn("atempo=0.84", joined_fb)
+            self.assertIn("vibrato=f=5.5:d=0.35", joined_fb)
             self.assertIn("equalizer=f=220:t=q:w=1.2:g=2.5", joined_fb)
             self.assertIn("equalizer=f=3000:t=q:w=1.2:g=3.0", joined_fb)
+            self.assertIn("aecho=0.8:0.82:55|110:0.30|0.20", joined_fb)
+
+    def test_solo_vocalist_locked_across_sections_muted_guide_and_wide_raag_phrasing(self):
+        # 1. Solo male vocalist stays hi-IN-MadhurNeural across [verse], [chorus], [bridge] even with stray female tags
+        mixed_lyrics = (
+            "[verse]\nबंदउँ गुरु पद कंज\n\n"
+            "[chorus - female]\nराम सिया राम\n\n"
+            "[bridge]\nमंगल भवन अमंगल हारी"
+        )
+        male_secs = songs_studio._parse_lead_vocal_sections(mixed_lyrics, vocal_mode="male")
+        self.assertEqual(len(male_secs), 3)
+        self.assertTrue(all(v == songs_studio.EDGE_TTS_HINDI_MALE_VOICE for v, _, _, _ in male_secs))
+        self.assertTrue(male_secs[1][3])  # [chorus] flagged cleanly while staying male
+        self.assertFalse(male_secs[2][3])  # [bridge] flagged cleanly as non-chorus with 0.30s stanza pause on chorus
+        self.assertEqual(male_secs[1][2], 0.30)
+
+        # Duet mode still alternates when duet IS explicitly chosen
+        duet_secs = songs_studio._parse_lead_vocal_sections(mixed_lyrics, vocal_mode="duet")
+        self.assertEqual([v for v, _, _, _ in duet_secs], [
+            songs_studio.EDGE_TTS_HINDI_MALE_VOICE,
+            songs_studio.EDGE_TTS_HINDI_FEMALE_VOICE,
+            songs_studio.EDGE_TTS_HINDI_FEMALE_VOICE,
+        ])
+
+        # 2. Expressive +35c, +70c, +15c, -40c phrase intervals + portamento glide + 0.84 tail stretch + temple reverb
+        self.assertEqual(songs_studio._CHAUPAI_PHRASE_PITCH_RATIOS, (1.0204, 1.0413, 1.0087, 0.9772))
+        nodes = songs_studio._build_melodic_filter_nodes(
+            input_pad="0:a",
+            output_pad="out",
+            tag_prefix="p1",
+            phrase_pitch_ratio=songs_studio._CHAUPAI_PHRASE_PITCH_RATIOS[1],
+            prev_pitch_ratio=songs_studio._CHAUPAI_PHRASE_PITCH_RATIOS[0],
+            segment_duration_sec=2.4,
+            is_chorus=False,
+        )
+        nodes_str = ";".join(nodes)
+        self.assertIn("concat=n=3:v=0:a=1", nodes_str)
+        self.assertIn("atempo=0.84", nodes_str)
+        self.assertIn("vibrato=f=5.5:d=0.35", nodes_str)
+        self.assertIn("aecho=0.8:0.82:55|110:0.30|0.20", nodes_str)
+
+        # 3. Never leak raw "Aa aa aa" guide vocal via ffmpeg mid/side cancellation when Demucs/UVR is unavailable
+        with tempfile.TemporaryDirectory() as tmp:
+            wd = Path(tmp)
+            mix_wav = wd / "guide_mix.wav"
+            v_stem = wd / "guide_v.wav"
+            leaky_i_stem = wd / "leaky_i.wav"
+            for p in (mix_wav, v_stem, leaky_i_stem):
+                p.write_bytes(b"RIFF" + b"\x00" * 5000)
+
+            with patch("app.songs_studio._execute_single_chunk_with_failover", return_value=(mix_wav, "Sukhjitraja/ACE-Step", "acestep-v15")):
+                with patch("app.songs_studio.separate_song_vocals_and_instrumental", return_value=(v_stem, leaky_i_stem, False)):
+                    out_v, out_i = songs_studio.generate_vowel_humming_guide_and_bed(
+                        candidates=["Sukhjitraja/ACE-Step"],
+                        caption="bhajan",
+                        vocal_style="Solo Indian Male Vocal",
+                        music_style="harmonium, bansuri, dholak",
+                        vocal_mode="male",
+                        model="acestep-v15",
+                        duration_seconds=30.0,
+                        seed=7,
+                        hf_token=None,
+                        work_dir=wd,
+                    )
+            self.assertEqual(out_v, v_stem)
+            self.assertIsNone(out_i)  # Leaky mid/side stem discarded so pure /instrumental runs instead!
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
