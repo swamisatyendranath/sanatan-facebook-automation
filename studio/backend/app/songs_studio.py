@@ -67,6 +67,10 @@ EDGE_TTS_GUIDE_RATE = "-12%"
 EDGE_TTS_GUIDE_PITCH = "-4Hz"
 LOCAL_SYNTH_VOCAL_RATE = "-12%"
 LOCAL_SYNTH_VOCAL_PITCH = "-2Hz"
+NATIVE_LEAD_EDGE_TTS_RATE = "-10%"
+NATIVE_LEAD_EDGE_TTS_PITCH = "-2Hz"
+MIN_VALID_VOCAL_BYTES = 4096
+MIN_VALID_VOCAL_MAX_DB = -45.0
 LOCAL_BHAJAN_PROVIDER_NAME = "Unlimited Offline Bhajan Engine (No Quota)"
 NATIVE_HINDI_OPENING_SILENCE_SEC = 6.0
 INSTRUMENTAL_ACCOMPANIMENT_PROMPT = (
@@ -2435,8 +2439,60 @@ def _measure_audio_duration_seconds(
     return round(min(600.0, est), 2)
 
 
+def _verify_non_silent_vocal_file(
+    audio_path: Path | None,
+    *,
+    min_bytes: int = MIN_VALID_VOCAL_BYTES,
+    min_max_db: float = MIN_VALID_VOCAL_MAX_DB,
+) -> bool:
+    """Verify generated vocal file exists, exceeds 4KB, and has non-silent amplitude (max_volume > -45dB)."""
+    if audio_path is None:
+        return False
+    try:
+        if not audio_path.is_file() or audio_path.stat().st_size <= min_bytes:
+            return False
+    except OSError:
+        return False
+
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if ffmpeg_exe:
+        try:
+            proc = subprocess.run(
+                [ffmpeg_exe, "-i", str(audio_path), "-af", "volumedetect", "-f", "null", os.devnull],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            combined = f"{proc.stderr or ''}\n{proc.stdout or ''}"
+            m = re.search(r"max_volume:\s*(-?\d+(?:\.\d+)?|-inf)\s*dB", combined, flags=re.IGNORECASE)
+            if m:
+                raw_db = m.group(1).strip().lower()
+                if raw_db == "-inf":
+                    return False
+                return float(raw_db) > min_max_db
+        except Exception:
+            pass
+
+    if audio_path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(audio_path), "rb") as wf:
+                width = wf.getsampwidth()
+                raw = wf.readframes(min(wf.getnframes(), wf.getframerate() * 15))
+            if width == 2 and len(raw) >= 2:
+                samples = struct.unpack(f"<{len(raw) // 2}h", raw[: (len(raw) // 2) * 2])
+                peak = max((abs(s) for s in samples), default=0)
+                if peak <= 0:
+                    return False
+                peak_db = 20.0 * math.log10(peak / 32768.0)
+                return peak_db > min_max_db
+        except Exception:
+            pass
+
+    return True
+
+
 def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list[tuple[str, str, float]]:
-    """Parse lyrics into (edge_tts_voice, normalized_line, trailing_pause_sec) with section pause timing."""
+    """Split Devanagari lyrics cleanly by newline / । / ॥ with 250ms inter-line pauses."""
     tagged = apply_duet_section_tags(lyrics) if vocal_mode == "duet" else strip_descriptive_bracket_instructions(lyrics)
     if not tagged:
         return []
@@ -2465,11 +2521,15 @@ def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list
         spoken = strip_descriptive_bracket_instructions(line)
         if not spoken:
             continue
-        if parsed_lines and pending_section_break:
-            prev_v, prev_t, _ = parsed_lines[-1]
-            parsed_lines[-1] = (prev_v, prev_t, True)
-            pending_section_break = False
-        parsed_lines.append((current_voice, spoken, False))
+        clauses = [c.strip() for c in re.split(r"[।\u0964\u0965॥]+", spoken) if c.strip()]
+        if not clauses:
+            clauses = [spoken]
+        for clause_idx, clause in enumerate(clauses):
+            if parsed_lines and pending_section_break and clause_idx == 0:
+                prev_v, prev_t, _ = parsed_lines[-1]
+                parsed_lines[-1] = (prev_v, prev_t, True)
+                pending_section_break = False
+            parsed_lines.append((current_voice, clause, False))
 
     if not parsed_lines:
         return []
@@ -2478,9 +2538,9 @@ def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list
         if idx == len(parsed_lines) - 1:
             pause_sec = 0.0
         elif is_sec_break:
-            pause_sec = 0.85
+            pause_sec = 0.50
         else:
-            pause_sec = 0.40
+            pause_sec = 0.25
         out.append((voice, text, pause_sec))
     return out
 
@@ -2735,7 +2795,7 @@ def synthesize_indic_parler_vocal(
     hf_token: str | None = None,
     timeout_seconds: float = 75.0,
 ) -> Path | None:
-    """Step B: Authentic North Indian devotional speaker synthesis via ai4bharat/indic-parler-tts."""
+    """Primary Indian speaker synthesis via ai4bharat/indic-parler-tts (view_api + non-silent check)."""
     synth_text = _join_clean_hindi_tts_text(lyrics, vocal_mode=vocal_mode)
     if not synth_text:
         return None
@@ -2747,7 +2807,7 @@ def synthesize_indic_parler_vocal(
         if vocal_mode == "female"
         else INDIC_PARLER_MALE_DESCRIPTION
     )
-    return _call_indic_tts_space(
+    out = _call_indic_tts_space(
         spaces,
         build_fn=lambda info: _build_indic_parler_call(info, synth_text=synth_text, description=description),
         output_dir=output_dir,
@@ -2755,6 +2815,9 @@ def synthesize_indic_parler_vocal(
         hf_token=hf_token,
         timeout_seconds=timeout_seconds,
     )
+    if out is not None and _verify_non_silent_vocal_file(out):
+        return out
+    return None
 
 
 def synthesize_hindi_lead_vocal_track(
@@ -2767,51 +2830,30 @@ def synthesize_hindi_lead_vocal_track(
     ref_text: str = "",
     hf_token: str | None = None,
 ) -> tuple[Path, float] | None:
-    """Synthesize pure North Indian Hindi lead vocals: Step A IndicF5 -> Step B Indic-Parler-TTS -> Step C edge-tts."""
+    """Synthesize non-silent Hindi lead vocals via Indic-Parler-TTS (view_api) with guaranteed edge-tts (-10%) fallback."""
     if vocal_mode == "instrumental" or _is_instrumental_request(vocal_mode, lyrics):
         return None
 
     dest_dir = output_dir or Path(tempfile.gettempdir())
     dest_dir.mkdir(parents=True, exist_ok=True)
-    cleaned_ref = (ref_audio or "").strip()
-
-    # Step A: IndicF5 zero-shot cloning when saved/custom reference audio is active.
-    if cleaned_ref:
-        indicf5_path = synthesize_indicf5_vocal(
-            lyrics,
-            ref_audio=cleaned_ref,
-            ref_text=ref_text,
-            vocal_mode=vocal_mode,
-            output_dir=dest_dir,
-            hf_token=hf_token,
-        )
-        if indicf5_path is not None:
-            padded = _pad_audio_with_intro_silence(
-                indicf5_path,
-                output_dir=dest_dir,
-                opening_silence_sec=opening_silence_sec,
-            )
-            _INDICF5_CLONED_PATHS.add(str(padded))
-            dur = _measure_audio_duration_seconds(padded, fallback_lyrics=lyrics, opening_offset=opening_silence_sec)
-            return padded, dur
-
-    # Step B: Indic-Parler-TTS authentic Indian devotional speaker (Rohit / Divya).
+    # Note: Skip IndicF5 (which repeats reference text tokens like 'सुधारी'); go directly to Indic-Parler-TTS.
     parler_path = synthesize_indic_parler_vocal(
         lyrics,
         vocal_mode=vocal_mode,
         output_dir=dest_dir,
         hf_token=hf_token,
     )
-    if parler_path is not None:
+    if parler_path is not None and _verify_non_silent_vocal_file(parler_path):
         padded = _pad_audio_with_intro_silence(
             parler_path,
             output_dir=dest_dir,
             opening_silence_sec=opening_silence_sec,
         )
-        dur = _measure_audio_duration_seconds(padded, fallback_lyrics=lyrics, opening_offset=opening_silence_sec)
-        return padded, dur
+        if _verify_non_silent_vocal_file(padded):
+            dur = _measure_audio_duration_seconds(padded, fallback_lyrics=lyrics, opening_offset=opening_silence_sec)
+            return padded, dur
 
-    # Step C: Guaranteed local fallback via edge-tts (hi-IN-MadhurNeural / hi-IN-SwaraNeural).
+    # Guaranteed local fallback via edge-tts (hi-IN-MadhurNeural / hi-IN-SwaraNeural, -10% rate, 250ms pauses).
     if importlib.util.find_spec("edge_tts") is None:
         return None
 
@@ -2823,8 +2865,8 @@ def synthesize_hindi_lead_vocal_track(
         clips = _run_coro_sync(
             _synthesize_edge_tts_lead_chunks_async(
                 sections,
-                rate=LOCAL_SYNTH_VOCAL_RATE,
-                pitch=LOCAL_SYNTH_VOCAL_PITCH,
+                rate=NATIVE_LEAD_EDGE_TTS_RATE,
+                pitch=NATIVE_LEAD_EDGE_TTS_PITCH,
             ),
             timeout=45.0,
         )
@@ -2869,7 +2911,7 @@ def synthesize_hindi_lead_vocal_track(
                 text=True,
                 timeout=120,
             )
-            if proc.returncode == 0 and out_wav.is_file() and out_wav.stat().st_size > 0:
+            if proc.returncode == 0 and _verify_non_silent_vocal_file(out_wav):
                 dur = _measure_audio_duration_seconds(
                     out_wav,
                     fallback_lyrics=lyrics,
@@ -2885,6 +2927,8 @@ def synthesize_hindi_lead_vocal_track(
     # Pure-bytes MP3 fallback when ffmpeg is absent
     out_mp3 = dest_dir / f"hindi-lead-vocal-{uuid4().hex}.mp3"
     out_mp3.write_bytes(b"".join(chunk for chunk, _ in clips))
+    if not _verify_non_silent_vocal_file(out_mp3):
+        return None
     dur = _measure_audio_duration_seconds(out_mp3, fallback_lyrics=lyrics, opening_offset=opening_silence_sec)
     return out_mp3, dur
 
@@ -4917,10 +4961,9 @@ def _run_native_hindi_pipeline_worker(
     work_dir = lead_vocal_path.parent
     work_dir.mkdir(parents=True, exist_ok=True)
     vocal_path = lead_vocal_path
-    already_cloned_by_indicf5 = str(lead_vocal_path) in _INDICF5_CLONED_PATHS
 
     try:
-        if ref_audio and not already_cloned_by_indicf5:
+        if ref_audio:
             with _JOBS_LOCK:
                 rec = _SONGS_JOBS.get(job_id)
                 if rec is None:
@@ -4939,8 +4982,11 @@ def _run_native_hindi_pipeline_worker(
                 pitch_shift=0,
                 isolate_stems=False,
             )
-            if converted_vocal is not None and converted_vocal.is_file() and converted_vocal.stat().st_size > 0:
-                vocal_path = converted_vocal
+            if _verify_non_silent_vocal_file(converted_vocal):
+                vocal_path = converted_vocal  # Keep verified non-silent Seed-VC vocal; else fall back to lead_vocal_path
+
+        if not _verify_non_silent_vocal_file(vocal_path):
+            raise RuntimeError("Generated Hindi vocal track was silent or empty; refusing to return instrumental-only audio.")
 
         exact_vocal_dur = _measure_audio_duration_seconds(
             vocal_path,
@@ -5275,6 +5321,8 @@ def submit_hf_song_job(
                 "engine": resolved_engine,
                 "provider": HF_PROVIDER_NAME,
             }
+        if resolved_engine in ("ai4bharat-indic", "native-hindi-ai") and strip_descriptive_bracket_instructions(source_lyrics):
+            raise RuntimeError("Lead Hindi vocal generation returned empty or silent audio; refusing to render instrumental-only output.")
 
     should_synthesize_guide = (
         resolved_ref is None
