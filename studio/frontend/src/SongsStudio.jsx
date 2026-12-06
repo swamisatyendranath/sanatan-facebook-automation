@@ -6,6 +6,7 @@ const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
 const DEFAULT_ENGINES = [
   { id: "acestep-v15", label: "ACE-Step 1.5 Turbo (Hindi & Sanskrit Vocals)", reachable: true, supports_vocals: true },
+  { id: "native-hindi-ai", label: "Native Hindi + AI Music (Hindi Vocal + AI Instrumental)", reachable: true, supports_vocals: true },
   { id: "acestep-v1", label: "ACE-Step v1 (Fast MP3 Vocals & Arrangement)", reachable: true, supports_vocals: true },
   { id: "diffrhythm", label: "DiffRhythm 2 (Full-Arrangement Vocals)", reachable: true, supports_vocals: true },
   { id: "musicgen-instrumental", label: "MusicGen / Instrumental (Bansuri, Tabla, Sitar)", reachable: true, supports_vocals: false },

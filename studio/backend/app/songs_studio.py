@@ -68,6 +68,12 @@ EDGE_TTS_GUIDE_PITCH = "-4Hz"
 LOCAL_SYNTH_VOCAL_RATE = "-12%"
 LOCAL_SYNTH_VOCAL_PITCH = "-2Hz"
 LOCAL_BHAJAN_PROVIDER_NAME = "Unlimited Offline Bhajan Engine (No Quota)"
+NATIVE_HINDI_OPENING_SILENCE_SEC = 6.0
+INSTRUMENTAL_ACCOMPANIMENT_PROMPT = (
+    "purely instrumental Indian temple bhajan accompaniment, NO vocals, NO singing, NO humming, "
+    "harmonium melody, dholak Kaharwa rhythm, bronze manjeera, tanpura drone"
+)
+INSTRUMENTAL_ACCOMPANIMENT_LYRICS = "[inst]\n[instrumental]"
 SHORT_INTRO_PICKUP_DIRECTIVE = "6-8 seconds soft harmonium, tanpura drone, and gentle dholak pickup before vocals enter cleanly on beat 1"
 HINDI_ARTICULATION_DIRECTIVE = "crisp, clear, unhurried Hindi syllable pronunciation, each word distinctly articulated"
 VOICE_CONTINUATION_PREFIX = (
@@ -175,6 +181,14 @@ ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "supports_vocals": True,
         "max_chunk_seconds": 600,
     },
+    "native-hindi-ai": {
+        "id": "native-hindi-ai",
+        "label": "Native Hindi + AI Music (Hindi Vocal + AI Instrumental)",
+        "spaces": ("Reubencf/Kiku-ACE-Step-15", "Reubencf/Kiku-ACE-Step"),
+        "default_model": "acestep-v15-turbo",
+        "supports_vocals": True,
+        "max_chunk_seconds": 240,
+    },
 }
 
 _ENGINE_ALIASES: dict[str, str] = {
@@ -198,6 +212,9 @@ _ENGINE_ALIASES: dict[str, str] = {
     "unlimited-offline": "local-bhajan-synth",
     "offline": "local-bhajan-synth",
     "local": "local-bhajan-synth",
+    "native-hindi-ai": "native-hindi-ai",
+    "native-hindi": "native-hindi-ai",
+    "hindi-first": "native-hindi-ai",
 }
 
 _JOBS_LOCK = threading.Lock()
@@ -493,7 +510,11 @@ def _param_default_value(param: dict[str, Any]) -> Any:
 def _is_instrumental_request(vocal_style: str | None, lyrics: str = "") -> bool:
     vocal = (vocal_style or "").strip().lower()
     cleaned_lyrics = (lyrics or "").strip().lower()
-    return "instrumental" in vocal or cleaned_lyrics in ("[instrumental]", "instrumental")
+    return (
+        "instrumental" in vocal
+        or cleaned_lyrics in ("[instrumental]", "instrumental", "[inst]", "[inst]\n[instrumental]")
+        or any(line.strip() == "[inst]" for line in cleaned_lyrics.splitlines())
+    )
 
 
 def parse_generation_schema(
@@ -2148,7 +2169,7 @@ def _to_gradio_file_arg(ref_url: str) -> Any:
 
 
 _STRUCTURAL_BRACKET_RE = re.compile(
-    r"^(?:intro|start|outro|bridge|pre-chorus|chorus|verse(?:\s*\d+)?|mukhda(?:\s*\d+)?|"
+    r"^(?:intro|start|inst|outro|bridge|pre-chorus|chorus|verse(?:\s*\d+)?|mukhda(?:\s*\d+)?|"
     r"antara(?:\s*\d+)?|stanza(?:\s*\d+)?|stotra(?:\s*\d+)?|mantra(?:\s*\d+)?|"
     r"doha(?:\s*\d+)?|chaupai(?:\s*\d+)?|male|female|duet|instrumental|"
     r"(?:verse|chorus|mukhda|antara|stanza)\s*-\s*(?:male|female|duet))$",
@@ -2342,6 +2363,264 @@ def synthesize_hindi_vocal_guide(
         return guide_path
     except Exception:
         return None
+
+
+def _measure_audio_duration_seconds(
+    audio_path: Path,
+    *,
+    fallback_lyrics: str = "",
+    opening_offset: float = 0.0,
+) -> float:
+    """Measure exact duration of a WAV/MP3 audio file without 30s clamping."""
+    if audio_path.is_file() and audio_path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(audio_path), "rb") as wf:
+                rate = wf.getframerate()
+                frames = wf.getnframes()
+                if rate > 0 and frames > 0:
+                    return round(max(1.0, min(600.0, frames / float(rate))), 2)
+        except Exception:
+            pass
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if ffmpeg_exe and audio_path.is_file():
+        try:
+            proc = subprocess.run([ffmpeg_exe, "-i", str(audio_path)], capture_output=True, text=True, timeout=20)
+            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr or "")
+            if m:
+                total = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+                if total > 0:
+                    return round(max(1.0, min(600.0, total)), 2)
+        except Exception:
+            pass
+    words = len(re.findall(r"\S+", strip_descriptive_bracket_instructions(fallback_lyrics)))
+    est = max(12.0, words * 0.65 + float(opening_offset or 0.0))
+    return round(min(600.0, est), 2)
+
+
+def _parse_lead_vocal_sections(lyrics: str, *, vocal_mode: str = "male") -> list[tuple[str, str, float]]:
+    """Parse lyrics into (edge_tts_voice, normalized_line, trailing_pause_sec) with section pause timing."""
+    tagged = apply_duet_section_tags(lyrics) if vocal_mode == "duet" else strip_descriptive_bracket_instructions(lyrics)
+    if not tagged:
+        return []
+    tagged = _normalize_archaic_hindi_clusters(tagged)
+    default_voice = EDGE_TTS_HINDI_FEMALE_VOICE if vocal_mode == "female" else EDGE_TTS_HINDI_MALE_VOICE
+    current_voice = default_voice
+    parsed_lines: list[tuple[str, str, bool]] = []
+    pending_section_break = False
+
+    for raw_line in tagged.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if parsed_lines:
+                pending_section_break = True
+            continue
+        if re.fullmatch(r"\[[^\]]+\]", line):
+            low = line.lower()
+            if vocal_mode == "duet":
+                if "female" in low:
+                    current_voice = EDGE_TTS_HINDI_FEMALE_VOICE
+                elif "male" in low:
+                    current_voice = EDGE_TTS_HINDI_MALE_VOICE
+            if parsed_lines and any(tok in low for tok in ("verse", "chorus", "mukhda", "antara", "doha", "chaupai", "male", "female")):
+                pending_section_break = True
+            continue
+        spoken = strip_descriptive_bracket_instructions(line)
+        if not spoken:
+            continue
+        if parsed_lines and pending_section_break:
+            prev_v, prev_t, _ = parsed_lines[-1]
+            parsed_lines[-1] = (prev_v, prev_t, True)
+            pending_section_break = False
+        parsed_lines.append((current_voice, spoken, False))
+
+    if not parsed_lines:
+        return []
+    out: list[tuple[str, str, float]] = []
+    for idx, (voice, text, is_sec_break) in enumerate(parsed_lines):
+        if idx == len(parsed_lines) - 1:
+            pause_sec = 0.0
+        elif is_sec_break:
+            pause_sec = 0.85
+        else:
+            pause_sec = 0.40
+        out.append((voice, text, pause_sec))
+    return out
+
+
+async def _synthesize_edge_tts_lead_chunks_async(
+    sections: list[tuple[str, str, float]],
+    *,
+    rate: str = LOCAL_SYNTH_VOCAL_RATE,
+    pitch: str = LOCAL_SYNTH_VOCAL_PITCH,
+) -> list[tuple[bytes, float]]:
+    import edge_tts  # type: ignore
+
+    clips: list[tuple[bytes, float]] = []
+    for voice_name, text, trailing_pause in sections:
+        buf = bytearray()
+        comm = edge_tts.Communicate(text=text, voice=voice_name, rate=rate, pitch=pitch)
+        async for chunk in comm.stream():
+            if isinstance(chunk, dict) and chunk.get("type") == "audio" and chunk.get("data"):
+                buf.extend(chunk["data"])
+        if buf:
+            clips.append((bytes(buf), trailing_pause))
+    return clips
+
+
+def synthesize_hindi_lead_vocal_track(
+    lyrics: str,
+    *,
+    vocal_mode: str = "male",
+    output_dir: Path | None = None,
+    opening_silence_sec: float = NATIVE_HINDI_OPENING_SILENCE_SEC,
+) -> tuple[Path, float] | None:
+    """Synthesize pure North Indian Hindi lead vocals with section pauses and 6s intro silence offset."""
+    if vocal_mode == "instrumental" or _is_instrumental_request(vocal_mode, lyrics):
+        return None
+    if importlib.util.find_spec("edge_tts") is None:
+        return None
+
+    sections = _parse_lead_vocal_sections(lyrics, vocal_mode=vocal_mode)
+    if not sections:
+        return None
+
+    try:
+        clips = _run_coro_sync(
+            _synthesize_edge_tts_lead_chunks_async(
+                sections,
+                rate=LOCAL_SYNTH_VOCAL_RATE,
+                pitch=LOCAL_SYNTH_VOCAL_PITCH,
+            ),
+            timeout=45.0,
+        )
+    except Exception:
+        return None
+
+    if not clips:
+        return None
+
+    dest_dir = output_dir or Path(tempfile.gettempdir())
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    ffmpeg_exe = _find_ffmpeg_exe()
+    opening_ms = max(0, int(round(opening_silence_sec * 1000)))
+
+    if ffmpeg_exe:
+        seg_files: list[Path] = []
+        try:
+            for idx, (clip_bytes, _) in enumerate(clips):
+                seg = dest_dir / f"lead-seg-{uuid4().hex}-{idx}.mp3"
+                seg.write_bytes(clip_bytes)
+                seg_files.append(seg)
+
+            out_wav = dest_dir / f"hindi-lead-vocal-{uuid4().hex}.wav"
+            cmd = [ffmpeg_exe, "-y"]
+            for seg in seg_files:
+                cmd.extend(["-i", str(seg)])
+
+            filters: list[str] = []
+            concat_inputs: list[str] = []
+            for idx, (_, pause_sec) in enumerate(clips):
+                chain_parts = ["aformat=sample_rates=44100:channel_layouts=mono"]
+                if idx == 0 and opening_ms > 0:
+                    chain_parts.append(f"adelay={opening_ms}|{opening_ms}")
+                if pause_sec > 0.0:
+                    chain_parts.append(f"apad=pad_dur={pause_sec:.2f}")
+                label = f"[s{idx}]"
+                filters.append(f"[{idx}:a]{','.join(chain_parts)}{label}")
+                concat_inputs.append(label)
+
+            filters.append(f"{''.join(concat_inputs)}concat=n={len(clips)}:v=0:a=1[out]")
+            proc = subprocess.run(
+                cmd + ["-filter_complex", ";".join(filters), "-map", "[out]", "-ar", "44100", "-ac", "1", str(out_wav)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if proc.returncode == 0 and out_wav.is_file() and out_wav.stat().st_size > 0:
+                dur = _measure_audio_duration_seconds(
+                    out_wav,
+                    fallback_lyrics=lyrics,
+                    opening_offset=opening_silence_sec,
+                )
+                return out_wav, dur
+        except Exception:
+            pass
+        finally:
+            for seg in seg_files:
+                seg.unlink(missing_ok=True)
+
+    # Pure-bytes MP3 fallback when ffmpeg is absent
+    out_mp3 = dest_dir / f"hindi-lead-vocal-{uuid4().hex}.mp3"
+    out_mp3.write_bytes(b"".join(chunk for chunk, _ in clips))
+    dur = _measure_audio_duration_seconds(out_mp3, fallback_lyrics=lyrics, opening_offset=opening_silence_sec)
+    return out_mp3, dur
+
+
+def compose_instrumental_accompaniment_prompt(
+    caption: str = "",
+    music_style: str | None = None,
+) -> str:
+    """Build strict instrumental accompaniment prompt with NO singing/vocals and temple instrumentation."""
+    prompt = INSTRUMENTAL_ACCOMPANIMENT_PROMPT
+    for extra in (music_style, caption):
+        cleaned = devanagari_to_phonetic_hindi((extra or "").strip())
+        if cleaned and cleaned.lower() not in prompt.lower():
+            prompt = f"{prompt}. {cleaned}"
+    return prompt[:512]
+
+
+def mix_vocal_over_instrumental(
+    vocal_path: Path,
+    instrumental_path: Path,
+    *,
+    output_dir: Path,
+    target_format: str = "mp3",
+) -> Path | None:
+    """Mix Seed-VC converted Hindi vocal (+2.5dB, 3kHz boost) over instrumental (-3dB) with loudnorm."""
+    if not vocal_path.is_file() or not instrumental_path.is_file():
+        return None
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if not ffmpeg_exe:
+        return None
+
+    fmt = (target_format or "mp3").strip().lower()
+    if fmt not in ("mp3", "wav", "flac"):
+        fmt = "mp3"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out_path = output_dir / f"native-hindi-mixed-{uuid4().hex}.{fmt}"
+    codec_args = _ffmpeg_codec_args(fmt)
+
+    for filter_complex in (
+        "[0:a]highpass=f=85,equalizer=f=3000:t=q:w=1.2:g=3.0,volume=2.5dB[v];"
+        "[1:a]volume=-3dB[m];"
+        "[v][m]amix=inputs=2:duration=longest:dropout_transition=2:normalize=0,"
+        "acompressor=threshold=-16dB:ratio=2.2:attack=15:release=140,"
+        "loudnorm=I=-14:TP=-1.0:LRA=9[out]",
+        "[0:a]equalizer=f=3000:t=q:w=1.2:g=3.0,volume=2.5dB[v];"
+        "[1:a]volume=-3dB[m];"
+        "[v][m]amix=inputs=2:duration=longest:normalize=0[out]",
+    ):
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-i",
+            str(vocal_path),
+            "-i",
+            str(instrumental_path),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[out]",
+            *codec_args,
+            str(out_path),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+            if proc.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
+                return out_path
+        except Exception:
+            pass
+    return None
 
 
 def _synthesize_local_tanpura_harmonium_kaharwa_wav(
@@ -4251,6 +4530,180 @@ def resolve_locked_seed(
     return val or 108108
 
 
+def _should_use_native_hindi_pipeline(
+    *,
+    engine: str,
+    language: str,
+    lyrics: str,
+    vocal_mode: str,
+    explicit_voice_clone_selected: bool,
+    explicit_ref_disabled: bool,
+) -> bool:
+    """Use Native-Hindi-First Lead Vocal + Seed-VC + Instrumental pipeline for Hindi preset/native mode."""
+    if vocal_mode == "instrumental" or _is_instrumental_request(vocal_mode, lyrics):
+        return False
+    if engine in ("musicgen-instrumental", "local-bhajan-synth"):
+        return False
+    if explicit_ref_disabled and engine != "native-hindi-ai":
+        return False
+    lang_low = (language or "").strip().lower()
+    is_hindi_or_deva = lang_low in ("hi", "hindi", "sa", "sanskrit") or bool(_DEVANAGARI_RE.search(lyrics or ""))
+    if not is_hindi_or_deva:
+        return False
+    if engine == "native-hindi-ai":
+        return True
+    return bool(explicit_voice_clone_selected)
+
+
+def _run_native_hindi_pipeline_worker(
+    job_id: str,
+    *,
+    lead_vocal_path: Path,
+    lead_vocal_duration: float,
+    caption: str,
+    lyrics: str,
+    music_style: str | None,
+    requested_duration: float,
+    target_format: str,
+    model: str,
+    seed: int,
+    ref_audio: str | None,
+    hf_token: str | None,
+    space_id: str | None,
+    cache_key: str | None = None,
+    engine: str = "acestep-v15",
+) -> None:
+    """Run Native Hindi Lead Vocal -> Seed-VC (isolate_stems=False) -> [inst] Accompaniment -> Final Mix."""
+    work_dir = lead_vocal_path.parent
+    work_dir.mkdir(parents=True, exist_ok=True)
+    vocal_path = lead_vocal_path
+
+    try:
+        if ref_audio:
+            with _JOBS_LOCK:
+                rec = _SONGS_JOBS.get(job_id)
+                if rec is None:
+                    return
+                rec["status"] = "running"
+                rec["progress_message"] = "Converting Hindi vocal timbre with Seed-VC (preserving pronunciation)..."
+                rec["updated_at"] = time.time()
+            converted_vocal = apply_seed_vc_voice_conversion(
+                lead_vocal_path,
+                target_ref_audio=str(ref_audio),
+                output_dir=work_dir,
+                hf_token=hf_token,
+                diffusion_steps=25,
+                f0_condition=True,
+                auto_f0_adjust=True,
+                pitch_shift=0,
+                isolate_stems=False,
+            )
+            if converted_vocal is not None and converted_vocal.is_file() and converted_vocal.stat().st_size > 0:
+                vocal_path = converted_vocal
+
+        exact_vocal_dur = _measure_audio_duration_seconds(
+            vocal_path,
+            fallback_lyrics=lyrics,
+            opening_offset=NATIVE_HINDI_OPENING_SILENCE_SEC,
+        )
+        inst_duration = max(15.0, min(600.0, max(float(requested_duration or 0.0), float(lead_vocal_duration or 0.0), exact_vocal_dur + 2.0)))
+
+        with _JOBS_LOCK:
+            rec = _SONGS_JOBS.get(job_id)
+            if rec is None:
+                return
+            rec["status"] = "running"
+            rec["duration_seconds"] = inst_duration
+            rec["progress_message"] = "Generating strictly instrumental Indian bhajan accompaniment..."
+            rec["updated_at"] = time.time()
+
+        inst_prompt = compose_instrumental_accompaniment_prompt(caption, music_style)
+        inst_candidates = songs_space_candidates(space_id, engine="acestep-v15")
+        inst_candidates = inst_candidates[: _effective_space_attempt_limit(inst_candidates)]
+        used_space = inst_candidates[0] if inst_candidates else "local-bhajan-synth"
+        inst_path: Path | None = None
+
+        if inst_candidates:
+            inst_request = {
+                "caption": inst_prompt,
+                "lyrics": INSTRUMENTAL_ACCOMPANIMENT_LYRICS,
+                "duration_seconds": min(float(MAX_SINGLE_CHUNK_SECONDS), inst_duration),
+                "language": "en",
+                "model": model,
+                "vocal_style": "Instrumental only",
+                "vocal_direction": "instrumental",
+                "music_style": music_style,
+                "audio_format": "wav",
+                "seed": seed,
+                "ref_audio": None,
+                "use_voice_continuation": False,
+            }
+            try:
+                inst_path, used_space, _ = _execute_single_chunk_with_failover(
+                    candidates=inst_candidates,
+                    request_params=inst_request,
+                    hf_token=hf_token,
+                    work_dir=work_dir,
+                )
+            except Exception:
+                inst_path = None
+
+        if inst_path is None or not inst_path.is_file() or inst_path.stat().st_size == 0:
+            used_space = "local-bhajan-synth"
+            inst_path = _synthesize_local_tanpura_harmonium_kaharwa_wav(
+                work_dir / f"native-hindi-inst-{uuid4().hex}.wav",
+                duration_seconds=inst_duration,
+                caption=caption,
+            )
+
+        with _JOBS_LOCK:
+            rec = _SONGS_JOBS.get(job_id)
+            if rec is None:
+                return
+            rec["progress_message"] = "Mixing Seed-VC Hindi vocal (+2.5dB, 3kHz boost) over instrumental..."
+            rec["updated_at"] = time.time()
+
+        mixed_path = mix_vocal_over_instrumental(
+            vocal_path,
+            inst_path,
+            output_dir=work_dir,
+            target_format=target_format,
+        )
+        final_path = mixed_path if (mixed_path is not None and mixed_path.is_file() and mixed_path.stat().st_size > 0) else vocal_path
+        if cache_key:
+            final_path = _store_cached_song_entry(
+                cache_key,
+                audio_path=final_path,
+                engine=engine,
+                space_id=used_space,
+                model=model,
+                audio_format=target_format,
+                duration_seconds=inst_duration,
+            )
+
+        audio_url = "/api/songs/audio?" + urlencode({"job_id": job_id})
+        with _JOBS_LOCK:
+            rec = _SONGS_JOBS.get(job_id)
+            if rec is not None:
+                rec["status"] = "succeeded"
+                rec["audio_path"] = str(final_path)
+                rec["audio_url"] = audio_url
+                rec["space_id"] = used_space
+                rec["duration_seconds"] = inst_duration
+                rec["progress_message"] = "Completed Native Hindi vocal + AI instrumental track."
+                rec["error"] = ""
+                rec["updated_at"] = time.time()
+    except Exception as exc:
+        err_msg = format_hf_job_error(exc, has_token=bool(hf_tokens_list(hf_token)))
+        with _JOBS_LOCK:
+            rec = _SONGS_JOBS.get(job_id)
+            if rec is not None:
+                rec["status"] = "failed"
+                rec["error"] = err_msg[:500]
+                rec["progress_message"] = "Native Hindi vocal pipeline failed."
+                rec["updated_at"] = time.time()
+
+
 def submit_hf_song_job(
     *,
     caption: str,
@@ -4388,6 +4841,97 @@ def submit_hf_song_job(
         local_resp["vocal_guide_generated"] = False
         local_resp["provider"] = LOCAL_BHAJAN_PROVIDER_NAME
         return local_resp
+
+    if _should_use_native_hindi_pipeline(
+        engine=resolved_engine,
+        language=enforced_language,
+        lyrics=source_lyrics,
+        vocal_mode=vocal_mode,
+        explicit_voice_clone_selected=explicit_voice_clone_selected,
+        explicit_ref_disabled=explicit_ref_disabled,
+    ):
+        pipeline_dir = Path(tempfile.mkdtemp(prefix="sanatan-native-hindi-"))
+        lead_res = synthesize_hindi_lead_vocal_track(
+            source_lyrics,
+            vocal_mode=vocal_mode,
+            output_dir=pipeline_dir,
+            opening_silence_sec=NATIVE_HINDI_OPENING_SILENCE_SEC,
+        )
+        if lead_res is not None:
+            lead_vocal_path, vocal_dur = lead_res
+            job_id = f"hf-{uuid4().hex}"
+            now = time.time()
+            all_tokens = hf_tokens_list(hf_token)
+            tok_label = _token_label(0 if all_tokens else None, len(all_tokens))
+            with _JOBS_LOCK:
+                _prune_old_jobs_locked(now)
+                _SONGS_JOBS[job_id] = {
+                    "job_id": job_id,
+                    "multichunk": False,
+                    "native_hindi_pipeline": True,
+                    "gradio_job": None,
+                    "client": None,
+                    "engine": resolved_engine,
+                    "space_id": candidates[0] if candidates else DEFAULT_HF_SONGS_SPACE,
+                    "candidate_spaces": candidates,
+                    "candidate_index": 0,
+                    "token_index": 1 if all_tokens else None,
+                    "token_count": len(all_tokens),
+                    "active_token": tok_label,
+                    "model": engine_cfg["default_model"],
+                    "audio_format": audio_format,
+                    "duration_seconds": float(max(resolved_duration, vocal_dur)),
+                    "current_part": 1,
+                    "total_parts": 1,
+                    "progress_message": "Generated pure Hindi lead vocal; preparing Seed-VC & AI instrumental...",
+                    "queue_position": None,
+                    "created_at": now,
+                    "updated_at": now,
+                    "status": "queued",
+                    "error": "",
+                    "audio_path": None,
+                    "audio_url": None,
+                    "cache_key": cache_key,
+                    "cached": False,
+                }
+            worker = threading.Thread(
+                target=_run_native_hindi_pipeline_worker,
+                args=(job_id,),
+                kwargs={
+                    "lead_vocal_path": lead_vocal_path,
+                    "lead_vocal_duration": vocal_dur,
+                    "caption": caption,
+                    "lyrics": source_lyrics,
+                    "music_style": music_style,
+                    "requested_duration": float(resolved_duration),
+                    "target_format": audio_format,
+                    "model": model,
+                    "seed": fixed_seed,
+                    "ref_audio": resolved_ref,
+                    "hf_token": hf_token,
+                    "space_id": space_id,
+                    "cache_key": cache_key,
+                    "engine": resolved_engine,
+                },
+                daemon=True,
+            )
+            worker.start()
+            return {
+                "job_id": job_id,
+                "status": "queued",
+                "queue_position": None,
+                "current_part": 1,
+                "total_parts": 1,
+                "progress_message": "Generated pure Hindi lead vocal; preparing Seed-VC & AI instrumental...",
+                "active_token": tok_label,
+                "token_index": 1 if all_tokens else None,
+                "token_count": len(all_tokens),
+                "duration_seconds": float(max(resolved_duration, vocal_dur)),
+                "vocal_guide_generated": True,
+                "native_hindi_pipeline": True,
+                "engine": resolved_engine,
+                "provider": HF_PROVIDER_NAME,
+            }
 
     should_synthesize_guide = (
         resolved_ref is None
@@ -4658,6 +5202,7 @@ def _job_response_dict(record: dict[str, Any], *, queue_position: int | None = N
         "space_id": record.get("space_id"),
         "cached": bool(record.get("cached", False)),
         "fallback_used": bool(record.get("fallback_used", False)),
+        "native_hindi_pipeline": bool(record.get("native_hindi_pipeline", False)),
         "error": record["error"],
         "audio_url": record["audio_url"],
         "duration_seconds": record["duration_seconds"],
@@ -4671,7 +5216,12 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
         record = _SONGS_JOBS.get(job_id)
         if record is None:
             return None
-        if record.get("multichunk") or record["status"] in ("succeeded", "failed"):
+        if (
+            record.get("multichunk")
+            or record.get("native_hindi_pipeline")
+            or record.get("gradio_job") is None
+            or record["status"] in ("succeeded", "failed")
+        ):
             return _job_response_dict(record)
         gradio_job = record["gradio_job"]
         client = record.get("client")

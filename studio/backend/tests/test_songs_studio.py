@@ -266,6 +266,11 @@ class SongsStudioUnitTests(unittest.TestCase):
         self._seed_vc_patch_active = True
         self.addCleanup(self._stop_seed_vc_patch)
 
+        self._native_vocal_patch = patch("app.songs_studio.synthesize_hindi_lead_vocal_track", return_value=None)
+        self._native_vocal_patch.start()
+        self._native_vocal_patch_active = True
+        self.addCleanup(self._stop_native_vocal_patch)
+
     def _stop_guide_patch(self):
         if getattr(self, "_guide_patch_active", False):
             self._guide_patch.stop()
@@ -280,6 +285,11 @@ class SongsStudioUnitTests(unittest.TestCase):
         if getattr(self, "_seed_vc_patch_active", False):
             self._seed_vc_patch.stop()
             self._seed_vc_patch_active = False
+
+    def _stop_native_vocal_patch(self):
+        if getattr(self, "_native_vocal_patch_active", False):
+            self._native_vocal_patch.stop()
+            self._native_vocal_patch_active = False
 
     def test_fetch_gradio_api_info_passes_hf_token_only_when_set(self):
         captured_headers = []
@@ -2225,6 +2235,184 @@ class SongsStudioUnitTests(unittest.TestCase):
             v_stem, i_stem = songs_studio._extract_separated_stems([str(i_file), str(v_file)])
             self.assertEqual(v_stem, v_file)
             self.assertEqual(i_stem, i_file)
+
+    def test_native_hindi_first_lead_vocal_seed_vc_and_instrumental_mix_pipeline(self):
+        self._stop_native_vocal_patch()
+        self._stop_seed_vc_patch()
+
+        kiku_info = {
+            "named_endpoints": {
+                "/song": {
+                    "parameters": [
+                        {"label": "Style", "parameter_name": "style", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Length (-1 lets the model choose)", "parameter_name": "duration", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Seed", "parameter_name": "seed", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Tempo, key and metre (JSON, optional)", "parameter_name": "meta_json", "python_type": {"type": "str"}, "component": "Textbox"},
+                    ],
+                    "returns": [{"label": "Status", "component": "Textbox"}, {"label": "Song", "component": "Audio"}],
+                },
+                "/instrumental": {
+                    "parameters": [
+                        {"label": "Style", "parameter_name": "prompt", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Lyrics", "parameter_name": "lyrics", "python_type": {"type": "str"}, "component": "Textbox"},
+                        {"label": "Length (s)", "parameter_name": "duration", "parameter_type": "float", "python_type": {"type": "float"}, "component": "Number"},
+                        {"label": "Seed", "parameter_name": "seed", "python_type": {"type": "float"}, "component": "Number"},
+                    ],
+                    "returns": [{"label": "Status", "component": "Textbox"}, {"label": "Result", "component": "Audio"}],
+                },
+            }
+        }
+
+        captured_tts = []
+
+        class FakeCommunicate:
+            def __init__(self, text, voice, rate, pitch):
+                captured_tts.append((voice, rate, pitch, text))
+
+            async def stream(self):
+                yield {"type": "audio", "data": b"ID3\x03\x00" + captured_tts[-1][0].encode("ascii")}
+
+        fake_edge_tts = SimpleNamespace(Communicate=FakeCommunicate)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bank_dir = tmp / "voice_presets"
+            ref_wav = tmp / "chaupai_singer.wav"
+            with wave.open(str(ref_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(struct.pack("<h", 400) * 16000)
+
+            converted_vocal = tmp / "seedvc_hindi_vocal.wav"
+            with wave.open(str(converted_vocal), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(44100)
+                wf.writeframes(struct.pack("<h", 300) * (44100 * 14))
+
+            ai_inst_wav = tmp / "acestep_inst.wav"
+            with wave.open(str(ai_inst_wav), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(44100)
+                wf.writeframes(struct.pack("<hh", 200, 200) * (44100 * 16))
+
+            ffmpeg_calls = []
+
+            def fake_ffmpeg(cmd, capture_output=True, text=True, timeout=240):
+                ffmpeg_calls.append(cmd)
+                joined = " ".join(cmd)
+                if "-i" in cmd and len(cmd) == 3:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="Duration: 00:00:14.00,")
+                out_file = Path(cmd[-1])
+                if "concat=" in joined:
+                    with wave.open(str(out_file), "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(44100)
+                        wf.writeframes(struct.pack("<h", 250) * (44100 * 14))
+                elif "volume=2.5dB" in joined and "volume=-3dB" in joined:
+                    out_file.write_bytes(b"ID3\x03\x00native-hindi-seedvc-mixed-mp3")
+                else:
+                    out_file.write_bytes(b"ID3\x03\x00generic-ffmpeg-out")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            captured_inst_calls = []
+            captured_seedvc_calls = []
+
+            class FakeJob:
+                def __init__(self, space_id):
+                    self.space_id = space_id
+
+                def status(self):
+                    return SimpleNamespace(code="COMPLETED", rank=None)
+
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    if "Seed-VC" in self.space_id:
+                        return (str(converted_vocal), str(converted_vocal))
+                    return ("ok", str(ai_inst_wav))
+
+            class FakeClient:
+                def __init__(self, src, token=None, hf_token=None, **kwargs):
+                    self.src = src
+
+                def view_api(self, return_format="dict"):
+                    return {} if "Seed-VC" in self.src else kiku_info
+
+                def submit(self, *args, api_name=None):
+                    if "Seed-VC" in self.src:
+                        captured_seedvc_calls.append((self.src, api_name, args))
+                    else:
+                        captured_inst_calls.append((self.src, api_name, args))
+                    return FakeJob(self.src)
+
+                def close(self):
+                    pass
+
+            with patch.dict(os.environ, {"SONGS_VOICE_PRESETS_DIR": str(bank_dir), "GITHUB_TOKEN": ""}, clear=False):
+                import base64
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value=None):
+                    wav_uri = "data:audio/wav;base64," + base64.b64encode(ref_wav.read_bytes()).decode("ascii")
+                    saved = songs_studio.save_voice_preset(name="Awadhi Chaupai Male", category="male", audio_base64=wav_uri)
+                preset_id = saved["preset"]["id"]
+
+                with patch.dict("sys.modules", {"edge_tts": fake_edge_tts}):
+                    with patch("app.songs_studio.importlib.util.find_spec", return_value=object()):
+                        with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                            with patch("app.songs_studio.subprocess.run", side_effect=fake_ffmpeg):
+                                with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                                    with patch("app.songs_studio.fetch_gradio_api_info", return_value=kiku_info):
+                                        with patch("gradio_client.Client", FakeClient):
+                                            job = songs_studio.submit_hf_song_job(
+                                                caption="Ramcharitmanas Chaupai",
+                                                lyrics="[verse]\nबंदउँ गुरु पद कंज\n\n[chorus]\nराम सिया राम",
+                                                duration_seconds=12,
+                                                language="hi",
+                                                vocal_direction="male",
+                                                ref_audio=preset_id,
+                                                engine="acestep-v15",
+                                                audio_format="mp3",
+                                            )
+                                            self.assertTrue(job["native_hindi_pipeline"])
+                                            final_state = None
+                                            for _ in range(60):
+                                                final_state = songs_studio.poll_hf_song_job(job["job_id"])
+                                                if final_state["status"] in ("succeeded", "failed"):
+                                                    break
+                                                time.sleep(0.05)
+
+            self.assertEqual(final_state["status"], "succeeded")
+            # 1. Pure Hindi vocals via edge-tts at -12% cadence + 6s opening offset + pause timing
+            self.assertEqual(len(captured_tts), 2)
+            self.assertEqual(captured_tts[0][:2], ("hi-IN-MadhurNeural", "-12%"))
+            self.assertIn("बंदऊँ गुरु पद कंज", captured_tts[0][3])
+            all_cmds = " | ".join(" ".join(c) for c in ffmpeg_calls)
+            self.assertIn("adelay=6000|6000", all_cmds)
+            self.assertIn("apad=pad_dur=0.85", all_cmds)
+            # 2. Seed-VC ran on synthesized dry Hindi vocal without extra stem separation
+            self.assertEqual(len(captured_seedvc_calls), 1)
+            self.assertEqual(captured_seedvc_calls[0][1], "/predict_1")
+            self.assertIn("hindi-lead-vocal-", str(captured_seedvc_calls[0][2][0]))
+            self.assertNotIn("pan=mono|c0=0.5*FL+0.5*FR", all_cmds)
+            # 3. AI instrumental accompaniment requested strictly instrumental [inst] track
+            self.assertEqual(len(captured_inst_calls), 1)
+            inst_ep, inst_args = captured_inst_calls[0][1], captured_inst_calls[0][2]
+            self.assertEqual(inst_ep, "/instrumental")
+            self.assertTrue(inst_args[0].startswith(songs_studio.INSTRUMENTAL_ACCOMPANIMENT_PROMPT))
+            self.assertEqual(inst_args[1], "[inst]\n[instrumental]")
+            self.assertGreaterEqual(inst_args[2], 16.0)
+            # 4. Final mix applied +2.5dB vocal + 3kHz boost over -3dB accompaniment with loudnorm
+            self.assertIn("equalizer=f=3000:t=q:w=1.2:g=3.0,volume=2.5dB", all_cmds)
+            self.assertIn("volume=-3dB", all_cmds)
+            self.assertIn("loudnorm=I=-14:TP=-1.0:LRA=9", all_cmds)
+            mixed_bytes, media_type = songs_studio.read_hf_song_audio(job["job_id"])
+            self.assertEqual(media_type, "audio/mpeg")
+            self.assertIn(b"native-hindi-seedvc-mixed-mp3", mixed_bytes)
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
