@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import importlib.util
 import inspect
 import json
 import math
 import os
-import random
 import re
 import shutil
 import struct
@@ -27,14 +27,28 @@ DEFAULT_HF_SONGS_SPACE = "Reubencf/Kiku-ACE-Step-15"
 DEFAULT_HF_FALLBACK_SPACES = ("Sukhjitraja/ACE-Step", "Reubencf/Kiku-ACE-Step", "ASLP-lab/DiffRhythm2")
 HF_PROVIDER_NAME = "Sanatan Multi-Engine Music Studio (Hugging Face Spaces)"
 
-DEFAULT_CHUNK_TARGET_SECONDS = 60
-MAX_SINGLE_CHUNK_SECONDS = 65
-MAX_LINES_PER_CHUNK = 8
-MAX_CHARS_PER_CHUNK = 320
+DEFAULT_CHUNK_TARGET_SECONDS = 240
+MAX_SINGLE_CHUNK_SECONDS = 240
+DIFFRHYTHM_MAX_SINGLE_CHUNK_SECONDS = 285
+MAX_LINES_PER_CHUNK = 50
+MAX_CHARS_PER_CHUNK = 2500
 CROSSFADE_SECONDS = 3.0
-HINDI_VOCAL_TIMBRE_PREFIX = (
-    "Authentic Indian Hindi devotional singer, pure Hindustani bhajan pronunciation, "
-    "Indian classical vocal timbre, "
+INDIAN_ACOUSTIC_BHAJAN_TAGS = (
+    "Solo Indian Hindustani classical bhajan singer, authentic North Indian Hindi pronunciation, "
+    "live tabla, dholak, harmonium, manjeera, tanpura drone, warm acoustic recording, "
+    "no western pop, no electric guitar, no synth"
+)
+NEGATIVE_BHAJAN_TAGS = (
+    "western pop, foreign accent, english accent, american accent, british accent, "
+    "autotune, electric guitar, synth, edm, rock drums, trap hi-hats, robotic vocals"
+)
+STUDIO_MASTER_FILTER = (
+    "highpass=f=60,"
+    "equalizer=f=250:t=q:w=1.2:g=2.5,"
+    "equalizer=f=3200:t=q:w=1.5:g=-1.5,"
+    "aecho=0.8:0.88:35:0.18,"
+    "acompressor=threshold=-18dB:ratio=2.5:attack=20:release=150,"
+    "loudnorm=I=-14:TP=-1.0:LRA=9"
 )
 _JOB_TTL_SECONDS = 7200
 _MAX_TRACKED_JOBS = 50
@@ -46,7 +60,7 @@ ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "spaces": ("Reubencf/Kiku-ACE-Step-15", "Reubencf/Kiku-ACE-Step"),
         "default_model": "acestep-v15-turbo",
         "supports_vocals": True,
-        "max_chunk_seconds": 65,
+        "max_chunk_seconds": 240,
     },
     "acestep-v1": {
         "id": "acestep-v1",
@@ -54,7 +68,7 @@ ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "spaces": ("Sukhjitraja/ACE-Step", "Reubencf/Kiku-ACE-Step"),
         "default_model": "ace-step-v1",
         "supports_vocals": True,
-        "max_chunk_seconds": 65,
+        "max_chunk_seconds": 240,
     },
     "diffrhythm": {
         "id": "diffrhythm",
@@ -62,7 +76,7 @@ ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
         "spaces": ("ASLP-lab/DiffRhythm2", "Reubencf/Kiku-ACE-Step-15"),
         "default_model": "diffrhythm-2",
         "supports_vocals": True,
-        "max_chunk_seconds": 65,
+        "max_chunk_seconds": 285,
     },
     "musicgen-instrumental": {
         "id": "musicgen-instrumental",
@@ -314,7 +328,10 @@ def parse_generation_schema(
             models = enum_vals or ["acestep-v15-xl-turbo", "acestep-v15-turbo"]
             default = param.get("parameter_default")
             default_model = str(default) if default else (models[0] if models else None)
-        elif label == "Vocal Language" and enum_vals:
+        elif (
+            label in ("Vocal Language", "Language")
+            or pname in ("vocal_language", "language", "lang")
+        ) and enum_vals:
             languages = enum_vals
         elif (label in ("Audio Format", "Output Format") or pname == "file_type") and enum_vals:
             audio_formats = enum_vals
@@ -531,6 +548,8 @@ _DEVANAGARI_NUKTA_CONSONANTS: dict[str, str] = {
     "क": "q", "ख": "kh", "ग": "gh", "ज": "z", "ड": "r", "ढ": "rh", "फ": "f", "य": "y",
 }
 _DEVANAGARI_LABIALS = {"प", "फ", "ब", "भ", "म"}
+_DEVANAGARI_VELARS = {"क", "ख", "ग", "घ"}
+_DEVANAGARI_PALATALS = {"च", "छ", "ज", "झ"}
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 _DEVANAGARI_HALANT = "्"
 _DEVANAGARI_NUKTA = "़"
@@ -574,7 +593,25 @@ def _transliterate_devanagari_word(word: str) -> str:
                 base = _DEVANAGARI_NUKTA_CONSONANTS.get(ch, _DEVANAGARI_CONSONANTS[ch])
                 i += 2
             else:
-                base = _DEVANAGARI_CONSONANTS[ch]
+                # Homorganic nasal halant clusters (e.g. ङ्ग -> ng, ञ्च -> nch) avoid doubled velar/palatal stops.
+                if (
+                    ch == "ङ"
+                    and i + 2 < n
+                    and word[i + 1] == _DEVANAGARI_HALANT
+                    and word[i + 2] in _DEVANAGARI_VELARS
+                ):
+                    base = "n"
+                elif (
+                    ch == "ञ"
+                    and i + 2 < n
+                    and word[i + 1] == _DEVANAGARI_HALANT
+                    and word[i + 2] in _DEVANAGARI_PALATALS
+                ):
+                    base = "n"
+                elif ch == "व" and prev_was_halant:
+                    base = "w"
+                else:
+                    base = _DEVANAGARI_CONSONANTS[ch]
                 i += 1
 
             if i < n and word[i] == _DEVANAGARI_HALANT:
@@ -609,9 +646,9 @@ def _transliterate_devanagari_word(word: str) -> str:
         elif ch == "ः":
             out.append("h")
         elif ch == "ऽ":
-            out.append("a")
+            out.append("'")
         elif ch in ("।", "॥"):
-            out.append(".")
+            out.append(". " if i + 1 < n and word[i + 1] not in ("।", "॥") else ".")
         else:
             out.append(ch.translate(_DEVANAGARI_DIGITS))
         prev_was_halant = False
@@ -621,7 +658,7 @@ def _transliterate_devanagari_word(word: str) -> str:
 
 
 def devanagari_to_hinglish(text: str) -> str:
-    """Convert Devanagari Hindi/Sanskrit text into crisp phonetic Roman Hinglish."""
+    """Convert Devanagari Hindi/Awadhi/Sanskrit text into crisp phonetic Roman Hinglish."""
     if not text or not _DEVANAGARI_RE.search(text):
         return text
     return re.sub(r"[\u0900-\u097F]+", lambda m: _transliterate_devanagari_word(m.group(0)), text)
@@ -650,18 +687,19 @@ def compose_song_prompt(
     language: str | None = None,
     lyrics: str = "",
 ) -> str:
-    """Combine caption, vocal direction, and style with authentic Hindi devotional conditioning."""
+    """Combine caption, vocal direction, and authentic Indian acoustic bhajan conditioning."""
     prompt = devanagari_to_hinglish((caption or "").strip())
     vocal = (vocal_style or "").strip()
     style = (music_style or "").strip()
     instrumental = _is_instrumental_request(vocal_style, lyrics)
+    hindi_or_sanatan = _is_hindi_or_sanatan_context(caption, lyrics, music_style, language)
 
     if style and style.lower() in prompt.lower():
         style = ""
 
-    if not instrumental and _is_hindi_or_sanatan_context(caption, lyrics, music_style, language):
-        if "authentic indian hindi devotional singer" not in prompt.lower() and "authentic indian hindi devotional singer" not in style.lower():
-            style = f"{HINDI_VOCAL_TIMBRE_PREFIX}{style}" if style else HINDI_VOCAL_TIMBRE_PREFIX.rstrip(", ")
+    if not instrumental and hindi_or_sanatan:
+        if "solo indian hindustani classical bhajan singer" not in prompt.lower():
+            prompt = f"{prompt.rstrip('.')}. {INDIAN_ACOUSTIC_BHAJAN_TAGS}." if prompt else f"{INDIAN_ACOUSTIC_BHAJAN_TAGS}."
 
     if vocal:
         if vocal.lower() not in prompt.lower():
@@ -720,6 +758,10 @@ def resolve_space_vocal_language(
         return lower_map["sanskrit"]
     if lang == "sa" and "hi" in lower_map:
         return lower_map["hi"]
+    if lang == "sa" and "hindi" in lower_map:
+        return lower_map["hindi"]
+    if lang == "en" and "english" in lower_map:
+        return lower_map["english"]
     if "unknown" in lower_map:
         return lower_map["unknown"]
     return raw_supported[0]
@@ -754,7 +796,7 @@ def split_lyrics_into_chunks(
     max_lines_per_chunk: int = MAX_LINES_PER_CHUNK,
     max_chars_per_chunk: int = MAX_CHARS_PER_CHUNK,
 ) -> list[dict[str, Any]]:
-    """Split long song requests at stanza/line boundaries into 50-65s, <=8-line, <=320-char chunks."""
+    """Split >4-minute song requests at stanza boundaries into large continuous macro-sections."""
     total_duration = max(10.0, float(duration_seconds))
     cleaned_lyrics = (lyrics or "").strip()
     if total_duration <= max_chunk_seconds:
@@ -895,20 +937,36 @@ def build_generation_args(
     if chosen_model not in schema["models"]:
         chosen_model = schema["default_model"]
 
-    chosen_language = resolve_space_vocal_language(language, schema["languages"])
+    chosen_language = resolve_space_vocal_language(language or "hi", schema["languages"])
     chosen_format = resolve_space_audio_format(audio_format, schema["audio_formats"])
     duration_value = float(duration_seconds)
     resolved_seed = int(seed) if seed is not None and int(seed) >= 0 else -1
+    use_bhajan_negative = (
+        not _is_instrumental_request(vocal_style, lyrics)
+        and _is_hindi_or_sanatan_context(caption, lyrics, music_style, language)
+    )
+    negative_prompt = NEGATIVE_BHAJAN_TAGS if use_bhajan_negative else ""
 
     args: list[Any] = []
     api_name = schema["api_name"]
     for param in schema["parameters"]:
         pname = (param.get("parameter_name") or "").strip()
         label = (param.get("label") or "").strip()
+        pname_lower = pname.lower()
+        label_lower = label.lower()
+        py_type = ((param.get("python_type") or {}).get("type") or "").lower()
+        component_lower = (param.get("component") or "").lower()
         enum_vals = _param_enum(param)
         value = _param_default_value(param)
+        is_text_field = py_type in ("", "str") or component_lower in ("textbox", "textarea", "")
+        is_negative_field = is_text_field and any(
+            tok in pname_lower or tok in label_lower
+            for tok in ("negative", "neg_prompt", "avoid", "exclude_style", "exclude")
+        )
 
-        if api_name in ("/song", "/instrumental"):
+        if is_negative_field and negative_prompt:
+            value = negative_prompt
+        elif api_name in ("/song", "/instrumental"):
             if pname in ("style", "prompt") or label == "Style":
                 value = full_prompt[:512]
             elif pname == "lyrics" or label == "Lyrics":
@@ -935,7 +993,9 @@ def build_generation_args(
             elif pname == "file_type" or label == "Output Format":
                 value = chosen_format
             elif pname == "Music_Duration" or "Duration" in label:
-                value = min(285.0, max(10.0, duration_value))
+                value = min(float(DIFFRHYTHM_MAX_SINGLE_CHUNK_SECONDS), max(10.0, duration_value))
+            elif pname_lower in ("vocal_language", "language", "lang") or label_lower in ("vocal language", "language"):
+                value = chosen_language
             elif pname == "audio_prompt":
                 value = None
         elif api_name == "/generate_audio":
@@ -965,6 +1025,8 @@ def build_generation_args(
                 value = duration_value
             elif pname == "seed" or label == "Seed":
                 value = resolved_seed
+            elif pname_lower in ("vocal_language", "language", "lang") or label_lower in ("vocal language", "language"):
+                value = chosen_language
         elif api_name == "/__call__":
             if pname == "audio_duration" or label == "Audio Duration":
                 value = duration_value
@@ -972,6 +1034,8 @@ def build_generation_args(
                 value = full_prompt
             elif pname == "lyrics" or label == "Lyrics":
                 value = clean_lyrics
+            elif pname_lower in ("vocal_language", "language", "lang") or label_lower in ("vocal language", "language"):
+                value = chosen_language
             elif pname == "manual_seeds" and resolved_seed >= 0:
                 value = str(resolved_seed)
         else:
@@ -987,7 +1051,7 @@ def build_generation_args(
                 value = full_prompt
             elif label == "Lyrics":
                 value = clean_lyrics
-            elif label == "Vocal Language":
+            elif label_lower in ("vocal language", "language") or pname_lower in ("vocal_language", "language", "lang"):
                 value = chosen_language
             elif label == "Audio Duration (seconds)" or pname == "param_15":
                 value = duration_value
@@ -1012,6 +1076,7 @@ def build_generation_args(
         "language": chosen_language,
         "audio_format": chosen_format,
         "prompt": full_prompt,
+        "negative_prompt": negative_prompt,
         "duration_seconds": duration_value,
     }
     return args, metadata
@@ -1382,6 +1447,15 @@ _SILENCE_REMOVE_FILTER = (
 )
 
 
+def _ffmpeg_codec_args(target_format: str) -> list[str]:
+    fmt = (target_format or "mp3").strip().lower()
+    if fmt == "mp3":
+        return ["-acodec", "libmp3lame", "-q:a", "2"]
+    if fmt == "flac":
+        return ["-acodec", "flac"]
+    return ["-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"]
+
+
 def _stitch_with_ffmpeg(
     ffmpeg_exe: str,
     chunk_paths: list[Path],
@@ -1395,26 +1469,54 @@ def _stitch_with_ffmpeg(
         cmd.extend(["-i", str(p)])
 
     if len(chunk_paths) == 1:
-        filter_args = ["-af", _SILENCE_REMOVE_FILTER]
+        filter_args = ["-af", f"{_SILENCE_REMOVE_FILTER},{STUDIO_MASTER_FILTER}"]
     else:
         filters: list[str] = [f"[{idx}:a]{_SILENCE_REMOVE_FILTER}[s{idx}]" for idx in range(len(chunk_paths))]
         prev = "[s0]"
         for idx in range(1, len(chunk_paths)):
-            out_label = f"[a{idx}]" if idx < len(chunk_paths) - 1 else "[aout]"
+            out_label = f"[a{idx}]" if idx < len(chunk_paths) - 1 else "[stitched]"
             filters.append(f"{prev}[s{idx}]acrossfade=d={crossfade_seconds:.2f}:c1=tri:c2=tri{out_label}")
             prev = out_label
+        filters.append(f"[stitched]{STUDIO_MASTER_FILTER}[aout]")
         filter_args = ["-filter_complex", ";".join(filters), "-map", "[aout]"]
 
-    fmt = target_format.lower()
-    if fmt == "mp3":
-        codec_args = ["-acodec", "libmp3lame", "-q:a", "2"]
-    elif fmt == "flac":
-        codec_args = ["-acodec", "flac"]
-    else:
-        codec_args = ["-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"]
-
+    codec_args = _ffmpeg_codec_args(target_format)
     proc = subprocess.run(cmd + filter_args + codec_args + [str(output_path)], capture_output=True, text=True, timeout=240)
     return proc.returncode == 0 and output_path.is_file() and output_path.stat().st_size > 0
+
+
+def apply_studio_mastering(
+    input_path: Path,
+    *,
+    output_dir: Path | None = None,
+    target_format: str | None = None,
+) -> Path:
+    """Apply the lightweight ffmpeg warm studio mastering chain, falling back safely if unavailable."""
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if not ffmpeg_exe or not input_path.is_file() or input_path.stat().st_size == 0:
+        return input_path
+
+    raw_fmt = (target_format or input_path.suffix.lstrip(".") or "mp3").strip().lower()
+    fmt = raw_fmt if raw_fmt in ("mp3", "wav", "flac") else "mp3"
+    dest_dir = output_dir or input_path.parent
+    out_path = dest_dir / f"mastered-{uuid4().hex}.{fmt}"
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-i",
+        str(input_path),
+        "-af",
+        STUDIO_MASTER_FILTER,
+        *_ffmpeg_codec_args(fmt),
+        str(out_path),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if proc.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
+            return out_path
+    except Exception:
+        pass
+    return input_path
 
 
 def stitch_audio_chunks(
@@ -1424,7 +1526,7 @@ def stitch_audio_chunks(
     target_format: str = "mp3",
     crossfade_seconds: float = CROSSFADE_SECONDS,
 ) -> Path:
-    """Stitch one or more audio chunks with smooth crossfade into the target format."""
+    """Stitch one or more audio chunks with silence trimming, crossfade, and studio mastering."""
     if not chunk_paths:
         raise ValueError("No generated audio chunks to stitch.")
 
@@ -1435,7 +1537,7 @@ def stitch_audio_chunks(
     ffmpeg_exe = _find_ffmpeg_exe()
     if len(chunk_paths) == 1:
         single = chunk_paths[0]
-        if single.suffix.lower() == f".{fmt}" or not ffmpeg_exe:
+        if not ffmpeg_exe:
             return single
         out_single = output_dir / f"stitched-{uuid4().hex}.{fmt}"
         if _stitch_with_ffmpeg(ffmpeg_exe, [single], out_single, target_format=fmt, crossfade_seconds=0.0):
@@ -1731,6 +1833,28 @@ def _run_multichunk_job_worker(
                 record["updated_at"] = time.time()
 
 
+def resolve_locked_seed(
+    seed: int | None,
+    *,
+    caption: str = "",
+    vocal_style: str | None = None,
+    music_style: str | None = None,
+    language: str = "hi",
+) -> int:
+    """Return an explicit non-negative seed or a deterministic locked seed for singer continuity."""
+    if seed is not None and int(seed) >= 0:
+        return int(seed)
+    seed_basis = "|".join([
+        (caption or "").strip().lower(),
+        (vocal_style or "").strip().lower(),
+        (music_style or "").strip().lower(),
+        (language or "hi").strip().lower(),
+    ])
+    digest = hashlib.sha256(seed_basis.encode("utf-8")).digest()
+    val = int.from_bytes(digest[:4], "big") & 0x7FFFFFFF
+    return val or 108108
+
+
 def submit_hf_song_job(
     *,
     caption: str,
@@ -1746,10 +1870,17 @@ def submit_hf_song_job(
     space_id: str | None = None,
     hf_token: str | None = None,
 ) -> dict[str, Any]:
-    """Submit a song generation job (single-part direct or multi-part chunked + stitched)."""
+    """Submit a song generation job (single-pass up to 240s-285s or 2-3 macro-sections)."""
     resolved_engine = resolve_engine_id(engine or model)
     candidates = songs_space_candidates(space_id, engine=resolved_engine)
-    fixed_seed = int(seed) if seed is not None and int(seed) >= 0 else random.randint(1, 2_147_483_647)
+    enforced_language = (language or "hi").strip() or "hi"
+    fixed_seed = resolve_locked_seed(
+        seed,
+        caption=caption,
+        vocal_style=vocal_style,
+        music_style=music_style,
+        language=enforced_language,
+    )
     engine_cfg = ENGINE_DEFINITIONS[resolved_engine]
     max_chunk_sec = int(engine_cfg.get("max_chunk_seconds", MAX_SINGLE_CHUNK_SECONDS))
     if not engine_cfg["supports_vocals"] and not _is_instrumental_request(vocal_style, lyrics):
@@ -1767,7 +1898,7 @@ def submit_hf_song_job(
         "caption": caption,
         "lyrics": lyrics,
         "duration_seconds": duration_seconds,
-        "language": language,
+        "language": enforced_language,
         "model": model,
         "vocal_style": vocal_style,
         "music_style": music_style,
@@ -1981,6 +2112,7 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
         candidate_spaces = record.get("candidate_spaces") or ([space_id] if space_id else [])
         candidate_index = int(record.get("candidate_index", 0))
         request_params = record.get("request_params")
+        audio_format = record.get("audio_format") or "mp3"
         hf_token = record.get("hf_token")
         init_status = record.get("init_status") or ""
 
@@ -1997,7 +2129,12 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
                 work_dir=Path(tempfile.gettempdir()),
             )
             if resolved_path is not None:
-                audio_path = str(resolved_path)
+                mastered_path = apply_studio_mastering(
+                    resolved_path,
+                    output_dir=resolved_path.parent,
+                    target_format=audio_format,
+                )
+                audio_path = str(mastered_path)
                 final_status = "succeeded"
             else:
                 error_msg = status_text or "Music model completed without returning an audio file."
