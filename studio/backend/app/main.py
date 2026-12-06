@@ -1382,8 +1382,10 @@ class SongGenerationRequest(BaseModel):
     language: Literal["hi", "sa", "en"] = "hi"
     model: str = Field(default="acestep-v15", max_length=80)
     engine: str | None = Field(default=None, max_length=80)
+    vocal_direction: str | None = Field(default=None, max_length=120)
     vocal_style: str | None = Field(default=None, max_length=200)
     music_style: str | None = Field(default=None, max_length=200)
+    ref_audio: str | None = Field(default=None, max_length=1000)
     audio_format: Literal["mp3", "wav", "flac"] = "mp3"
     seed: int | None = Field(default=None, ge=-1, le=2147483647)
 
@@ -1457,6 +1459,17 @@ async def songs_provider_status() -> dict:
 
 @app.post("/api/songs/generate", status_code=202)
 async def create_song_generation(payload: SongGenerationRequest) -> dict:
+    raw_ref = (payload.ref_audio or "").strip()
+    if raw_ref and raw_ref.lower() not in (
+        "none", "off", "disable", "disabled",
+        "preset:male", "indian-male", "male",
+        "preset:female", "indian-female", "female",
+        "preset:duet", "kirtan-duet", "duet",
+    ):
+        parsed_ref = urlsplit(raw_ref)
+        if parsed_ref.scheme not in ("http", "https") or not parsed_ref.netloc:
+            raise HTTPException(status_code=422, detail="Reference singer audio URL must start with http:// or https://.")
+
     base, key = _acestep_config()
     prompt = compose_song_prompt(
         payload.caption,
@@ -1464,6 +1477,7 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
         music_style=payload.music_style,
         language=payload.language,
         lyrics=payload.lyrics,
+        vocal_direction=payload.vocal_direction,
     )
     if not base:
         try:
@@ -1476,7 +1490,9 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
                 model=payload.model,
                 engine=payload.engine,
                 vocal_style=payload.vocal_style,
+                vocal_direction=payload.vocal_direction,
                 music_style=payload.music_style,
+                ref_audio=payload.ref_audio,
                 audio_format=payload.audio_format,
                 seed=payload.seed,
             )

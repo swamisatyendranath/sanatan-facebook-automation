@@ -20,11 +20,11 @@ import urllib.request
 import wave
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 DEFAULT_HF_SONGS_SPACE = "Reubencf/Kiku-ACE-Step-15"
-DEFAULT_HF_FALLBACK_SPACES = ("Sukhjitraja/ACE-Step", "Reubencf/Kiku-ACE-Step", "ASLP-lab/DiffRhythm2")
+DEFAULT_HF_FALLBACK_SPACES = ("Sukhjitraja/ACE-Step", "Reubencf/Kiku-ACE-Step")
 HF_PROVIDER_NAME = "Sanatan Multi-Engine Music Studio (Hugging Face Spaces)"
 
 DEFAULT_CHUNK_TARGET_SECONDS = 240
@@ -39,9 +39,25 @@ INDIAN_ACOUSTIC_BHAJAN_TAGS = (
     "no western pop, no electric guitar, no synth"
 )
 NEGATIVE_BHAJAN_TAGS = (
-    "western pop, foreign accent, english accent, american accent, british accent, "
-    "autotune, electric guitar, synth, edm, rock drums, trap hi-hats, robotic vocals"
+    "western accent, pop, auto-tune, electric guitar, synth, edm, rock drums, trap hi-hats, robotic vocals"
 )
+VOCAL_MODE_RULES: dict[str, dict[str, Any]] = {
+    "male": {
+        "positive": "solo deep baritone Indian male devotional singer, masculine voice only, pure North Indian Hindi pronunciation",
+        "negative": "female vocal, duet, choir, soprano, western accent, pop, auto-tune",
+        "prompt_avoid": "no female vocal, no duet, no choir, no soprano",
+    },
+    "female": {
+        "positive": "solo sweet classical Indian female devotional singer, feminine voice only, pure North Indian Hindi pronunciation",
+        "negative": "male vocal, baritone, duet, choir, western accent, pop, auto-tune",
+        "prompt_avoid": "no male vocal, no baritone, no duet, no choir",
+    },
+    "duet": {
+        "positive": "authentic Indian devotional duet, alternating solo male and solo female Hindustani classical singers, call-and-response bhajan jugalbandi, pure Hindi pronunciation",
+        "negative": "western accent, pop, auto-tune, choir",
+        "prompt_avoid": "no western accent, no pop, no auto-tune, no choir",
+    },
+}
 STUDIO_MASTER_FILTER = (
     "highpass=f=60,"
     "equalizer=f=250:t=q:w=1.2:g=2.5,"
@@ -289,8 +305,16 @@ def songs_space_candidates(
             if fallback_env
             else list(DEFAULT_HF_FALLBACK_SPACES)
         )
-        # If musicgen-instrumental is explicitly selected, only include vocal Spaces as final fallback.
-        raw_list = [*engine_spaces, *extra_fallbacks]
+        # Never silently cross-fallback between distinct model families (e.g. acestep-v15 -> diffrhythm).
+        if resolved_engine == "diffrhythm":
+            raw_list = list(ENGINE_DEFINITIONS["diffrhythm"]["spaces"])[:1]
+        elif resolved_engine == "musicgen-instrumental":
+            raw_list = [*engine_spaces, *extra_fallbacks]
+        else:
+            raw_list = [
+                s for s in [*engine_spaces, *extra_fallbacks]
+                if "diffrhythm" not in s.lower()
+            ]
 
     deduped: list[str] = []
     for item in raw_list:
@@ -455,6 +479,7 @@ def parse_generation_schema(
         "returns": endpoint.get("returns", []),
         "models": models or ["acestep-v15-xl-turbo", "acestep-v15-turbo"],
         "default_model": default_model or "acestep-v15-xl-turbo",
+        "explicit_languages": list(languages),
         "languages": languages or ["hi", "sa", "en", "unknown"],
         "audio_formats": audio_formats or ["mp3", "flac"],
     }
@@ -792,6 +817,157 @@ def _is_hindi_or_sanatan_context(
     return any(keyword in combined for keyword in _SANATAN_STYLE_KEYWORDS)
 
 
+def normalize_vocal_mode(
+    vocal_direction: str | None = None,
+    vocal_style: str | None = None,
+    lyrics: str = "",
+) -> str:
+    """Resolve explicit or free-text vocal selection into 'male', 'female', 'duet', 'instrumental', or 'auto'."""
+    if _is_instrumental_request(vocal_style or vocal_direction, lyrics):
+        return "instrumental"
+    raw = (vocal_direction or vocal_style or "").strip().lower()
+    if not raw:
+        return "auto"
+    if (
+        raw in ("duet", "jugalbandi")
+        or "duet" in raw
+        or "jugalbandi" in raw
+        or (re.search(r"\bmale\b", raw) and re.search(r"\bfemale\b", raw))
+    ):
+        return "duet"
+    if re.search(r"\bfemale\b", raw):
+        return "female"
+    if re.search(r"\bmale\b", raw):
+        return "male"
+    return "auto"
+
+
+def build_vocal_negative_tags(vocal_mode: str) -> str:
+    """Return strict negative/exclude tags tailored to solo male, solo female, or duet bhajan vocals."""
+    if vocal_mode in VOCAL_MODE_RULES:
+        return VOCAL_MODE_RULES[vocal_mode]["negative"]
+    if vocal_mode == "instrumental":
+        return "vocals, singing, speech, choir, western pop, auto-tune"
+    return NEGATIVE_BHAJAN_TAGS
+
+
+def resolve_ref_audio_url(
+    ref_audio: str | None = None,
+    *,
+    vocal_mode: str = "auto",
+) -> str | None:
+    """Resolve optional preset key, HTTP(S) URL, or env default for singer reference audio."""
+    male_default = os.getenv("DEFAULT_INDIAN_MALE_REF_AUDIO_URL", "").strip()
+    female_default = os.getenv("DEFAULT_INDIAN_FEMALE_REF_AUDIO_URL", "").strip()
+    cleaned = (ref_audio or "").strip()
+    lower = cleaned.lower()
+
+    if lower in ("none", "off", "disable", "disabled"):
+        return None
+    if lower in ("preset:male", "indian-male", "male"):
+        return male_default or None
+    if lower in ("preset:female", "indian-female", "female"):
+        return female_default or None
+    if lower in ("preset:duet", "kirtan-duet", "duet"):
+        return male_default or female_default or None
+    if cleaned:
+        parsed = urlsplit(cleaned)
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            return cleaned
+        return None
+    if vocal_mode == "male":
+        return male_default or None
+    if vocal_mode == "female":
+        return female_default or None
+    return None
+
+
+def _to_gradio_file_arg(ref_url: str) -> Any:
+    try:
+        from gradio_client import handle_file
+        return handle_file(ref_url)
+    except Exception:
+        return {"path": ref_url, "url": ref_url, "meta": {"_type": "gradio.FileData"}}
+
+
+def _add_hindi_breath_commas(text: str) -> str:
+    if not text:
+        return text
+    out = re.sub(r"[ \t]*[।॥]+[ \t]*(?=\n|$)", ",", text)
+    out = re.sub(r"[ \t]*[।॥]+[ \t]*", ", ", out)
+    out = re.sub(r",\s*,+", ",", out)
+    return out
+
+
+def apply_duet_section_tags(lyrics: str) -> str:
+    """Respect explicit [male]/[female] tags or assign alternating duet section tags across stanzas."""
+    cleaned = (lyrics or "").strip()
+    if not cleaned:
+        return cleaned
+    if re.search(r"\[[^\]]*\b(?:male|female)\b[^\]]*\]", cleaned, flags=re.IGNORECASE):
+        return cleaned
+
+    stanzas = [blk.strip() for blk in re.split(r"\n\s*\n+", cleaned) if blk.strip()]
+    if len(stanzas) == 1:
+        lines = [ln.strip() for ln in stanzas[0].splitlines() if ln.strip()]
+        if len(lines) >= 2:
+            # Separate leading [intro] tag if present, then group lines cleanly in pairs.
+            if re.fullmatch(r"\[intro\]", lines[0], flags=re.IGNORECASE):
+                rest = lines[1:]
+                stanzas = ["[intro]"] + ["\n".join(rest[i : i + 2]) for i in range(0, len(rest), 2)]
+            else:
+                stanzas = ["\n".join(lines[i : i + 2]) for i in range(0, len(lines), 2)]
+
+    tagged: list[str] = []
+    voice_turn = 0
+    for stanza in stanzas:
+        if re.fullmatch(r"\[(?:intro|start)\]", stanza, flags=re.IGNORECASE):
+            tagged.append(stanza)
+            continue
+
+        stanza_lines = stanza.splitlines()
+        first_line = stanza_lines[0].strip()
+        is_male = (voice_turn % 2 == 0)
+        if is_male:
+            tag = "[verse - male]"
+        elif voice_turn == 1 or "chorus" in first_line.lower() or "mukhda" in first_line.lower():
+            tag = "[chorus - female]"
+        else:
+            tag = "[verse - female]"
+
+        if re.fullmatch(r"\[(?:verse|chorus|stanza)(?:\s*\d+)?\]", first_line, flags=re.IGNORECASE):
+            body = "\n".join(stanza_lines[1:]).strip()
+            tagged.append(f"{tag}\n{body}" if body else tag)
+        else:
+            tagged.append(f"{tag}\n{stanza}")
+        voice_turn += 1
+
+    return "\n\n".join(tagged)
+
+
+def prepare_bhajan_lyrics(
+    lyrics: str,
+    *,
+    vocal_mode: str = "auto",
+    use_native_hindi: bool = True,
+) -> str:
+    """Add breath commas, duet section tags, [intro] padding, and Hinglish fallback when needed."""
+    cleaned = (lyrics or "").strip()
+    if not cleaned or _is_instrumental_request(vocal_mode, cleaned):
+        return cleaned
+
+    prepared = _add_hindi_breath_commas(cleaned)
+    if vocal_mode == "duet":
+        prepared = apply_duet_section_tags(prepared)
+
+    if not re.match(r"^\s*\[intro\]\b", prepared, flags=re.IGNORECASE):
+        prepared = f"[intro]\n\n{prepared}"
+
+    if not use_native_hindi:
+        prepared = devanagari_to_hinglish(prepared)
+    return prepared
+
+
 def compose_song_prompt(
     caption: str,
     vocal_style: str | None = None,
@@ -799,30 +975,47 @@ def compose_song_prompt(
     *,
     language: str | None = None,
     lyrics: str = "",
+    vocal_direction: str | None = None,
 ) -> str:
-    """Combine caption, vocal direction, and authentic Indian acoustic bhajan conditioning."""
+    """Combine caption, strict vocal mode, and authentic Indian acoustic bhajan conditioning."""
     prompt = devanagari_to_hinglish((caption or "").strip())
+    vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=lyrics)
     vocal = (vocal_style or "").strip()
+    if vocal_mode in ("male", "female", "duet"):
+        # Avoid literal user dropdown codes like 'duet'/'male' if duplicated later; rely on rich directive.
+        if vocal.lower() in ("male", "female", "duet"):
+            vocal = ""
     style = (music_style or "").strip()
-    instrumental = _is_instrumental_request(vocal_style, lyrics)
+    instrumental = (vocal_mode == "instrumental") or _is_instrumental_request(vocal_style, lyrics)
     hindi_or_sanatan = _is_hindi_or_sanatan_context(caption, lyrics, music_style, language)
 
     if style and style.lower() in prompt.lower():
         style = ""
 
-    if not instrumental and hindi_or_sanatan:
+    if not instrumental and vocal_mode in VOCAL_MODE_RULES:
+        rule = VOCAL_MODE_RULES[vocal_mode]
+        if rule["positive"].lower() not in prompt.lower():
+            prompt = f"{prompt.rstrip('.')}. {rule['positive']}." if prompt else f"{rule['positive']}."
+        if hindi_or_sanatan:
+            acoustic_part = (
+                "live tabla, dholak, harmonium, manjeera, tanpura drone, warm acoustic recording, "
+                "no western pop, no electric guitar, no synth"
+            )
+            if "live tabla, dholak, harmonium" not in prompt.lower():
+                prompt = f"{prompt.rstrip('.')}. {acoustic_part}."
+        if rule["prompt_avoid"] not in prompt.lower():
+            prompt = f"{prompt.rstrip('.')}. {rule['prompt_avoid']}."
+    elif not instrumental and hindi_or_sanatan:
         if "solo indian hindustani classical bhajan singer" not in prompt.lower():
             prompt = f"{prompt.rstrip('.')}. {INDIAN_ACOUSTIC_BHAJAN_TAGS}." if prompt else f"{INDIAN_ACOUSTIC_BHAJAN_TAGS}."
 
-    if vocal:
-        if vocal.lower() not in prompt.lower():
-            prompt = f"{prompt.rstrip('.')}. Vocal direction: {vocal}." if prompt else f"Vocal direction: {vocal}."
-        if "instrumental" in vocal.lower() and "no vocals" not in prompt.lower():
-            prompt = f"{prompt.rstrip('.')}. Purely instrumental, no vocals."
+    if vocal and vocal.lower() not in prompt.lower():
+        prompt = f"{prompt.rstrip('.')}. Vocal direction: {vocal}." if prompt else f"Vocal direction: {vocal}."
+    if instrumental and "no vocals" not in prompt.lower():
+        prompt = f"{prompt.rstrip('.')}. Purely instrumental, no vocals."
 
-    if style:
-        if style.lower() not in prompt.lower():
-            prompt = f"{prompt.rstrip('.')}. Style: {style}." if prompt else f"Style: {style}."
+    if style and style.lower() not in prompt.lower():
+        prompt = f"{prompt.rstrip('.')}. Style: {style}." if prompt else f"Style: {style}."
     return prompt
 
 
@@ -830,9 +1023,25 @@ def _format_diffrhythm_lyrics(lyrics: str) -> str:
     cleaned = (lyrics or "").strip()
     if not cleaned:
         return "[start]\n[verse]\n[outro]"
-    if re.search(r"\[(start|verse|chorus|intro|outro)\]", cleaned, flags=re.IGNORECASE):
+    if re.search(r"\[start\]", cleaned, flags=re.IGNORECASE):
         return cleaned
+    if re.search(r"\[(intro|verse|chorus|outro)", cleaned, flags=re.IGNORECASE):
+        return f"[start]\n{cleaned}\n[outro]"
     return f"[start]\n[verse]\n{cleaned}\n[outro]"
+
+
+def _space_supports_native_hindi(schema: dict[str, Any], language: str) -> bool:
+    lang = (language or "hi").strip().lower()
+    if lang not in ("hi", "sa", "hindi", "sanskrit"):
+        return False
+    explicit = [str(item).strip().lower() for item in schema.get("explicit_languages", []) if str(item).strip()]
+    if any(tok in explicit for tok in ("hi", "hindi", "sa", "sanskrit")):
+        return True
+    api_name = str(schema.get("api_name") or "")
+    default_model = str(schema.get("default_model") or "").lower()
+    if api_name in ("/song", "/generation_wrapper") or "v15" in default_model or "1.5" in default_model:
+        return True
+    return False
 
 
 def resolve_space_audio_format(
@@ -1034,31 +1243,54 @@ def build_generation_args(
     music_style: str | None = None,
     audio_format: str = "mp3",
     seed: int | None = None,
+    vocal_direction: str | None = None,
+    ref_audio: str | None = None,
 ) -> tuple[list[Any], dict[str, Any]]:
     """Build positional arguments for the target Space generation endpoint from /gradio_api/info."""
-    schema = parse_generation_schema(api_info, vocal_style=vocal_style, lyrics=lyrics)
+    schema = parse_generation_schema(api_info, vocal_style=vocal_direction or vocal_style, lyrics=lyrics)
+    vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=lyrics)
     full_prompt = compose_song_prompt(
         caption,
         vocal_style=vocal_style,
         music_style=music_style,
         language=language,
         lyrics=lyrics,
+        vocal_direction=vocal_direction,
     )
-    clean_lyrics = devanagari_to_hinglish((lyrics or "").strip())
+    native_hindi = _space_supports_native_hindi(schema, language or "hi")
+    clean_lyrics = prepare_bhajan_lyrics(
+        lyrics,
+        vocal_mode=vocal_mode,
+        use_native_hindi=native_hindi,
+    )
 
     chosen_model = (model or "").strip()
     if chosen_model not in schema["models"]:
         chosen_model = schema["default_model"]
 
-    chosen_language = resolve_space_vocal_language(language or "hi", schema["languages"])
+    explicit_langs = schema.get("explicit_languages") or []
+    if explicit_langs:
+        chosen_language = resolve_space_vocal_language(language or "hi", explicit_langs)
+    elif (language or "hi").strip().lower() in ("hi", "hindi") and native_hindi:
+        chosen_language = "Hindi"
+    elif (language or "").strip().lower() in ("sa", "sanskrit") and native_hindi:
+        chosen_language = "Sanskrit"
+    else:
+        chosen_language = resolve_space_vocal_language(language or "hi", schema["languages"])
+
     chosen_format = resolve_space_audio_format(audio_format, schema["audio_formats"])
     duration_value = float(duration_seconds)
     resolved_seed = int(seed) if seed is not None and int(seed) >= 0 else -1
     use_bhajan_negative = (
-        not _is_instrumental_request(vocal_style, lyrics)
-        and _is_hindi_or_sanatan_context(caption, lyrics, music_style, language)
+        vocal_mode in VOCAL_MODE_RULES
+        or (
+            not _is_instrumental_request(vocal_direction or vocal_style, lyrics)
+            and _is_hindi_or_sanatan_context(caption, lyrics, music_style, language)
+        )
     )
-    negative_prompt = NEGATIVE_BHAJAN_TAGS if use_bhajan_negative else ""
+    negative_prompt = build_vocal_negative_tags(vocal_mode) if use_bhajan_negative else ""
+    ref_audio_url = resolve_ref_audio_url(ref_audio, vocal_mode=vocal_mode)
+    ref_audio_arg = _to_gradio_file_arg(ref_audio_url) if ref_audio_url else None
 
     args: list[Any] = []
     api_name = schema["api_name"]
@@ -1076,9 +1308,21 @@ def build_generation_args(
             tok in pname_lower or tok in label_lower
             for tok in ("negative", "neg_prompt", "avoid", "exclude_style", "exclude")
         )
+        is_ref_audio_field = (
+            pname_lower in ("ref_audio", "audio_prompt", "prompt_audio", "reference_audio", "vocal_ref_audio")
+            or (
+                (component_lower == "audio" or "filepath" in py_type)
+                and any(
+                    tok in label_lower or tok in pname_lower
+                    for tok in ("reference", "ref_audio", "ref audio", "audio prompt", "prompt audio", "vocal reference")
+                )
+            )
+        )
 
         if is_negative_field and negative_prompt:
             value = negative_prompt
+        elif is_ref_audio_field:
+            value = ref_audio_arg
         elif api_name in ("/song", "/instrumental"):
             if pname in ("style", "prompt") or label == "Style":
                 value = full_prompt[:512]
@@ -1110,7 +1354,7 @@ def build_generation_args(
             elif pname_lower in ("vocal_language", "language", "lang") or label_lower in ("vocal language", "language"):
                 value = chosen_language
             elif pname == "audio_prompt":
-                value = None
+                value = ref_audio_arg
         elif api_name == "/generate_audio":
             if pname == "text_prompt" or label == "Prompt":
                 value = full_prompt
@@ -1190,6 +1434,9 @@ def build_generation_args(
         "audio_format": chosen_format,
         "prompt": full_prompt,
         "negative_prompt": negative_prompt,
+        "vocal_mode": vocal_mode,
+        "ref_audio": ref_audio_url,
+        "native_hindi": native_hindi,
         "duration_seconds": duration_value,
     }
     return args, metadata
@@ -2039,26 +2286,30 @@ def submit_hf_song_job(
     seed: int | None = None,
     space_id: str | None = None,
     hf_token: str | None = None,
+    vocal_direction: str | None = None,
+    ref_audio: str | None = None,
 ) -> dict[str, Any]:
     """Submit a song generation job (single-pass up to 240s-285s or 2-3 macro-sections)."""
     resolved_engine = resolve_engine_id(engine or model)
     candidates = songs_space_candidates(space_id, engine=resolved_engine)
     enforced_language = (language or "hi").strip() or "hi"
+    vocal_mode = normalize_vocal_mode(vocal_direction=vocal_direction, vocal_style=vocal_style, lyrics=lyrics)
     fixed_seed = resolve_locked_seed(
         seed,
         caption=caption,
-        vocal_style=vocal_style,
+        vocal_style=vocal_direction or vocal_style,
         music_style=music_style,
         language=enforced_language,
     )
     engine_cfg = ENGINE_DEFINITIONS[resolved_engine]
     max_chunk_sec = int(engine_cfg.get("max_chunk_seconds", MAX_SINGLE_CHUNK_SECONDS))
-    if not engine_cfg["supports_vocals"] and not _is_instrumental_request(vocal_style, lyrics):
+    if not engine_cfg["supports_vocals"] and not _is_instrumental_request(vocal_direction or vocal_style, lyrics):
         # Respect instrumental-only engines cleanly even if lyrics were left filled.
         vocal_style = vocal_style or "Instrumental only"
 
+    source_lyrics = apply_duet_section_tags(lyrics) if vocal_mode == "duet" else lyrics
     chunks = split_lyrics_into_chunks(
-        lyrics,
+        source_lyrics,
         duration_seconds,
         max_chunk_seconds=max_chunk_sec,
         target_chunk_seconds=min(DEFAULT_CHUNK_TARGET_SECONDS, max_chunk_sec),
@@ -2066,14 +2317,16 @@ def submit_hf_song_job(
 
     request_params = {
         "caption": caption,
-        "lyrics": lyrics,
+        "lyrics": source_lyrics,
         "duration_seconds": duration_seconds,
         "language": enforced_language,
         "model": model,
         "vocal_style": vocal_style,
+        "vocal_direction": vocal_direction,
         "music_style": music_style,
         "audio_format": audio_format,
         "seed": fixed_seed,
+        "ref_audio": ref_audio,
     }
 
     if len(chunks) > 1:

@@ -22,13 +22,31 @@ const DURATION_OPTIONS = [
   { value: 600, label: "10:00 (Full Chalisa)" },
 ];
 
+const VOCAL_DIRECTION_OPTIONS = [
+  { value: "male", label: "Solo Indian Male Vocal" },
+  { value: "female", label: "Solo Indian Female Vocal" },
+  { value: "duet", label: "Indian Duet - Male & Female Jugalbandi" },
+  { value: "Group devotional chorus", label: "Group devotional chorus" },
+  { value: "Chanting with devotional chorus", label: "Chanting with devotional chorus" },
+  { value: "Instrumental only", label: "Instrumental only" },
+];
+
+const REF_AUDIO_PRESETS = [
+  { value: "", label: "Auto (Env Reference Singer if Set)" },
+  { value: "preset:male", label: "Deep Hindustani Male Bhajan Singer" },
+  { value: "preset:female", label: "Classical Indian Female Devotional" },
+  { value: "preset:duet", label: "Kirtan Duet Pair" },
+  { value: "custom", label: "Custom Audio URL…" },
+  { value: "none", label: "None (Pure Prompt / Model Voice)" },
+];
+
 const SANATAN_PRESETS = [
   {
     id: "hanuman-chalisa",
     label: "Hanuman Chalisa / Veer Ras",
     title: "Shri Hanuman Chalisa",
-    caption: "Powerful heroic Veer Ras Hanuman Chalisa recitation with resonant temple dhol, shankh, manjira, harmonium, and uplifting devotional chorus.",
-    vocal_style: "Powerful classical male vocal",
+    caption: "Powerful heroic Veer Ras Hanuman Chalisa recitation with resonant temple dhol, shankh, manjira, harmonium, and uplifting devotional bhajan ambiance.",
+    vocal_style: "male",
     music_style: "Traditional temple bhajan with harmonium and tabla",
     language: "hi",
     duration_seconds: 600,
@@ -40,7 +58,7 @@ const SANATAN_PRESETS = [
     label: "Shiv Tandav / Damru",
     title: "Shiv Tandav Stotram",
     caption: "Fierce cosmic Shiv Tandav rhythm with thunderous damru, deep temple dhol, shankh blasts, orchestral strings, and commanding Sanskrit vocal.",
-    vocal_style: "Powerful classical male vocal",
+    vocal_style: "male",
     music_style: "Shiva tandav inspired powerful percussion",
     language: "sa",
     duration_seconds: 180,
@@ -117,8 +135,10 @@ const initial = {
   language: "hi",
   engine: "acestep-v15",
   model: "acestep-v15",
-  vocal_style: "Warm Indian male lead vocal",
+  vocal_style: "male",
   music_style: "Indian classical devotional bhajan",
+  ref_audio_preset: "",
+  ref_audio_url: "",
   audio_format: "mp3",
 };
 
@@ -226,17 +246,29 @@ export default function SongsStudio() {
     if (!form.lyrics.trim()) { setError("Please add your bhajan lyrics first."); return; }
     setBusy(true); setError(""); setJob(null); setAudioUrl(""); setResultFormat(form.audio_format || "mp3"); pollRef.current = true;
     try {
+      const vocalOption = VOCAL_DIRECTION_OPTIONS.find(item => item.value === form.vocal_style);
+      const vocalSummary = vocalOption ? vocalOption.label : form.vocal_style;
       const trimmedStyle = form.caption.trim();
       const fullCaption = trimmedStyle
-        ? `${trimmedStyle}. Vocal character: ${form.vocal_style}. Arrangement: ${form.music_style}.`
-        : `Vocal character: ${form.vocal_style}. Arrangement: ${form.music_style}.`;
+        ? `${trimmedStyle}. Vocal character: ${vocalSummary}. Arrangement: ${form.music_style}.`
+        : `Vocal character: ${vocalSummary}. Arrangement: ${form.music_style}.`;
+      const resolvedRefAudio = form.ref_audio_preset === "custom"
+        ? form.ref_audio_url.trim()
+        : form.ref_audio_preset;
       const response = await studioFetch(API + "/api/songs/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...form,
+          title: form.title.trim() || null,
+          lyrics: form.lyrics,
+          language: form.language,
           engine: form.engine,
           model: form.engine,
+          vocal_direction: form.vocal_style,
+          vocal_style: form.vocal_style,
+          music_style: form.music_style,
+          ref_audio: resolvedRefAudio || null,
+          audio_format: form.audio_format,
           caption: fullCaption,
           duration_seconds: Number(form.duration_seconds),
         }),
@@ -429,15 +461,15 @@ export default function SongsStudio() {
       <div className="voice-controls">
         <label>Vocal direction
           <select value={form.vocal_style} onChange={e => setForm({ ...form, vocal_style: e.target.value })}>
-            <option>Warm Indian male lead vocal</option>
-            <option>Soft Indian female lead vocal</option>
-            <option>Male and female devotional duet</option>
-            <option>Powerful classical male vocal</option>
-            <option>Gentle female classical vocal</option>
-            <option>Group devotional chorus</option>
-            <option>Chanting with devotional chorus</option>
-            <option>Instrumental only</option>
+            {VOCAL_DIRECTION_OPTIONS.map(opt => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
           </select>
+          {form.vocal_style === "duet" && (
+            <small className="song-field-hint">
+              Duet mode respects explicit <code>[male]</code> / <code>[female]</code> tags or automatically alternates stanzas.
+            </small>
+          )}
         </label>
         <label>Music style
           <select value={form.music_style} onChange={e => setForm({ ...form, music_style: e.target.value })}>
@@ -450,6 +482,34 @@ export default function SongsStudio() {
             <option>Acoustic soulful bhajan</option>
             <option>Chanting with devotional chorus</option>
           </select>
+        </label>
+        <label>Reference Singer Voice (Audio URL or Preset)
+          <select value={form.ref_audio_preset} onChange={e => setForm({ ...form, ref_audio_preset: e.target.value })}>
+            {REF_AUDIO_PRESETS.map(opt => (
+              <option key={opt.value || "auto"} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+          {form.ref_audio_preset === "custom" && (
+            <div className="song-ref-url-wrap">
+              <input
+                type="url"
+                className="voice-textarea song-title-input"
+                value={form.ref_audio_url}
+                onChange={e => setForm({ ...form, ref_audio_url: e.target.value })}
+                placeholder="https://example.com/indian-singer-reference.wav"
+              />
+              {form.ref_audio_url && (
+                <button
+                  type="button"
+                  className="song-clear-btn"
+                  onClick={() => setForm(current => ({ ...current, ref_audio_url: "" }))}
+                  aria-label="Clear reference audio URL"
+                >
+                  <X size={12} /> Clear
+                </button>
+              )}
+            </div>
+          )}
         </label>
         <label>Language
           <select value={form.language} onChange={e => setForm({ ...form, language: e.target.value })}>

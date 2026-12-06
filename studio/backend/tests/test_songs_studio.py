@@ -282,11 +282,10 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertEqual(len(args), len(info["named_endpoints"]["/generation_wrapper"]["parameters"]))
         self.assertEqual(args[0], "acestep-v15-turbo")
         self.assertEqual(args[1], "custom")
-        self.assertIn(songs_studio.INDIAN_ACOUSTIC_BHAJAN_TAGS, args[4])
+        self.assertIn(songs_studio.VOCAL_MODE_RULES["male"]["positive"], args[4])
         self.assertIn("Warm Indian male lead vocal", args[4])
         self.assertIn("Traditional temple bhajan with harmonium and tabla", args[4])
-        self.assertEqual(args[5], songs_studio.devanagari_to_hinglish(hindi_lyrics))
-        self.assertNotRegex(args[5], r"[\u0900-\u097F]")
+        self.assertEqual(args[5], f"[intro]\n\n{hindi_lyrics}")
         self.assertEqual(args[7], "hi")
         self.assertIsNone(args[8])
         self.assertEqual(args[9], 240.0)
@@ -294,6 +293,7 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertEqual(args[12], "flac")
         self.assertTrue(args[13])
         self.assertEqual(meta["audio_format"], "flac")
+        self.assertTrue(meta["native_hindi"])
 
     def test_build_generation_args_avoids_duplicate_style_clauses(self):
         info = _sample_gradio_api_info()
@@ -618,7 +618,7 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertEqual(meta["api_name"], "/__call__")
         self.assertEqual(args[0], 90.0)
         self.assertIn("Warm Indian male lead vocal", args[1])
-        self.assertEqual(args[2], "har har mahaadev")
+        self.assertEqual(args[2], "[intro]\n\nhar har mahaadev")
         self.assertEqual(args[3], 60)
 
     def test_build_generation_args_supports_kiku_v15_song_and_instrumental_endpoints(self):
@@ -656,9 +656,10 @@ class SongsStudioUnitTests(unittest.TestCase):
             music_style="Indian classical devotional bhajan",
         )
         self.assertEqual(song_meta["api_name"], "/song")
-        self.assertIn(songs_studio.INDIAN_ACOUSTIC_BHAJAN_TAGS, song_args[0])
+        self.assertIn(songs_studio.VOCAL_MODE_RULES["male"]["positive"], song_args[0])
         self.assertIn("Warm Indian male lead vocal", song_args[0])
-        self.assertEqual(song_args[1], "om namah shivaay")
+        self.assertEqual(song_args[1], "[intro]\n\nॐ नमः शिवाय")
+        self.assertEqual(song_meta["language"], "Hindi")
         self.assertEqual(song_args[2], 180.0)
         self.assertEqual(song_args[3], -1)
         self.assertEqual(song_args[4], "")
@@ -809,7 +810,7 @@ class SongsStudioUnitTests(unittest.TestCase):
             language="hi",
             lyrics="ओम जय जगदीश हरे",
         )
-        self.assertIn(songs_studio.INDIAN_ACOUSTIC_BHAJAN_TAGS, prompt)
+        self.assertIn(songs_studio.VOCAL_MODE_RULES["male"]["positive"], prompt)
 
         inst_prompt = songs_studio.compose_song_prompt(
             "Serene Vrindavan bansuri meditation",
@@ -844,16 +845,108 @@ class SongsStudioUnitTests(unittest.TestCase):
             vocal_style="Powerful classical male vocal",
             music_style="Traditional temple bhajan with harmonium and tabla",
         )
-        self.assertEqual(args[2], songs_studio.NEGATIVE_BHAJAN_TAGS)
+        self.assertEqual(args[2], songs_studio.VOCAL_MODE_RULES["male"]["negative"])
         self.assertEqual(args[3], "Hindi")
         self.assertEqual(args[4], 285.0)
-        self.assertEqual(meta["negative_prompt"], songs_studio.NEGATIVE_BHAJAN_TAGS)
+        self.assertEqual(meta["negative_prompt"], songs_studio.VOCAL_MODE_RULES["male"]["negative"])
 
         s1 = songs_studio.resolve_locked_seed(None, caption="Hanuman Chalisa", vocal_style="Male", music_style="Bhajan", language="hi")
         s2 = songs_studio.resolve_locked_seed(None, caption="Hanuman Chalisa", vocal_style="Male", music_style="Bhajan", language="hi")
         self.assertEqual(s1, s2)
         self.assertGreater(s1, 0)
         self.assertEqual(songs_studio.resolve_locked_seed(777, caption="Other"), 777)
+
+    def test_strict_vocal_modes_male_female_duet_and_native_hindi_ref_audio(self):
+        schema = _sample_gradio_api_info()
+        # Add optional Negative Prompt parameter to schema for verification
+        schema["named_endpoints"]["/generation_wrapper"]["parameters"].append({
+            "label": "Negative Prompt",
+            "parameter_name": "negative_prompt",
+            "parameter_has_default": True,
+            "parameter_default": "",
+            "python_type": {"type": "str"},
+            "component": "Textbox",
+        })
+
+        # 1. Strict male + DEFAULT_INDIAN_MALE_REF_AUDIO_URL
+        with patch.dict(
+            os.environ,
+            {
+                "DEFAULT_INDIAN_MALE_REF_AUDIO_URL": "https://cdn.example.com/male-bhajan.wav",
+                "DEFAULT_INDIAN_FEMALE_REF_AUDIO_URL": "https://cdn.example.com/female-bhajan.wav",
+            },
+            clear=False,
+        ):
+            male_args, male_meta = songs_studio.build_generation_args(
+                schema,
+                caption="Hanuman bhajan",
+                lyrics="मंगल भवन अमंगल हारी।\nद्रवहु सुदसरथ अजिर बिहारी॥",
+                duration_seconds=180,
+                language="hi",
+                vocal_direction="male",
+            )
+            self.assertIn(songs_studio.VOCAL_MODE_RULES["male"]["positive"], male_args[4])
+            self.assertEqual(male_args[-1], "female vocal, duet, choir, soprano, western accent, pop, auto-tune")
+            self.assertIsInstance(male_args[8], dict)
+            self.assertEqual(male_args[8]["url"], "https://cdn.example.com/male-bhajan.wav")
+            self.assertEqual(male_args[5], "[intro]\n\nमंगल भवन अमंगल हारी,\nद्रवहु सुदसरथ अजिर बिहारी,")
+            self.assertTrue(male_meta["native_hindi"])
+
+            # 2. Strict female + DEFAULT_INDIAN_FEMALE_REF_AUDIO_URL
+            female_args, _ = songs_studio.build_generation_args(
+                schema,
+                caption="Meera bhajan",
+                lyrics="पायो जी मैंने राम रतन धन पायो।",
+                duration_seconds=180,
+                language="hi",
+                vocal_direction="female",
+            )
+            self.assertIn(songs_studio.VOCAL_MODE_RULES["female"]["positive"], female_args[4])
+            self.assertEqual(female_args[-1], "male vocal, baritone, duet, choir, western accent, pop, auto-tune")
+            self.assertEqual(female_args[8]["url"], "https://cdn.example.com/female-bhajan.wav")
+
+            # 3. Strict duet + auto alternating section tags + custom ref_audio
+            duet_args, _ = songs_studio.build_generation_args(
+                schema,
+                caption="Sita Ram Jugalbandi",
+                lyrics="सिया राम जय जय राम\n\nपावन नाम तुम्हारा राम",
+                duration_seconds=180,
+                language="hi",
+                vocal_direction="duet",
+                ref_audio="https://cdn.example.com/custom-jugalbandi.mp3",
+            )
+            self.assertIn(songs_studio.VOCAL_MODE_RULES["duet"]["positive"], duet_args[4])
+            self.assertEqual(duet_args[-1], "western accent, pop, auto-tune, choir")
+            self.assertNotIn("duet", duet_args[-1].lower())
+            self.assertNotIn("no duet", duet_args[4].lower())
+            self.assertEqual(duet_args[8]["url"], "https://cdn.example.com/custom-jugalbandi.mp3")
+            self.assertEqual(
+                duet_args[5],
+                "[intro]\n\n[verse - male]\nसिया राम जय जय राम\n\n[chorus - female]\nपावन नाम तुम्हारा राम",
+            )
+
+            # 4. Explicit [male]/[female] tags preserved strictly in duet mode + explicit 'none' disables ref_audio
+            explicit_duet_args, _ = songs_studio.build_generation_args(
+                schema,
+                caption="Kirtan",
+                lyrics="[male]\nबोलो श्री राम\n\n[female]\nजय जय सिया राम",
+                duration_seconds=180,
+                language="hi",
+                vocal_direction="duet",
+                ref_audio="none",
+            )
+            self.assertIsNone(explicit_duet_args[8])
+            self.assertEqual(
+                explicit_duet_args[5],
+                "[intro]\n\n[male]\nबोलो श्री राम\n\n[female]\nजय जय सिया राम",
+            )
+
+        # 5. acestep-v15 Space candidates never silently cross-fallback to DiffRhythm2
+        with patch.dict(os.environ, {"ACESTEP_SPACE_ID": "", "HF_SONGS_SPACE": "", "ACESTEP_FALLBACK_SPACES": ""}, clear=False):
+            cands = songs_studio.songs_space_candidates(engine="acestep-v15")
+            self.assertTrue(cands)
+            for c in cands:
+                self.assertNotIn("diffrhythm", c.lower())
 
     def test_hf_tokens_list_and_quota_rotation(self):
         with patch.dict(os.environ, {"HF_TOKENS": "hf_one, hf_two , hf_one", "HF_TOKEN": "hf_three"}, clear=False):

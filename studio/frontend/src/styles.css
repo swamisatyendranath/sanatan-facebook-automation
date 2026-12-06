@@ -380,6 +380,10 @@
 .song-field .song-lyrics-input{min-height:240px;height:280px;max-height:420px;overflow-y:auto;resize:vertical;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;line-height:1.6}
 .song-studio .voice-controls label{display:flex;flex-direction:column;gap:8px;min-width:0}
 .song-studio .voice-controls select{width:100%;min-width:0;height:40px;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:8px;padding:0 10px}
+.song-field-hint{font-size:10px;line-height:1.4;color:#a99a80}
+.song-field-hint code{color:#e1c17e}
+.song-ref-url-wrap{display:flex;align-items:center;gap:8px}
+.song-ref-url-wrap input{flex:1;min-width:0;height:40px;background:#0d0d10;color:#eee9df;border:1px solid #39363a;border-radius:8px;padding:0 11px;font-size:12px}
 .song-presets{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px}
 .song-preset-btn{padding:7px 12px;font-size:11px;border-radius:999px;touch-action:manipulation}
 .song-preset-btn.active{border-color:#c9a45c;background:#302516;color:#f4d896;box-shadow:0 0 0 1px #c9a45c44}
