@@ -68,7 +68,7 @@ EDGE_TTS_GUIDE_PITCH = "-4Hz"
 LOCAL_SYNTH_VOCAL_RATE = "-12%"
 LOCAL_SYNTH_VOCAL_PITCH = "-2Hz"
 LOCAL_BHAJAN_PROVIDER_NAME = "Unlimited Offline Bhajan Engine (No Quota)"
-SHORT_INTRO_PICKUP_DIRECTIVE = "4-second short harmonium and tanpura pickup, vocals enter immediately on beat 1"
+SHORT_INTRO_PICKUP_DIRECTIVE = "6-8 seconds soft harmonium, tanpura drone, and gentle dholak pickup before vocals enter cleanly on beat 1"
 HINDI_ARTICULATION_DIRECTIVE = "crisp, clear, unhurried Hindi syllable pronunciation, each word distinctly articulated"
 VOICE_CONTINUATION_PREFIX = (
     "clone the exact Indian singer vocal timbre, Hindustani pronunciation, and gayaki "
@@ -82,6 +82,16 @@ VOCAL_SEPARATION_SPACES = (
     "TheStinger/UVR5_UI",
 )
 VOCAL_ISOLATION_FFMPEG_FILTER = "highpass=f=110,lowpass=f=7500,afftdn=nf=-22,dynaudnorm"
+_FFMPEG_CENTER_VOCAL_FILTER = (
+    "aformat=channel_layouts=stereo,"
+    "pan=mono|c0=0.5*FL+0.5*FR,"
+    "highpass=f=105,lowpass=f=7800,equalizer=f=3000:t=q:w=1.2:g=2.0,dynaudnorm"
+)
+_FFMPEG_SIDE_INSTRUMENTAL_FILTER = (
+    "aformat=channel_layouts=stereo,"
+    "pan=stereo|c0=0.8*FL-0.45*FR|c1=0.8*FR-0.45*FL,"
+    "equalizer=f=2400:t=q:w=1.2:g=-5,dynaudnorm"
+)
 BUILTIN_VOICE_PRESETS: list[dict[str, Any]] = [
     {
         "id": "preset:male",
@@ -894,10 +904,27 @@ def _transliterate_devanagari_word(word: str) -> str:
             continue
 
         if ch == "ं":
+            prev_ch = word[i - 1] if i > 0 else ""
             next_ch = word[i + 1] if i + 1 < n else ""
-            out.append("m" if next_ch in _DEVANAGARI_LABIALS else "n")
+            at_word_end = not any(
+                c in _DEVANAGARI_CONSONANTS or c in _DEVANAGARI_INDEP_VOWELS or c in _DEVANAGARI_MATRAS
+                for c in word[i + 1 :]
+            )
+            if next_ch in _DEVANAGARI_LABIALS:
+                out.append("m")
+            elif at_word_end and (prev_ch in _DEVANAGARI_CONSONANTS or prev_ch in ("अ", "इ", "उ")):
+                # Word-final Sanskrit/Awadhi anusvara after inherent 'a' (e.g. हृदयं -> hridayam, शिवं -> shivam)
+                out.append("m")
+            else:
+                out.append("n")
         elif ch == "ँ":
-            out.append("n")
+            prev_ch = word[i - 1] if i > 0 else ""
+            at_word_end = not any(
+                c in _DEVANAGARI_CONSONANTS or c in _DEVANAGARI_INDEP_VOWELS or c in _DEVANAGARI_MATRAS
+                for c in word[i + 1 :]
+            )
+            if not (at_word_end and prev_ch in ("उ", "ऊ", "ु", "ू")):
+                out.append("n")
         elif ch == "ः":
             out.append("h")
         elif ch == "ऽ":
@@ -912,11 +939,16 @@ def _transliterate_devanagari_word(word: str) -> str:
     return "".join(out)
 
 
-def devanagari_to_hinglish(text: str) -> str:
-    """Convert Devanagari Hindi/Awadhi/Sanskrit text into crisp phonetic Roman Hinglish."""
+def devanagari_to_phonetic_hindi(text: str) -> str:
+    """Convert Devanagari Hindi/Awadhi/Sanskrit text into crisp, syllable-accurate phonetic Roman Hindi."""
     if not text or not _DEVANAGARI_RE.search(text):
         return text
     return re.sub(r"[\u0900-\u097F]+", lambda m: _transliterate_devanagari_word(m.group(0)), text)
+
+
+def devanagari_to_hinglish(text: str) -> str:
+    """Backward-compatible alias for Devanagari-to-phonetic Roman Hindi transliteration."""
+    return devanagari_to_phonetic_hindi(text)
 
 
 def _is_hindi_or_sanatan_context(
@@ -1312,32 +1344,53 @@ def _build_vocal_separation_call(api_info: dict[str, Any], src_path: Path) -> tu
     return None
 
 
-def _extract_separated_vocal_path(result: Any) -> Path | None:
+def _extract_separated_stems(result: Any) -> tuple[Path | None, Path | None]:
+    """Extract (vocal_path, instrumental_path) from multi-stem HF Demucs/UVR output."""
     if isinstance(result, (str, Path, dict)):
         p = _extract_filepath_from_item(result)
-        return Path(p) if p and Path(p).is_file() and Path(p).stat().st_size > 0 else None
+        valid = Path(p) if p and Path(p).is_file() and Path(p).stat().st_size > 0 else None
+        return valid, None
     if isinstance(result, (list, tuple)):
         valid_paths: list[Path] = []
         for item in result:
             p = _extract_filepath_from_item(item)
             if p and Path(p).is_file() and Path(p).stat().st_size > 0:
                 valid_paths.append(Path(p))
+        vocal_path: Path | None = None
+        inst_path: Path | None = None
         for p in valid_paths:
-            if "vocal" in p.name.lower() or "stem 1" in p.name.lower():
-                return p
-        if valid_paths:
-            return valid_paths[0]
-    return None
+            low = p.name.lower()
+            if any(tok in low for tok in ("no_vocal", "no vocal", "instrum", "accompaniment", "minus", "other", "kar", "music")):
+                if inst_path is None:
+                    inst_path = p
+            elif "vocal" in low or "stem 1" in low:
+                if vocal_path is None:
+                    vocal_path = p
+        if vocal_path is None and valid_paths:
+            vocal_path = valid_paths[0]
+        if inst_path is None and len(valid_paths) >= 2:
+            for p in valid_paths:
+                if p != vocal_path:
+                    inst_path = p
+                    break
+        return vocal_path, inst_path
+    return None, None
+
+
+def _extract_separated_vocal_path(result: Any) -> Path | None:
+    return _extract_separated_stems(result)[0]
 
 
 def _separate_vocals_via_hf_spaces(
     src_path: Path,
     *,
     timeout_seconds: float = 25.0,
-) -> tuple[Path | None, bool]:
-    """Attempt vocal separation on public HF Demucs/UVR Spaces across HF_TOKENS."""
+    include_instrumental: bool = False,
+) -> tuple[Any, ...]:
+    """Attempt vocal/instrumental stem separation on public HF Demucs/UVR Spaces across HF_TOKENS."""
+    empty_res: tuple[Any, ...] = (None, None, False) if include_instrumental else (None, False)
     if importlib.util.find_spec("gradio_client") is None:
-        return None, False
+        return empty_res
 
     deadline = time.monotonic() + max(5.0, timeout_seconds)
     spaces = _vocal_separation_spaces()
@@ -1369,9 +1422,11 @@ def _separate_vocals_via_hf_spaces(
                         raise TimeoutError("Vocal separation Space timed out.")
                     time.sleep(0.5)
                 result = job.result(timeout=0)
-                vocal_path = _extract_separated_vocal_path(result)
+                vocal_path, inst_path = _extract_separated_stems(result)
                 if vocal_path is not None:
                     _record_token_event(tok, ok=True, space_id=space_id)
+                    if include_instrumental:
+                        return vocal_path, inst_path, True
                     return vocal_path, True
                 break
             except Exception as exc:
@@ -1382,7 +1437,135 @@ def _separate_vocals_via_hf_spaces(
                 break
             finally:
                 _close_client_safely(client)
-    return None, False
+    return empty_res
+
+
+def _run_ffmpeg_audio_filter(
+    ffmpeg_exe: str,
+    src_path: Path,
+    dest_path: Path,
+    af_filter: str,
+    *,
+    sample_rate: int = 44100,
+    channels: int | None = None,
+    codec_args: list[str] | None = None,
+) -> bool:
+    cmd = [ffmpeg_exe, "-y", "-i", str(src_path), "-ar", str(sample_rate)]
+    if channels is not None:
+        cmd.extend(["-ac", str(channels)])
+    cmd.extend(["-af", af_filter])
+    if codec_args:
+        cmd.extend(codec_args)
+    cmd.append(str(dest_path))
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        return proc.returncode == 0 and dest_path.is_file() and dest_path.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def separate_song_vocals_and_instrumental(
+    input_path: Path,
+    *,
+    work_dir: Path,
+    hf_timeout: float = 25.0,
+) -> tuple[Path | None, Path | None, bool]:
+    """Separate a song mix into (dry_vocal_stem, instrumental_stem, used_hf) via Demucs/UVR or ffmpeg."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    raw_hf = _separate_vocals_via_hf_spaces(input_path, timeout_seconds=hf_timeout, include_instrumental=True)
+    if isinstance(raw_hf, tuple) and len(raw_hf) == 3:
+        hf_vocal, hf_inst, hf_ok = raw_hf
+    elif isinstance(raw_hf, tuple) and len(raw_hf) == 2:
+        hf_vocal, hf_ok = raw_hf
+        hf_inst = None
+    else:
+        hf_vocal, hf_inst, hf_ok = None, None, False
+
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if hf_ok and hf_vocal is not None and Path(hf_vocal).is_file() and Path(hf_vocal).stat().st_size > 0:
+        vocal_out = Path(hf_vocal)
+        inst_out = Path(hf_inst) if (hf_inst is not None and Path(hf_inst).is_file() and Path(hf_inst).stat().st_size > 0) else None
+        if inst_out is None and ffmpeg_exe:
+            candidate_inst = work_dir / f"stem-inst-{uuid4().hex}.wav"
+            if _run_ffmpeg_audio_filter(ffmpeg_exe, input_path, candidate_inst, _FFMPEG_SIDE_INSTRUMENTAL_FILTER, channels=2):
+                inst_out = candidate_inst
+        return vocal_out, inst_out, True
+
+    if not ffmpeg_exe or not input_path.is_file() or input_path.stat().st_size == 0:
+        return None, None, False
+
+    center_vocal = work_dir / f"stem-vocal-{uuid4().hex}.wav"
+    side_inst = work_dir / f"stem-inst-{uuid4().hex}.wav"
+    vocal_ok = _run_ffmpeg_audio_filter(
+        ffmpeg_exe,
+        input_path,
+        center_vocal,
+        _FFMPEG_CENTER_VOCAL_FILTER,
+        channels=1,
+    )
+    inst_ok = _run_ffmpeg_audio_filter(
+        ffmpeg_exe,
+        input_path,
+        side_inst,
+        _FFMPEG_SIDE_INSTRUMENTAL_FILTER,
+        channels=2,
+    )
+    return (
+        center_vocal if vocal_ok else None,
+        side_inst if inst_ok else None,
+        False,
+    )
+
+
+def _remix_converted_vocal_with_instrumental(
+    vocal_path: Path,
+    instrumental_path: Path,
+    *,
+    output_dir: Path,
+    target_format: str = "wav",
+) -> Path | None:
+    """Remix Seed-VC converted dry vocals (+2dB + crisp 3kHz boost) with the instrumental stem."""
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if not ffmpeg_exe or not vocal_path.is_file() or not instrumental_path.is_file():
+        return None
+
+    fmt = (target_format or "wav").strip().lower()
+    if fmt not in ("mp3", "wav", "flac"):
+        fmt = "wav"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out_path = output_dir / f"seedvc-remixed-{uuid4().hex}.{fmt}"
+    codec_args = _ffmpeg_codec_args(fmt)
+
+    for filter_complex in (
+        "[0:a]highpass=f=85,equalizer=f=3000:t=q:w=1.2:g=3.0,volume=2dB,dynaudnorm=f=150:g=15[v];"
+        "[1:a]volume=-2dB[m];"
+        "[v][m]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
+        "acompressor=threshold=-16dB:ratio=2.2:attack=15:release=140,alimiter=limit=0.95[out]",
+        "[0:a]equalizer=f=3000:t=q:w=1.2:g=3.0,volume=2dB[v];"
+        "[1:a]volume=-2dB[m];"
+        "[v][m]amix=inputs=2:duration=first:normalize=0[out]",
+    ):
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-i",
+            str(vocal_path),
+            "-i",
+            str(instrumental_path),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[out]",
+            *codec_args,
+            str(out_path),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+            if proc.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
+                return out_path
+        except Exception:
+            pass
+    return None
 
 
 def _seed_vc_spaces() -> list[str]:
@@ -1494,8 +1677,9 @@ def apply_seed_vc_voice_conversion(
     auto_f0_adjust: bool = True,
     pitch_shift: int = 0,
     timeout_seconds: float = 180.0,
+    isolate_stems: bool = True,
 ) -> Path | None:
-    """Convert generated singing vocals into the target reference singer voice via Hugging Face Seed-VC."""
+    """Isolate dry vocal stem, convert via HF Seed-VC, and remix cleanly with instrumental stem."""
     if not isinstance(source_audio_path, Path):
         source_audio_path = Path(source_audio_path)
     if not source_audio_path.is_file() or source_audio_path.stat().st_size == 0:
@@ -1510,6 +1694,19 @@ def apply_seed_vc_voice_conversion(
                 return None
         except OSError:
             return None
+
+    dest_dir = output_dir or source_audio_path.parent
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    seed_vc_input = source_audio_path
+    instrumental_stem: Path | None = None
+    if isolate_stems:
+        vocal_stem, instrumental_stem, _ = separate_song_vocals_and_instrumental(
+            source_audio_path,
+            work_dir=dest_dir,
+            hf_timeout=min(25.0, max(8.0, float(timeout_seconds) / 4.0)),
+        )
+        if vocal_stem is not None and vocal_stem.is_file() and vocal_stem.stat().st_size > 0:
+            seed_vc_input = vocal_stem
 
     deadline = time.monotonic() + max(10.0, float(timeout_seconds))
     spaces = _seed_vc_spaces()
@@ -1534,7 +1731,7 @@ def apply_seed_vc_voice_conversion(
                         api_info = None
                 ep_name, args = _build_seed_vc_call(
                     api_info,
-                    source_audio_path=source_audio_path,
+                    source_audio_path=seed_vc_input,
                     target_ref_audio=cleaned_ref,
                     diffusion_steps=diffusion_steps,
                     f0_condition=f0_condition,
@@ -1554,13 +1751,19 @@ def apply_seed_vc_voice_conversion(
                 converted_path = _extract_seed_vc_audio_path(result)
                 if converted_path is not None:
                     _record_token_event(tok, ok=True, space_id=space_id)
-                    dest_dir = output_dir or source_audio_path.parent
-                    dest_dir.mkdir(parents=True, exist_ok=True)
                     dest_path = dest_dir / f"seedvc-{uuid4().hex}{converted_path.suffix or '.wav'}"
                     shutil.copy2(converted_path, dest_path)
-                    if dest_path.is_file() and dest_path.stat().st_size > 0:
-                        return dest_path
-                    return converted_path
+                    vocal_out = dest_path if (dest_path.is_file() and dest_path.stat().st_size > 0) else converted_path
+                    if instrumental_stem is not None and instrumental_stem.is_file() and instrumental_stem.stat().st_size > 0:
+                        remixed = _remix_converted_vocal_with_instrumental(
+                            vocal_out,
+                            instrumental_stem,
+                            output_dir=dest_dir,
+                            target_format=source_audio_path.suffix.lstrip(".") or "wav",
+                        )
+                        if remixed is not None:
+                            return remixed
+                    return vocal_out
                 break
             except Exception as exc:
                 err_str = str(exc)
@@ -1845,7 +2048,7 @@ def save_voice_preset(
         _write_voice_presets_manifest_locked(base_dir, saved)
         manifest_path = _voice_presets_manifest_path(base_dir)
 
-    _sync_voice_bank_to_github(
+    github_synced = _sync_voice_bank_to_github(
         audio_file=final_path,
         manifest_path=manifest_path,
         commit_message=f"Add saved singer voice preset: {clean_name}",
@@ -1853,7 +2056,7 @@ def save_voice_preset(
 
     listing = list_voice_presets()
     public_entry = {k: v for k, v in entry.items() if k != "filename"}
-    return {"preset": public_entry, **listing}
+    return {"preset": public_entry, "github_synced": github_synced, **listing}
 
 
 def delete_voice_preset(preset_id: str) -> dict[str, Any]:
@@ -1881,14 +2084,14 @@ def delete_voice_preset(preset_id: str) -> dict[str, Any]:
 
     if removed_filename:
         (base_dir / removed_filename).unlink(missing_ok=True)
-    _sync_voice_bank_to_github(
+    github_synced = _sync_voice_bank_to_github(
         delete_filename=removed_filename,
         manifest_path=manifest_path,
         commit_message=f"Remove saved singer voice preset: {cleaned}",
     )
 
     listing = list_voice_presets()
-    return {"deleted_id": cleaned, **listing}
+    return {"deleted_id": cleaned, "github_synced": github_synced, **listing}
 
 
 def resolve_ref_audio_url(
@@ -2422,19 +2625,18 @@ def prepare_bhajan_lyrics(
     lyrics: str,
     *,
     vocal_mode: str = "auto",
-    use_native_hindi: bool = True,
+    use_native_hindi: bool = False,
 ) -> str:
-    """Strip [intro], normalize archaic clusters, enforce opening [verse - <vocal>], and Hinglish fallback."""
+    """Enforce crisp [intro] pickup, opening [verse - <vocal>], breath commas, and phonetic Roman Hindi."""
     cleaned = strip_descriptive_bracket_instructions(lyrics)
     if not cleaned or _is_instrumental_request(vocal_mode, cleaned):
         return cleaned
 
-    normalized = _normalize_archaic_hindi_clusters(cleaned)
-    prepared = _add_hindi_breath_commas(normalized)
-    # Strip standalone [intro] markers so generation enters vocals immediately without long silent/instrumental intros.
+    prepared = _normalize_archaic_hindi_clusters(cleaned) if use_native_hindi else cleaned
+    prepared = _add_hindi_breath_commas(prepared)
     prepared = re.sub(r"(?im)^\s*\[intro\]\s*\n*", "", prepared).strip()
     if not prepared:
-        return prepared
+        return "[intro]"
 
     stanzas = [blk.strip() for blk in re.split(r"\n\s*\n+", prepared) if blk.strip()]
     has_explicit_voice_tag = bool(
@@ -2459,8 +2661,11 @@ def prepare_bhajan_lyrics(
         ):
             prepared = f"{target_marker}\n{prepared}"
 
+    if not re.match(r"^\s*\[intro\]\b", prepared, flags=re.IGNORECASE):
+        prepared = f"[intro]\n\n{prepared}"
+
     if not use_native_hindi:
-        prepared = devanagari_to_hinglish(prepared)
+        prepared = devanagari_to_phonetic_hindi(prepared)
     return prepared
 
 
@@ -2543,16 +2748,11 @@ def _format_diffrhythm_lyrics(lyrics: str) -> str:
 
 
 def _space_supports_native_hindi(schema: dict[str, Any], language: str) -> bool:
-    lang = (language or "hi").strip().lower()
-    if lang not in ("hi", "sa", "hindi", "sanskrit"):
-        return False
-    explicit = [str(item).strip().lower() for item in schema.get("explicit_languages", []) if str(item).strip()]
-    if any(tok in explicit for tok in ("hi", "hindi", "sa", "sanskrit")):
-        return True
-    api_name = str(schema.get("api_name") or "")
-    default_model = str(schema.get("default_model") or "").lower()
-    if api_name in ("/song", "/generation_wrapper") or "v15" in default_model or "1.5" in default_model:
-        return True
+    """Convert Devanagari to phonetic Roman Hindi for ACE-Step/DiffRhythm unless SONGS_NATIVE_HINDI_LYRICS=1."""
+    if os.getenv("SONGS_NATIVE_HINDI_LYRICS", "").strip() == "1":
+        lang = (language or "hi").strip().lower()
+        if lang in ("hi", "sa", "hindi", "sanskrit"):
+            return True
     return False
 
 
@@ -2785,11 +2985,13 @@ def build_generation_args(
         chosen_model = schema["default_model"]
 
     explicit_langs = schema.get("explicit_languages") or []
+    lang_norm = (language or "hi").strip().lower()
+    schema_ep = str(schema.get("api_name") or "")
     if explicit_langs:
         chosen_language = resolve_space_vocal_language(language or "hi", explicit_langs)
-    elif (language or "hi").strip().lower() in ("hi", "hindi") and native_hindi:
+    elif lang_norm in ("hi", "hindi") and (native_hindi or schema_ep in ("/song", "/generation_wrapper")):
         chosen_language = "Hindi"
-    elif (language or "").strip().lower() in ("sa", "sanskrit") and native_hindi:
+    elif lang_norm in ("sa", "sanskrit") and (native_hindi or schema_ep in ("/song", "/generation_wrapper")):
         chosen_language = "Sanskrit"
     else:
         chosen_language = resolve_space_vocal_language(language or "hi", schema["languages"])
@@ -4110,7 +4312,7 @@ def submit_hf_song_job(
     )
     cache_key = build_song_cache_key(
         prompt=canonical_prompt,
-        lyrics=prepare_bhajan_lyrics(source_lyrics, vocal_mode=vocal_mode, use_native_hindi=True),
+        lyrics=prepare_bhajan_lyrics(source_lyrics, vocal_mode=vocal_mode, use_native_hindi=False),
         voice_preset=(resolved_ref or ref_audio or vocal_mode),
         vocal_mode=vocal_mode,
         duration_seconds=resolved_duration,

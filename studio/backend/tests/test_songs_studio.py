@@ -323,7 +323,7 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertIn(songs_studio.VOCAL_MODE_RULES["male"]["positive"], args[4])
         self.assertIn("Warm Indian male lead vocal", args[4])
         self.assertIn("Traditional temple bhajan with harmonium and tabla", args[4])
-        self.assertEqual(args[5], "[verse - male]\nॐ नमः शिवाय, हर हर महादेव\n[Antara]\nकैलाश वासी भोलेनाथ")
+        self.assertEqual(args[5], "[intro]\n\n[verse - male]\nom namah shivaay, har har mahaadev\n[Antara]\nkailaash vaasee bholenaath")
         self.assertEqual(args[7], "hi")
         self.assertIsNone(args[8])
         self.assertEqual(args[9], 240.0)
@@ -331,7 +331,7 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertEqual(args[12], "flac")
         self.assertTrue(args[13])
         self.assertEqual(meta["audio_format"], "flac")
-        self.assertTrue(meta["native_hindi"])
+        self.assertFalse(meta["native_hindi"])
 
     def test_build_generation_args_avoids_duplicate_style_clauses(self):
         info = _sample_gradio_api_info()
@@ -656,7 +656,7 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertEqual(meta["api_name"], "/__call__")
         self.assertEqual(args[0], 90.0)
         self.assertIn("Warm Indian male lead vocal", args[1])
-        self.assertEqual(args[2], "[verse - male]\nhar har mahaadev")
+        self.assertEqual(args[2], "[intro]\n\n[verse - male]\nhar har mahaadev")
         self.assertEqual(args[3], 60)
 
     def test_build_generation_args_supports_kiku_v15_song_and_instrumental_endpoints(self):
@@ -696,7 +696,7 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertEqual(song_meta["api_name"], "/song")
         self.assertIn(songs_studio.VOCAL_MODE_RULES["male"]["positive"], song_args[0])
         self.assertIn("Warm Indian male lead vocal", song_args[0])
-        self.assertEqual(song_args[1], "[verse - male]\nॐ नमः शिवाय")
+        self.assertEqual(song_args[1], "[intro]\n\n[verse - male]\nom namah shivaay")
         self.assertEqual(song_meta["language"], "Hindi")
         self.assertEqual(song_args[2], 180.0)
         self.assertEqual(song_args[3], -1)
@@ -929,8 +929,8 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertIn("western accent, Bollywood pop, breathy ballad, mumbling, long instrumental solo", male_args[-1])
             self.assertIsInstance(male_args[8], dict)
             self.assertEqual(male_args[8]["url"], "https://cdn.example.com/male-bhajan.wav")
-            self.assertEqual(male_args[5], "[verse - male]\nमंगल भवन अमंगल हारी,\nद्रवहु सुदसरथ अजिर बिहारी,")
-            self.assertTrue(male_meta["native_hindi"])
+            self.assertEqual(male_args[5], "[intro]\n\n[verse - male]\nmangal bhavan amangal haaree,\ndravahu sudasarath ajir bihaaree,")
+            self.assertFalse(male_meta["native_hindi"])
 
             # 2. Strict female + DEFAULT_INDIAN_FEMALE_REF_AUDIO_URL
             female_args, _ = songs_studio.build_generation_args(
@@ -962,7 +962,7 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertEqual(duet_args[8]["url"], "https://cdn.example.com/custom-jugalbandi.mp3")
             self.assertEqual(
                 duet_args[5],
-                "[verse - male]\nसिया राम जय जय राम\n\n[chorus - female]\nपावन नाम तुम्हारा राम",
+                "[intro]\n\n[verse - male]\nsiyaa raam jay jay raam\n\n[chorus - female]\npaavan naam tumhaaraa raam",
             )
 
             # 4. Explicit [male]/[female] tags preserved strictly in duet mode + explicit 'none' disables ref_audio
@@ -978,7 +978,7 @@ class SongsStudioUnitTests(unittest.TestCase):
             self.assertIsNone(explicit_duet_args[8])
             self.assertEqual(
                 explicit_duet_args[5],
-                "[male]\nबोलो श्री राम\n\n[female]\nजय जय सिया राम",
+                "[intro]\n\n[male]\nbolo shree raam\n\n[female]\njay jay siyaa raam",
             )
 
         # 5. acestep-v15 Space candidates never silently cross-fallback to DiffRhythm2
@@ -1000,9 +1000,8 @@ class SongsStudioUnitTests(unittest.TestCase):
         self.assertNotIn("strong heroic devotion", stripped)
         self.assertIn("जय हनुमान ज्ञान गुन सागर", stripped)
 
-        prepared = songs_studio.prepare_bhajan_lyrics(dirty_lyrics, vocal_mode="male", use_native_hindi=True)
-        self.assertTrue(prepared.startswith("[verse - male]\n"))
-        self.assertNotIn("[intro]", prepared.lower())
+        prepared = songs_studio.prepare_bhajan_lyrics(dirty_lyrics, vocal_mode="male")
+        self.assertTrue(prepared.startswith("[intro]\n\n[verse - male]\n"))
         self.assertNotIn("slow warm bansuri", prepared)
 
         # Short lyrics clamp to 45s minimum; 10 lines -> 87s; 0/'auto'/None all compute dynamically.
@@ -1535,6 +1534,7 @@ class SongsStudioUnitTests(unittest.TestCase):
                 self.assertEqual(saved_preset["category"], "male")
                 self.assertEqual(saved_preset["duration_sec"], 18.5)
                 self.assertTrue(saved_preset["vocal_isolated"])
+                self.assertTrue(created["github_synced"])
                 self.assertTrue(created["saved"][0]["vocal_isolated"])
                 self.assertEqual(len(created["saved"]), 1)
                 self.assertTrue(any("-t" in cmd and "30" in cmd and "44100" in cmd and "-ac" in cmd and "1" in cmd for cmd in ffmpeg_calls))
@@ -1604,6 +1604,7 @@ class SongsStudioUnitTests(unittest.TestCase):
                 with patch("app.songs_studio.urllib.request.urlopen", side_effect=fake_github_urlopen):
                     after_del = songs_studio.delete_voice_preset(preset_id)
                 self.assertEqual(after_del["deleted_id"], preset_id)
+                self.assertTrue(after_del["github_synced"])
                 self.assertEqual(after_del["saved"], [])
                 self.assertFalse((bank_dir / f"{preset_id}.mp3").exists())
                 self.assertTrue(any(method == "DELETE" for method, _, _ in github_calls))
@@ -1877,16 +1878,19 @@ class SongsStudioUnitTests(unittest.TestCase):
 
     def test_bhajan_lyrics_strip_intro_archaic_hindi_and_short_pickup_male_lock(self):
         raw_doha = "[intro]\n\n[Doha]\nबंदउँ गुरु पद कंज, कृपा सिंधु नर रूप हरि।\nहृदयं पावन राम नाम॥"
-        male_prep = songs_studio.prepare_bhajan_lyrics(raw_doha, vocal_mode="male", use_native_hindi=True)
-        self.assertNotIn("[intro]", male_prep.lower())
-        self.assertTrue(male_prep.startswith("[verse - male]\nबंदऊँ गुरु पद कंज"))
-        self.assertIn("हृदयम", male_prep)
+        self.assertEqual(songs_studio.devanagari_to_phonetic_hindi("बंदउँ गुरु पद कंज"), "bandau guru pad kanj")
+        self.assertEqual(songs_studio.devanagari_to_phonetic_hindi("राम सिया राम"), "raam siyaa raam")
+        self.assertEqual(songs_studio.devanagari_to_phonetic_hindi("हृदयं"), "hridayam")
 
-        female_prep = songs_studio.prepare_bhajan_lyrics(raw_doha, vocal_mode="female", use_native_hindi=True)
-        self.assertTrue(female_prep.startswith("[verse - female]\nबंदऊँ"))
+        male_prep = songs_studio.prepare_bhajan_lyrics(raw_doha, vocal_mode="male")
+        self.assertTrue(male_prep.startswith("[intro]\n\n[verse - male]\nbandau guru pad kanj"))
+        self.assertIn("hridayam paavan raam naam", male_prep)
 
-        duet_prep = songs_studio.prepare_bhajan_lyrics("[Doha]\nबंदउँ गुरु पद कंज", vocal_mode="duet", use_native_hindi=True)
-        self.assertTrue(duet_prep.startswith("[verse - duet]\nबंदऊँ"))
+        female_prep = songs_studio.prepare_bhajan_lyrics(raw_doha, vocal_mode="female")
+        self.assertTrue(female_prep.startswith("[intro]\n\n[verse - female]\nbandau"))
+
+        duet_prep = songs_studio.prepare_bhajan_lyrics("[Doha]\nबंदउँ गुरु पद कंज", vocal_mode="duet")
+        self.assertTrue(duet_prep.startswith("[intro]\n\n[verse - duet]\nbandau"))
 
         prompt = songs_studio.compose_song_prompt(
             "Ramcharitmanas bhajan",
@@ -1899,7 +1903,7 @@ class SongsStudioUnitTests(unittest.TestCase):
                 "strictly solo deep Indian male baritone/tenor bhajan singer only, masculine chest voice, NO female vocals, NO soprano, NO duet"
             )
         )
-        self.assertIn(songs_studio.SHORT_INTRO_PICKUP_DIRECTIVE, prompt)
+        self.assertIn("6-8 seconds soft harmonium, tanpura drone, and gentle dholak pickup before vocals enter cleanly on beat 1", prompt)
         self.assertIn(songs_studio.HINDI_ARTICULATION_DIRECTIVE, prompt)
 
         info = _sample_gradio_api_info()
@@ -2140,6 +2144,87 @@ class SongsStudioUnitTests(unittest.TestCase):
             local_engines = [e for e in status["engines"] if e["id"] == "local-bhajan-synth"]
             self.assertEqual(len(local_engines), 1)
             self.assertTrue(local_engines[0]["reachable"])
+
+    def test_seed_vc_isolates_dry_vocal_stem_and_remixes_with_presence_boost(self):
+        self._stop_seed_vc_patch()
+        self._stop_sep_patch()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            mixed_song = tmp / "generated_mix.wav"
+            mixed_song.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt mixed")
+            singer_ref = tmp / "singer_ref.wav"
+            singer_ref.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ref")
+            vc_vocal = tmp / "seedvc_dry_out.wav"
+            vc_vocal.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt dryvc")
+
+            ffmpeg_calls = []
+
+            def fake_ffmpeg(cmd, capture_output=True, text=True, timeout=240):
+                ffmpeg_calls.append(cmd)
+                out_file = Path(cmd[-1])
+                joined = " ".join(cmd)
+                if "pan=mono" in joined:
+                    out_file.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt dry-vocal-stem")
+                elif "amix=" in joined:
+                    out_file.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt remixed-presence")
+                else:
+                    out_file.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt side-inst-stem")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            captured_seedvc = {}
+
+            class FakeSeedVCJob:
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    return (str(vc_vocal), str(vc_vocal))
+
+            class FakeClient:
+                def __init__(self, src, token=None, hf_token=None, **kwargs):
+                    self.src = src
+
+                def view_api(self, return_format="dict"):
+                    return {}
+
+                def submit(self, *args, api_name=None):
+                    captured_seedvc["src_arg"] = args[0]
+                    captured_seedvc["api_name"] = api_name
+                    return FakeSeedVCJob()
+
+                def close(self):
+                    pass
+
+            with patch.dict(os.environ, {"HF_TOKENS": "hf_stem1", "SEEDVC_SPACES": "Plachta/Seed-VC"}, clear=False):
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                    with patch("app.songs_studio.subprocess.run", side_effect=fake_ffmpeg):
+                        with patch("app.songs_studio.fetch_gradio_api_info", side_effect=RuntimeError("offline")):
+                            with patch("gradio_client.Client", FakeClient):
+                                out = songs_studio.apply_seed_vc_voice_conversion(
+                                    mixed_song,
+                                    target_ref_audio=str(singer_ref),
+                                    output_dir=tmp,
+                                )
+
+            self.assertTrue(out and out.is_file())
+            self.assertIn(b"remixed-presence", out.read_bytes())
+            # Seed-VC received the isolated dry vocal stem, NOT the raw mixed track
+            self.assertIn("stem-vocal-", str(captured_seedvc["src_arg"]))
+            self.assertNotIn("generated_mix.wav", str(captured_seedvc["src_arg"]))
+            # Verify center-channel extraction + 3kHz presence boost (+2dB vocal remix) commands ran
+            all_cmds = " | ".join(" ".join(c) for c in ffmpeg_calls)
+            self.assertIn("pan=mono|c0=0.5*FL+0.5*FR", all_cmds)
+            self.assertIn("equalizer=f=3000:t=q:w=1.2:g=3.0,volume=2dB", all_cmds)
+
+            # Verify HF Demucs/UVR 2-stem extraction helper selects both vocal & instrumental stems cleanly
+            v_file = tmp / "song_Vocals.wav"
+            i_file = tmp / "song_Instrumental.wav"
+            v_file.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt v")
+            i_file.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt i")
+            v_stem, i_stem = songs_studio._extract_separated_stems([str(i_file), str(v_file)])
+            self.assertEqual(v_stem, v_file)
+            self.assertEqual(i_stem, i_file)
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
