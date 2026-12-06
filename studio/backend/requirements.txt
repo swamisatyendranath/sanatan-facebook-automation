@@ -12,4 +12,3 @@ imageio-ffmpeg>=0.5.1
 edge-tts>=6.1.19
 numpy>=1.26.0
 soundfile>=0.12.1
-pyworld>=0.3.4

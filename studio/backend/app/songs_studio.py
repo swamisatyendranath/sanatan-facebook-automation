@@ -3094,7 +3094,7 @@ def _load_mono_wav_float64(
     target_fs: int = 44100,
     work_dir: Path | None = None,
 ) -> tuple[Any, int] | None:
-    """Load an audio file as 1D contiguous float64 samples at target_fs for pyworld analysis."""
+    """Load an audio file as 1D contiguous float64 samples at target_fs for pitch-contour analysis."""
     if not audio_path.is_file() or audio_path.stat().st_size == 0:
         return None
     try:
@@ -3194,38 +3194,243 @@ def build_hindustani_raag_f0_curve(
         return vals
 
 
-def extract_singing_f0_contour(audio_path: Path) -> Any | None:
-    """Extract singing F0 pitch contour from guide audio using pyworld.harvest + pyworld.stonemask."""
+def _extract_f0_numpy_autocorr(
+    x: Any,
+    fs: int,
+    *,
+    f0_floor: float = 75.0,
+    f0_ceil: float = 600.0,
+    frame_period_ms: float = 5.0,
+) -> Any | None:
+    """Extract frame-by-frame F0 pitch contour (Hz, 0.0=unvoiced) using pure numpy autocorrelation."""
     try:
         import numpy as np  # type: ignore
-        import pyworld as pw  # type: ignore
     except ImportError:
         return None
 
+    arr = np.asarray(x, dtype=np.float64)
+    if len(arr) < max(64, int(fs * 0.25)):
+        return None
+
+    # Downsample to <= 16 kHz so autocorrelation runs in tens of milliseconds on CPU
+    step_ds = max(1, int(fs // 16000))
+    if step_ds > 1:
+        arr = arr[::step_ds]
+        fs_ds = float(fs) / float(step_ds)
+    else:
+        fs_ds = float(fs)
+
+    hop = max(16, int(round(fs_ds * (frame_period_ms / 1000.0))))
+    win_len = max(128, int(round(fs_ds * 0.032)))
+    min_lag = max(2, int(fs_ds / max(f0_floor, f0_ceil)))
+    max_lag = min(win_len // 2 - 1, int(fs_ds / max(40.0, f0_floor)))
+    if len(arr) < win_len or max_lag <= min_lag + 2:
+        return None
+
+    global_rms = float(np.sqrt(np.mean(arr * arr)))
+    if global_rms <= 1e-6:
+        return None
+    energy_floor = max(1e-5, global_rms * 0.08)
+    window = np.hanning(win_len)
+
+    f0_vals: list[float] = []
+    for start in range(0, len(arr) - win_len + 1, hop):
+        frame = arr[start : start + win_len]
+        rms = float(np.sqrt(np.mean(frame * frame)))
+        if rms < energy_floor:
+            f0_vals.append(0.0)
+            continue
+        seg = (frame - float(np.mean(frame))) * window
+        ac = np.correlate(seg, seg, mode="full")[win_len - 1 :]
+        r0 = float(ac[0])
+        if r0 <= 1e-9:
+            f0_vals.append(0.0)
+            continue
+        sub = ac[min_lag : max_lag + 1]
+        best_rel = int(np.argmax(sub))
+        conf = float(sub[best_rel]) / r0
+        if conf >= 0.42:
+            f0_vals.append(fs_ds / float(min_lag + best_rel))
+        else:
+            f0_vals.append(0.0)
+
+    if sum(1 for v in f0_vals if v > 0.0) < 10:
+        return None
+    return np.asarray(f0_vals, dtype=np.float64)
+
+
+def _interpolate_and_fit_guide_f0(guide_f0: Any | None, target_frames: int, vocal_mode: str) -> Any | None:
+    """Interpolate voiced guide F0 to target_frames and octave-shift to match the target vocal register."""
+    if guide_f0 is None or target_frames < 1:
+        return None
+    try:
+        import numpy as np  # type: ignore
+
+        voiced_idx = np.flatnonzero(guide_f0 > 0.0)
+        if len(voiced_idx) < 8:
+            return None
+        continuous = np.interp(
+            np.linspace(0, len(guide_f0) - 1, target_frames),
+            voiced_idx,
+            guide_f0[voiced_idx],
+        )
+        med = float(np.median(continuous))
+        low_hz, high_hz = (185.0, 360.0) if vocal_mode == "female" else (105.0, 210.0)
+        while med > 0.0 and med < low_hz:
+            continuous = continuous * 2.0
+            med *= 2.0
+        while med > high_hz:
+            continuous = continuous * 0.5
+            med *= 0.5
+        return continuous
+    except Exception:
+        return None
+
+
+def extract_singing_f0_contour(audio_path: Path) -> Any | None:
+    """Extract singing F0 contour via optional pyworld or pure numpy autocorrelation fallback."""
     loaded = _load_mono_wav_float64(audio_path)
     if loaded is None:
         return None
     x, fs = loaded
     if len(x) < max(64, int(fs * 0.25)):
         return None
+
     try:
+        import numpy as np  # type: ignore
+        import pyworld as pw  # type: ignore
+
         _f0, t = pw.harvest(x, fs, f0_floor=75.0, f0_ceil=600.0, frame_period=5.0)
         f0 = pw.stonemask(x, _f0, t, fs)
-        if int(np.sum(f0 > 0.0)) < 10:
-            return None
-        return f0
+        if int(np.sum(f0 > 0.0)) >= 10:
+            return f0
     except Exception:
-        return None
+        pass
+
+    return _extract_f0_numpy_autocorr(x, fs, f0_floor=75.0, f0_ceil=600.0, frame_period_ms=5.0)
 
 
-def _world_vocoder_available() -> bool:
-    """Return True when numpy and pyworld can be imported for F0 singing pitch transfer."""
+def _melody_transfer_available() -> bool:
+    """Return True when numpy+ffmpeg (or optional pyworld) is ready for singing F0 melody transfer."""
+    try:
+        import numpy  # type: ignore  # noqa: F401
+        if _find_ffmpeg_exe():
+            return True
+    except Exception:
+        pass
     try:
         import numpy  # type: ignore  # noqa: F401
         import pyworld  # type: ignore  # noqa: F401
         return True
     except Exception:
         return False
+
+
+def _apply_ffmpeg_numpy_singing_melody_transfer(
+    vocal_path: Path,
+    *,
+    guide_vocal_path: Path | None = None,
+    output_dir: Path,
+    vocal_mode: str = "male",
+    caption: str = "",
+) -> Path:
+    """Transfer singing F0 contour onto Hindi vocals using pure numpy pitch analysis + ffmpeg filtergraph."""
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if not ffmpeg_exe or not vocal_path.is_file():
+        return vocal_path
+
+    dur_sec = _measure_audio_duration_seconds(vocal_path)
+    if dur_sec < 0.25:
+        return vocal_path
+
+    n_frames = max(16, int(round(dur_sec / 0.005)))
+    base_sa = 220.0 if vocal_mode == "female" else (164.81 if vocal_mode == "duet" else 130.81)
+    src_med_f0 = base_sa
+
+    loaded = _load_mono_wav_float64(vocal_path, work_dir=output_dir)
+    if loaded is not None:
+        x, fs = loaded
+        src_f0 = _extract_f0_numpy_autocorr(x, fs, f0_floor=75.0, f0_ceil=600.0, frame_period_ms=5.0)
+        if src_f0 is not None:
+            try:
+                import numpy as np  # type: ignore
+
+                voiced_vals = src_f0[src_f0 > 0.0]
+                if len(voiced_vals) >= 4:
+                    est = float(np.median(voiced_vals))
+                    if 65.0 <= est <= 500.0:
+                        src_med_f0 = est
+            except Exception:
+                pass
+
+    guide_f0 = extract_singing_f0_contour(guide_vocal_path) if guide_vocal_path is not None else None
+    melody_f0 = _interpolate_and_fit_guide_f0(guide_f0, n_frames, vocal_mode)
+    if melody_f0 is None:
+        melody_f0 = build_hindustani_raag_f0_curve(
+            n_frames,
+            vocal_mode=vocal_mode,
+            caption=caption,
+            frame_period_ms=5.0,
+        )
+
+    mel_vals = [float(v) for v in melody_f0] if melody_f0 is not None else [base_sa] * n_frames
+    if not mel_vals:
+        return vocal_path
+
+    num_slices = max(4, min(14, int(round(dur_sec / 2.0))))
+    slice_dur = dur_sec / float(num_slices)
+    use_rb = _has_ffmpeg_rubberband(ffmpeg_exe)
+
+    filter_parts: list[str] = []
+    concat_labels: list[str] = []
+    for k in range(num_slices):
+        t0 = k * slice_dur
+        t1 = dur_sec if k == num_slices - 1 else (k + 1) * slice_dur
+        i0 = min(len(mel_vals) - 1, int((k / float(num_slices)) * len(mel_vals)))
+        i1 = max(i0 + 1, min(len(mel_vals), int(((k + 1) / float(num_slices)) * len(mel_vals))))
+        slice_hz = sum(mel_vals[i0:i1]) / float(i1 - i0)
+        ratio = max(0.84, min(1.24, slice_hz / max(65.0, src_med_f0)))
+        pitch_node = (
+            f"rubberband=pitch={ratio:.4f}"
+            if use_rb
+            else f"asetrate=44100*{ratio:.4f},atempo={1.0 / ratio:.4f},aresample=44100"
+        )
+        lbl = f"sl{k}"
+        filter_parts.append(
+            f"[0:a]atrim=start={t0:.3f}:end={t1:.3f},asetpts=PTS-STARTPTS,"
+            f"aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,{pitch_node}[{lbl}]"
+        )
+        concat_labels.append(f"[{lbl}]")
+
+    filter_parts.append(f"{''.join(concat_labels)}concat=n={num_slices}:v=0:a=1[pitched]")
+    filter_parts.append(
+        "[pitched]vibrato=f=5.2:d=0.32,equalizer=f=220:t=q:w=1.2:g=2.5,equalizer=f=3000:t=q:w=1.2:g=3.0[out]"
+    )
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out_wav = output_dir / f"numpy-melody-vocal-{uuid4().hex}.wav"
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-i",
+        str(vocal_path),
+        "-filter_complex",
+        ";".join(filter_parts),
+        "-map",
+        "[out]",
+        "-ar",
+        "44100",
+        "-ac",
+        "2",
+        str(out_wav),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode == 0 and _verify_non_silent_vocal_file(out_wav):
+            return out_wav
+    except Exception:
+        pass
+    return vocal_path
 
 
 def apply_world_singing_pitch_transfer(
@@ -3236,16 +3441,28 @@ def apply_world_singing_pitch_transfer(
     vocal_mode: str = "male",
     caption: str = "",
 ) -> Path:
-    """Transfer continuous singing F0 melody onto clean Hindi vocals via pyworld (preserving formants)."""
+    """Transfer singing F0 melody onto Hindi vocals via optional pyworld or pure numpy+ffmpeg fallback."""
     try:
         import numpy as np  # type: ignore
         import pyworld as pw  # type: ignore
     except ImportError:
-        return vocal_path
+        return _apply_ffmpeg_numpy_singing_melody_transfer(
+            vocal_path,
+            guide_vocal_path=guide_vocal_path,
+            output_dir=output_dir,
+            vocal_mode=vocal_mode,
+            caption=caption,
+        )
 
     loaded = _load_mono_wav_float64(vocal_path, work_dir=output_dir)
     if loaded is None:
-        return vocal_path
+        return _apply_ffmpeg_numpy_singing_melody_transfer(
+            vocal_path,
+            guide_vocal_path=guide_vocal_path,
+            output_dir=output_dir,
+            vocal_mode=vocal_mode,
+            caption=caption,
+        )
     x, fs = loaded
 
     try:
@@ -3254,33 +3471,17 @@ def apply_world_singing_pitch_transfer(
         sp = pw.cheaptrick(x, f0_src, t, fs)
         ap = pw.d4c(x, f0_src, t, fs)
     except Exception:
-        return vocal_path
+        return _apply_ffmpeg_numpy_singing_melody_transfer(
+            vocal_path,
+            guide_vocal_path=guide_vocal_path,
+            output_dir=output_dir,
+            vocal_mode=vocal_mode,
+            caption=caption,
+        )
 
     n_frames = len(f0_src)
     guide_f0 = extract_singing_f0_contour(guide_vocal_path) if guide_vocal_path is not None else None
-    melody_f0 = None
-
-    if guide_f0 is not None:
-        try:
-            voiced_idx = np.flatnonzero(guide_f0 > 0.0)
-            if len(voiced_idx) >= 8:
-                continuous = np.interp(
-                    np.linspace(0, len(guide_f0) - 1, n_frames),
-                    voiced_idx,
-                    guide_f0[voiced_idx],
-                )
-                med = float(np.median(continuous))
-                low_hz, high_hz = (185.0, 360.0) if vocal_mode == "female" else (105.0, 210.0)
-                while med > 0.0 and med < low_hz:
-                    continuous = continuous * 2.0
-                    med *= 2.0
-                while med > high_hz:
-                    continuous = continuous * 0.5
-                    med *= 0.5
-                melody_f0 = continuous
-        except Exception:
-            melody_f0 = None
-
+    melody_f0 = _interpolate_and_fit_guide_f0(guide_f0, n_frames, vocal_mode)
     if melody_f0 is None:
         melody_f0 = build_hindustani_raag_f0_curve(
             n_frames,
@@ -5391,7 +5592,7 @@ def _run_native_hindi_pipeline_worker(
     vocal_mode: str = "male",
     vocal_style: str | None = None,
 ) -> None:
-    """Run ACE-Step Vowel Guide -> pyworld WORLD F0 Pitch Transfer -> Seed-VC -> Mix & Outro Trim."""
+    """Run ACE-Step Vowel Guide -> F0 Singing Melody Transfer -> Seed-VC -> Mix & Outro Trim."""
     work_dir = lead_vocal_path.parent
     work_dir.mkdir(parents=True, exist_ok=True)
     vocal_path = lead_vocal_path
@@ -5413,9 +5614,9 @@ def _run_native_hindi_pipeline_worker(
         guide_vocal_stem: Path | None = None
         inst_path: Path | None = None
 
-        # Step 1: When pyworld is available, generate ACE-Step vowel humming guide & instrumental bed
-        world_ready = _world_vocoder_available()
-        if world_ready and inst_candidates:
+        # Step 1: When singing melody transfer is ready (numpy+ffmpeg or optional pyworld), generate ACE-Step vowel guide & bed
+        melody_ready = _melody_transfer_available()
+        if melody_ready and inst_candidates:
             with _JOBS_LOCK:
                 rec = _SONGS_JOBS.get(job_id)
                 if rec is not None:
@@ -5435,13 +5636,13 @@ def _run_native_hindi_pipeline_worker(
                 work_dir=work_dir,
             )
 
-        # Step 2: Transfer continuous singing F0 melody (AI guide or Hindustani Raag Bhupali/Yaman) via pyworld
-        if world_ready:
+        # Step 2: Transfer continuous singing F0 melody (AI guide or Hindustani Raag Bhupali/Yaman) via numpy+ffmpeg (or optional pyworld)
+        if melody_ready:
             with _JOBS_LOCK:
                 rec = _SONGS_JOBS.get(job_id)
                 if rec is not None:
                     rec["status"] = "running"
-                    rec["progress_message"] = "Transferring continuous Hindustani raag F0 singing melody (pyworld)..."
+                    rec["progress_message"] = "Transferring continuous Hindustani raag F0 singing melody..."
                     rec["updated_at"] = time.time()
             vocal_path = apply_world_singing_pitch_transfer(
                 vocal_path,

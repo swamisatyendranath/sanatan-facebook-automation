@@ -2365,29 +2365,30 @@ class SongsStudioUnitTests(unittest.TestCase):
                 preset_id = saved["preset"]["id"]
 
                 with patch.dict("sys.modules", {"edge_tts": fake_edge_tts}):
-                    with patch("app.songs_studio.importlib.util.find_spec", return_value=object()):
-                        with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
-                            with patch("app.songs_studio.subprocess.run", side_effect=fake_ffmpeg):
-                                with patch("app.songs_studio.is_space_already_initialized", return_value=True):
-                                    with patch("app.songs_studio.fetch_gradio_api_info", return_value=kiku_info):
-                                        with patch("gradio_client.Client", FakeClient):
-                                            job = songs_studio.submit_hf_song_job(
-                                                caption="Ramcharitmanas Chaupai",
-                                                lyrics="[verse]\nबंदउँ गुरु पद कंज। कृपा सिंधु नर रूप हरि\n\n[chorus]\nराम सिया राम",
-                                                duration_seconds=12,
-                                                language="hi",
-                                                vocal_direction="male",
-                                                ref_audio=preset_id,
-                                                engine="acestep-v15",
-                                                audio_format="mp3",
-                                            )
-                                            self.assertTrue(job["native_hindi_pipeline"])
-                                            final_state = None
-                                            for _ in range(60):
-                                                final_state = songs_studio.poll_hf_song_job(job["job_id"])
-                                                if final_state["status"] in ("succeeded", "failed"):
-                                                    break
-                                                time.sleep(0.05)
+                    with patch("app.songs_studio._melody_transfer_available", return_value=False):
+                        with patch("app.songs_studio.importlib.util.find_spec", return_value=object()):
+                            with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                                with patch("app.songs_studio.subprocess.run", side_effect=fake_ffmpeg):
+                                    with patch("app.songs_studio.is_space_already_initialized", return_value=True):
+                                        with patch("app.songs_studio.fetch_gradio_api_info", return_value=kiku_info):
+                                            with patch("gradio_client.Client", FakeClient):
+                                                job = songs_studio.submit_hf_song_job(
+                                                    caption="Ramcharitmanas Chaupai",
+                                                    lyrics="[verse]\nबंदउँ गुरु पद कंज। कृपा सिंधु नर रूप हरि\n\n[chorus]\nराम सिया राम",
+                                                    duration_seconds=12,
+                                                    language="hi",
+                                                    vocal_direction="male",
+                                                    ref_audio=preset_id,
+                                                    engine="acestep-v15",
+                                                    audio_format="mp3",
+                                                )
+                                                self.assertTrue(job["native_hindi_pipeline"])
+                                                final_state = None
+                                                for _ in range(60):
+                                                    final_state = songs_studio.poll_hf_song_job(job["job_id"])
+                                                    if final_state["status"] in ("succeeded", "failed"):
+                                                        break
+                                                    time.sleep(0.05)
 
             self.assertEqual(final_state["status"], "succeeded")
             # 1. Pure Hindi vocals via edge-tts at -10% cadence + 6s opening offset + 120ms/300ms pauses + singing melody DSP
@@ -2669,11 +2670,13 @@ class SongsStudioUnitTests(unittest.TestCase):
                 self.assertEqual(len(ind_engines), 1)
                 self.assertEqual(ind_engines[0]["label"], "Indian AI4Bharat (IndicF5 + Indic-Parler-TTS)")
 
-    def test_requirements_txt_includes_pyworld_numpy_soundfile(self):
+    def test_requirements_txt_excludes_pyworld_and_includes_numpy_soundfile(self):
         req_path = Path(__file__).resolve().parents[1] / "requirements.txt"
         req_text = req_path.read_text(encoding="utf-8")
-        for pkg in ("numpy", "soundfile", "pyworld"):
+        for pkg in ("numpy", "soundfile"):
             self.assertIn(pkg, req_text)
+        self.assertNotIn("pyworld", req_text.lower())
+        self.assertNotIn("pyworld", sys.modules)
 
     def test_build_hindustani_raag_f0_curve_raag_scales_and_vibrato(self):
         with patch.dict(sys.modules, {"numpy": None}):
@@ -2760,6 +2763,8 @@ class SongsStudioUnitTests(unittest.TestCase):
                     return _FakeArray([v for v, keep in zip(self._data, idx._data) if keep])
                 if isinstance(idx, list):
                     return _FakeArray([self._data[i] for i in idx])
+                if isinstance(idx, slice):
+                    return _FakeArray(self._data[idx])
                 return self._data[idx]
 
             def __gt__(self, other):
@@ -2767,7 +2772,15 @@ class SongsStudioUnitTests(unittest.TestCase):
                     return _FakeArray([1.0 if a > b else 0.0 for a, b in zip(self._data, other._data)])
                 return _FakeArray([1.0 if a > float(other) else 0.0 for a in self._data])
 
+            def __sub__(self, other):
+                if isinstance(other, _FakeArray):
+                    return _FakeArray([a - b for a, b in zip(self._data, other._data)])
+                val = float(other)
+                return _FakeArray([a - val for a in self._data])
+
             def __mul__(self, other):
+                if isinstance(other, _FakeArray):
+                    return _FakeArray([a * b for a, b in zip(self._data, other._data)])
                 val = float(other)
                 return _FakeArray([a * val for a in self._data])
 
@@ -2807,6 +2820,19 @@ class SongsStudioUnitTests(unittest.TestCase):
                     out.append(fp_list[lo] + t * (fp_list[lo + 1] - fp_list[lo]))
             return _FakeArray(out)
 
+        def _fake_correlate(a, b, mode="full"):
+            av = list(a)
+            bv = list(b)
+            n = len(av)
+            out = [0.0] * (2 * n - 1)
+            # Only lags >= 0 (indices n - 1 ..) are sliced by caller
+            for lag in range(n):
+                s = 0.0
+                for j in range(n - lag):
+                    s += av[j + lag] * bv[j]
+                out[n - 1 + lag] = s
+            return _FakeArray(out)
+
         fake_np = types.ModuleType("numpy")
         fake_np.float64 = float
         fake_np.ndarray = _FakeArray
@@ -2819,6 +2845,11 @@ class SongsStudioUnitTests(unittest.TestCase):
         fake_np.sum = lambda cond: sum(1 for v in cond if v)
         fake_np.max = lambda arr: max((abs(float(v)) for v in arr), default=0.0)
         fake_np.abs = lambda arr: _FakeArray([abs(float(v)) for v in arr])
+        fake_np.mean = lambda arr: (sum(float(v) for v in arr) / max(1, len(arr)))
+        fake_np.sqrt = lambda val: _math.sqrt(max(0.0, float(val)))
+        fake_np.hanning = lambda m: _FakeArray([0.5 - 0.5 * _math.cos((2.0 * _math.pi * i) / max(1, m - 1)) for i in range(m)])
+        fake_np.argmax = lambda arr: max(range(len(arr)), key=lambda idx: float(arr[idx]))
+        fake_np.correlate = _fake_correlate
         fake_np.where = lambda cond, x, y: _FakeArray([
             float(xv) if c else (float(y) if isinstance(y, (int, float)) else float(y[i]))
             for i, (c, xv) in enumerate(zip(cond, x))
@@ -2978,6 +3009,63 @@ class SongsStudioUnitTests(unittest.TestCase):
                 self.assertEqual(job["status"], "succeeded")
                 self.assertEqual(job["duration_seconds"], 17.7)
                 self.assertTrue(Path(job["audio_path"]).is_file())
+
+            # 5. Pure numpy + ffmpeg pitch-contour and melody transfer fallback WITHOUT pyworld
+            ffmpeg_fallback_cmds = []
+
+            def fake_ffmpeg_melody(cmd, **kwargs):
+                ffmpeg_fallback_cmds.append(list(cmd))
+                if "-filters" in cmd:
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                if "-af" in cmd and "volumedetect" in cmd:
+                    return SimpleNamespace(returncode=0, stdout="", stderr="max_volume: -8.0 dB\nmean_volume: -18.0 dB")
+                if cmd and cmd[-1].endswith(".wav"):
+                    _write_pcm16(cmd[-1], samples, 22050)
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.dict(sys.modules, {"numpy": fake_np, "pyworld": None, "soundfile": fake_sf}):
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                    self.assertTrue(songs_studio._melody_transfer_available())
+                    # Extract F0 purely with numpy normalized autocorrelation (~196Hz sine)
+                    f0_np = songs_studio.extract_singing_f0_contour(guide_wav)
+                    self.assertIsNotNone(f0_np)
+                    voiced_np = [v for v in f0_np if v > 0.0]
+                    self.assertGreaterEqual(len(voiced_np), 10)
+                    med_hz = sorted(voiced_np)[len(voiced_np) // 2]
+                    self.assertGreater(med_hz, 175.0)
+                    self.assertLess(med_hz, 220.0)
+
+                    with patch("app.songs_studio.subprocess.run", side_effect=fake_ffmpeg_melody):
+                        with patch("app.songs_studio._measure_audio_duration_seconds", return_value=8.0):
+                            # Guided numpy+ffmpeg melody transfer (without pyworld)
+                            np_guided = songs_studio.apply_world_singing_pitch_transfer(
+                                lead_wav,
+                                guide_vocal_path=guide_wav,
+                                output_dir=work_dir / "np_guided",
+                                vocal_mode="male",
+                                caption="Ram Chaupai",
+                            )
+                            self.assertTrue(np_guided.is_file())
+                            self.assertIn("numpy-melody-vocal-", np_guided.name)
+
+                            # Raag fallback numpy+ffmpeg melody transfer (without pyworld or guide)
+                            np_raag = songs_studio.apply_world_singing_pitch_transfer(
+                                lead_wav,
+                                guide_vocal_path=None,
+                                output_dir=work_dir / "np_raag",
+                                vocal_mode="female",
+                                caption="Krishna Aarti Yaman",
+                            )
+                            self.assertTrue(np_raag.is_file())
+                            self.assertIn("numpy-melody-vocal-", np_raag.name)
+
+            joined_fb = " | ".join(" ".join(c) for c in ffmpeg_fallback_cmds)
+            self.assertIn("atrim=start=", joined_fb)
+            self.assertIn("concat=n=4:v=0:a=1[pitched]", joined_fb)
+            self.assertIn("vibrato=f=5.2:d=0.32", joined_fb)
+            self.assertIn("equalizer=f=220:t=q:w=1.2:g=2.5", joined_fb)
+            self.assertIn("equalizer=f=3000:t=q:w=1.2:g=3.0", joined_fb)
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
