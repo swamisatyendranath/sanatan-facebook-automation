@@ -4,6 +4,7 @@ import io
 import json
 import os
 import struct
+import sys
 import tempfile
 import time
 import unittest
@@ -2667,6 +2668,316 @@ class SongsStudioUnitTests(unittest.TestCase):
                 ind_engines = [e for e in status["engines"] if e["id"] == "ai4bharat-indic"]
                 self.assertEqual(len(ind_engines), 1)
                 self.assertEqual(ind_engines[0]["label"], "Indian AI4Bharat (IndicF5 + Indic-Parler-TTS)")
+
+    def test_requirements_txt_includes_pyworld_numpy_soundfile(self):
+        req_path = Path(__file__).resolve().parents[1] / "requirements.txt"
+        req_text = req_path.read_text(encoding="utf-8")
+        for pkg in ("numpy", "soundfile", "pyworld"):
+            self.assertIn(pkg, req_text)
+
+    def test_build_hindustani_raag_f0_curve_raag_scales_and_vibrato(self):
+        with patch.dict(sys.modules, {"numpy": None}):
+            bhupali_male = list(
+                songs_studio.build_hindustani_raag_f0_curve(
+                    200, vocal_mode="male", caption="Ram Chaupai Morning Bhajan", frame_period_ms=5.0
+                )
+            )
+            yaman_female = list(
+                songs_studio.build_hindustani_raag_f0_curve(
+                    200, vocal_mode="female", caption="Evening Krishna Aarti in Raag Yaman", frame_period_ms=5.0
+                )
+            )
+
+        self.assertEqual(len(bhupali_male), 200)
+        self.assertEqual(len(yaman_female), 200)
+        # Male Sa=130.81Hz (Bhupali span ~126-225 Hz); Female Sa=220Hz (Yaman span ~200-345 Hz)
+        self.assertGreater(min(bhupali_male), 115.0)
+        self.assertLess(max(bhupali_male), 235.0)
+        self.assertGreater(min(yaman_female), 190.0)
+        self.assertLess(max(yaman_female), 360.0)
+        # Ensure continuous non-zero melodic movement + 5.2Hz vibrato modulation
+        self.assertGreater(len(set(round(v, 2) for v in bhupali_male)), 30)
+        self.assertGreater(len(set(round(v, 2) for v in yaman_female)), 30)
+
+    def test_generate_vowel_humming_guide_and_bed_uses_vowel_lyrics_and_separates_stems(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp)
+            mix_wav = work_dir / "guide_mix.wav"
+            guide_stem = work_dir / "guide_vocal.wav"
+            inst_stem = work_dir / "guide_inst.wav"
+            for p in (mix_wav, guide_stem, inst_stem):
+                p.write_bytes(b"RIFF" + b"\x00" * 6000)
+
+            captured_reqs = []
+
+            def fake_exec(*, candidates, request_params, hf_token, work_dir):
+                captured_reqs.append(dict(request_params))
+                return mix_wav, candidates[0], {"seed": 7}
+
+            def fake_sep(path, *, work_dir, hf_timeout=25.0):
+                self.assertEqual(path, mix_wav)
+                return guide_stem, inst_stem, "demucs"
+
+            with patch("app.songs_studio._execute_single_chunk_with_failover", side_effect=fake_exec):
+                with patch("app.songs_studio.separate_song_vocals_and_instrumental", side_effect=fake_sep):
+                    out_guide, out_inst = songs_studio.generate_vowel_humming_guide_and_bed(
+                        candidates=["Sukhjitraja/ACE-Step"],
+                        caption="devotional bhajan harmonium tabla",
+                        vocal_style="Temple Devotional",
+                        music_style="harmonium, tanpura",
+                        vocal_mode="male",
+                        model="acestep-v15-turbo",
+                        duration_seconds=36.0,
+                        seed=123,
+                        hf_token=None,
+                        work_dir=work_dir,
+                    )
+
+            self.assertEqual(out_guide, guide_stem)
+            self.assertEqual(out_inst, inst_stem)
+            self.assertEqual(len(captured_reqs), 1)
+            self.assertEqual(captured_reqs[0]["lyrics"], songs_studio.VOWEL_HUMMING_GUIDE_LYRICS)
+            self.assertEqual(captured_reqs[0]["language"], "en")
+            self.assertIn("Aa aa aa, la la la", captured_reqs[0]["lyrics"])
+            self.assertIn("Aa aa aa, ra ma na", captured_reqs[0]["lyrics"])
+
+    def test_world_singing_pitch_transfer_and_native_hindi_pipeline_worker(self):
+        import math as _math
+        import types
+
+        class _FakeArray:
+            def __init__(self, data):
+                self._data = [float(v) for v in data]
+
+            def __len__(self):
+                return len(self._data)
+
+            def __iter__(self):
+                return iter(self._data)
+
+            def __getitem__(self, idx):
+                if isinstance(idx, _FakeArray):
+                    return _FakeArray([v for v, keep in zip(self._data, idx._data) if keep])
+                if isinstance(idx, list):
+                    return _FakeArray([self._data[i] for i in idx])
+                return self._data[idx]
+
+            def __gt__(self, other):
+                if isinstance(other, _FakeArray):
+                    return _FakeArray([1.0 if a > b else 0.0 for a, b in zip(self._data, other._data)])
+                return _FakeArray([1.0 if a > float(other) else 0.0 for a in self._data])
+
+            def __mul__(self, other):
+                val = float(other)
+                return _FakeArray([a * val for a in self._data])
+
+            def __rmul__(self, other):
+                return self.__mul__(other)
+
+            def mean(self, axis=None):
+                return self
+
+            def astype(self, _dtype):
+                return self
+
+        def _fake_median(arr):
+            vals = sorted(float(v) for v in arr)
+            if not vals:
+                return 0.0
+            mid = len(vals) // 2
+            return vals[mid]
+
+        def _fake_interp(x_new, xp, fp):
+            xp_list = [int(i) for i in xp]
+            fp_list = [float(v) for v in fp]
+            out = []
+            for x in x_new:
+                if x <= xp_list[0]:
+                    out.append(fp_list[0])
+                elif x >= xp_list[-1]:
+                    out.append(fp_list[-1])
+                else:
+                    lo = 0
+                    for k in range(len(xp_list) - 1):
+                        if xp_list[k] <= x <= xp_list[k + 1]:
+                            lo = k
+                            break
+                    x0, x1 = xp_list[lo], xp_list[lo + 1]
+                    t = (x - x0) / max(1e-9, float(x1 - x0))
+                    out.append(fp_list[lo] + t * (fp_list[lo + 1] - fp_list[lo]))
+            return _FakeArray(out)
+
+        fake_np = types.ModuleType("numpy")
+        fake_np.float64 = float
+        fake_np.ndarray = _FakeArray
+        fake_np.asarray = lambda data, dtype=None: _FakeArray(data)
+        fake_np.ascontiguousarray = lambda data, dtype=None: _FakeArray(data)
+        fake_np.flatnonzero = lambda cond: [i for i, v in enumerate(cond) if v]
+        fake_np.linspace = lambda a, b, n: [a + (b - a) * (i / max(1, n - 1)) for i in range(max(1, n))]
+        fake_np.interp = _fake_interp
+        fake_np.median = _fake_median
+        fake_np.sum = lambda cond: sum(1 for v in cond if v)
+        fake_np.max = lambda arr: max((abs(float(v)) for v in arr), default=0.0)
+        fake_np.abs = lambda arr: _FakeArray([abs(float(v)) for v in arr])
+        fake_np.where = lambda cond, x, y: _FakeArray([
+            float(xv) if c else (float(y) if isinstance(y, (int, float)) else float(y[i]))
+            for i, (c, xv) in enumerate(zip(cond, x))
+        ])
+
+        pw_calls = {"harvest": 0, "stonemask": 0, "cheaptrick": 0, "d4c": 0, "synthesize_f0s": []}
+        fake_pw = types.ModuleType("pyworld")
+
+        def _harvest(x, fs, f0_floor=75.0, f0_ceil=600.0, frame_period=5.0):
+            pw_calls["harvest"] += 1
+            n_frames = max(20, int(len(x) / max(1, int(fs * (frame_period / 1000.0)))))
+            t = [i * (frame_period / 1000.0) for i in range(n_frames)]
+            # Include unvoiced frames (0.0) at start/end and voiced frames in middle
+            f0 = [0.0 if i < 3 or i >= n_frames - 3 else 155.0 + (i % 7) * 4.0 for i in range(n_frames)]
+            return _FakeArray(f0), t
+
+        def _stonemask(x, f0, t, fs):
+            pw_calls["stonemask"] += 1
+            return f0
+
+        def _cheaptrick(x, f0, t, fs):
+            pw_calls["cheaptrick"] += 1
+            return [[1.0] * 8 for _ in range(len(f0))]
+
+        def _d4c(x, f0, t, fs):
+            pw_calls["d4c"] += 1
+            return [[0.1] * 8 for _ in range(len(f0))]
+
+        def _synthesize(f0, sp, ap, fs, frame_period=5.0):
+            pw_calls["synthesize_f0s"].append(list(f0))
+            total = max(int(fs * 0.4), len(f0) * max(1, int(fs * frame_period / 1000.0)))
+            return _FakeArray([0.45 * _math.sin(2.0 * _math.pi * 220.0 * (i / fs)) for i in range(total)])
+
+        fake_pw.harvest = _harvest
+        fake_pw.stonemask = _stonemask
+        fake_pw.cheaptrick = _cheaptrick
+        fake_pw.d4c = _d4c
+        fake_pw.synthesize = _synthesize
+
+        def _write_pcm16(path_str: str, samples, fs: int = 22050, subtype: str = "PCM_16"):
+            raw = b"".join(struct.pack("<h", max(-32768, min(32767, int(float(s) * 32767.0)))) for s in samples)
+            with wave.open(path_str, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(int(fs))
+                wf.writeframes(raw)
+
+        def _read_pcm16(path_str: str, dtype="float64", always_2d=True):
+            with wave.open(path_str, "rb") as wf:
+                fs = wf.getframerate()
+                raw = wf.readframes(wf.getnframes())
+            vals = [s / 32768.0 for (s,) in struct.iter_unpack("<h", raw)]
+            return _FakeArray(vals), fs
+
+        fake_sf = types.ModuleType("soundfile")
+        fake_sf.read = _read_pcm16
+        fake_sf.write = _write_pcm16
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp)
+            lead_wav = work_dir / "lead.wav"
+            guide_wav = work_dir / "guide.wav"
+            inst_wav = work_dir / "inst.wav"
+            samples = [0.4 * _math.sin(2.0 * _math.pi * 196.0 * (i / 22050.0)) for i in range(11025)]
+            _write_pcm16(str(lead_wav), samples, 22050)
+            _write_pcm16(str(guide_wav), samples, 22050)
+            _write_pcm16(str(inst_wav), samples, 22050)
+
+            with patch.dict(sys.modules, {"numpy": fake_np, "pyworld": fake_pw, "soundfile": fake_sf}):
+                # 1. Direct F0 extraction
+                f0_guide = songs_studio.extract_singing_f0_contour(guide_wav)
+                self.assertIsNotNone(f0_guide)
+                self.assertGreater(sum(1 for v in f0_guide if v > 0.0), 10)
+
+                # 2. Pitch transfer using extracted guide F0
+                out_guided = songs_studio.apply_world_singing_pitch_transfer(
+                    lead_wav,
+                    guide_vocal_path=guide_wav,
+                    output_dir=work_dir / "guided",
+                    vocal_mode="male",
+                    caption="Ram Chaupai",
+                )
+                self.assertTrue(out_guided.is_file())
+                self.assertNotEqual(out_guided, lead_wav)
+                guided_f0 = pw_calls["synthesize_f0s"][-1]
+                # Unvoiced edge frames must stay 0.0; middle voiced frames follow guide contour
+                self.assertEqual(guided_f0[0], 0.0)
+                self.assertGreater(guided_f0[10], 100.0)
+
+                # 3. Pitch transfer with guide_vocal_path=None falls back to Hindustani Raag F0 curve
+                with patch("app.songs_studio.build_hindustani_raag_f0_curve", wraps=songs_studio.build_hindustani_raag_f0_curve) as raag_spy:
+                    out_raag = songs_studio.apply_world_singing_pitch_transfer(
+                        lead_wav,
+                        guide_vocal_path=None,
+                        output_dir=work_dir / "raag",
+                        vocal_mode="female",
+                        caption="Krishna Aarti Yaman",
+                    )
+                    self.assertTrue(out_raag.is_file())
+                    self.assertEqual(raag_spy.call_count, 1)
+                self.assertGreaterEqual(pw_calls["cheaptrick"], 2)
+                self.assertGreaterEqual(pw_calls["d4c"], 2)
+
+                # 4. End-to-end _run_native_hindi_pipeline_worker orchestration
+                self._stop_native_vocal_patch()
+                self._stop_seed_vc_patch()
+                job_id = "job-native-world-test"
+                with songs_studio._JOBS_LOCK:
+                    songs_studio._SONGS_JOBS[job_id] = {"id": job_id, "status": "queued", "progress_message": ""}
+
+                converted_wav = work_dir / "seedvc_vocal.wav"
+                final_mp3 = work_dir / "final_bhajan.mp3"
+                _write_pcm16(str(converted_wav), samples, 22050)
+                final_mp3.write_bytes(b"ID3" + b"\x00" * 5000)
+
+                mix_calls = []
+
+                def fake_mix(v_path, i_path, *, output_dir, target_format="mp3", vocal_duration_seconds=None):
+                    mix_calls.append((v_path, i_path, target_format, vocal_duration_seconds))
+                    return final_mp3
+
+                with patch("app.songs_studio._measure_audio_duration_seconds", return_value=14.2):
+                    with patch("app.songs_studio.generate_vowel_humming_guide_and_bed", return_value=(guide_wav, inst_wav)) as guide_mock:
+                        with patch("app.songs_studio.apply_seed_vc_voice_conversion", return_value=converted_wav) as svc_mock:
+                            with patch("app.songs_studio.mix_vocal_over_instrumental", side_effect=fake_mix):
+                                songs_studio._run_native_hindi_pipeline_worker(
+                                    job_id,
+                                    lead_vocal_path=lead_wav,
+                                    lead_vocal_duration=14.2,
+                                    caption="Ram Chaupai harmonium dholak",
+                                    lyrics="[verse]\nबंदउँ गुरु पद कंज",
+                                    music_style="harmonium, dholak",
+                                    requested_duration=35.0,
+                                    target_format="mp3",
+                                    model="acestep-v15-turbo",
+                                    seed=42,
+                                    ref_audio="/tmp/awadhi_male.wav",
+                                    hf_token=None,
+                                    space_id="Sukhjitraja/ACE-Step",
+                                    cache_key="native-world-test",
+                                    engine="ai4bharat-indic",
+                                    vocal_mode="male",
+                                    vocal_style="Temple Bhajan",
+                                )
+
+                self.assertEqual(guide_mock.call_count, 1)
+                self.assertEqual(guide_mock.call_args.kwargs["vocal_mode"], "male")
+                self.assertEqual(guide_mock.call_args.kwargs["vocal_style"], "Temple Bhajan")
+                self.assertEqual(svc_mock.call_count, 1)
+                self.assertFalse(svc_mock.call_args.kwargs.get("isolate_stems", True))
+                self.assertEqual(len(mix_calls), 1)
+                self.assertEqual(mix_calls[0][0], converted_wav)
+                self.assertEqual(mix_calls[0][1], inst_wav)
+                self.assertEqual(mix_calls[0][3], 14.2)
+                with songs_studio._JOBS_LOCK:
+                    job = dict(songs_studio._SONGS_JOBS[job_id])
+                self.assertEqual(job["status"], "succeeded")
+                self.assertEqual(job["duration_seconds"], 17.7)
+                self.assertTrue(Path(job["audio_path"]).is_file())
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")

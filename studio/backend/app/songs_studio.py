@@ -14,6 +14,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -78,6 +79,7 @@ INSTRUMENTAL_ACCOMPANIMENT_PROMPT = (
     "harmonium melody, dholak Kaharwa rhythm, bronze manjeera, tanpura drone"
 )
 INSTRUMENTAL_ACCOMPANIMENT_LYRICS = "[inst]\n[instrumental]"
+VOWEL_HUMMING_GUIDE_LYRICS = "[intro]\n[verse]\nAa aa aa, la la la, aa aa aa\n[chorus]\nAa aa aa, ra ma na, aa aa aa"
 SHORT_INTRO_PICKUP_DIRECTIVE = "6-8 seconds soft harmonium, tanpura drone, and gentle dholak pickup before vocals enter cleanly on beat 1"
 HINDI_ARTICULATION_DIRECTIVE = "crisp, clear, unhurried Hindi syllable pronunciation, each word distinctly articulated"
 VOICE_CONTINUATION_PREFIX = (
@@ -3086,6 +3088,287 @@ def compose_instrumental_accompaniment_prompt(
     return prompt[:512]
 
 
+def _load_mono_wav_float64(
+    audio_path: Path,
+    *,
+    target_fs: int = 44100,
+    work_dir: Path | None = None,
+) -> tuple[Any, int] | None:
+    """Load an audio file as 1D contiguous float64 samples at target_fs for pyworld analysis."""
+    if not audio_path.is_file() or audio_path.stat().st_size == 0:
+        return None
+    try:
+        import numpy as np  # type: ignore
+    except ImportError:
+        return None
+
+    wav_src = audio_path
+    temp_wav: Path | None = None
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if ffmpeg_exe and audio_path.suffix.lower() != ".wav":
+        dest = (work_dir or audio_path.parent) / f"world-in-{uuid4().hex}.wav"
+        try:
+            proc = subprocess.run(
+                [ffmpeg_exe, "-y", "-i", str(audio_path), "-ar", str(target_fs), "-ac", "1", str(dest)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
+                wav_src = dest
+                temp_wav = dest
+        except Exception:
+            pass
+
+    try:
+        try:
+            import soundfile as sf  # type: ignore
+
+            data, fs = sf.read(str(wav_src), dtype="float64", always_2d=True)
+            mono = np.ascontiguousarray(data.mean(axis=1), dtype=np.float64)
+            return mono, int(fs)
+        except Exception:
+            if wav_src.suffix.lower() == ".wav":
+                with wave.open(str(wav_src), "rb") as wf:
+                    fs = wf.getframerate()
+                    ch = wf.getnchannels()
+                    width = wf.getsampwidth()
+                    raw = wf.readframes(wf.getnframes())
+                if width == 2 and raw:
+                    arr = np.frombuffer(raw[: (len(raw) // 2) * 2], dtype="<i2").astype(np.float64) / 32768.0
+                    if ch > 1:
+                        arr = arr[: (len(arr) // ch) * ch].reshape(-1, ch).mean(axis=1)
+                    return np.ascontiguousarray(arr, dtype=np.float64), int(fs)
+        return None
+    finally:
+        if temp_wav is not None:
+            temp_wav.unlink(missing_ok=True)
+
+
+def build_hindustani_raag_f0_curve(
+    num_frames: int,
+    *,
+    vocal_mode: str = "male",
+    caption: str = "",
+    frame_period_ms: float = 5.0,
+) -> Any:
+    """Generate a deterministic Raag Bhupali / Yaman devotional F0 contour with meend, gamak, and 5.2Hz vibrato."""
+    n = max(1, int(num_frames))
+    low_cap = (caption or "").lower()
+    use_yaman = any(tok in low_cap for tok in ("yaman", "kalyan", "evening", "aarti", "krishna", "radha"))
+    swaras = (
+        (0.9375, 1.0, 1.125, 1.25, 1.40625, 1.5, 1.25, 1.125, 1.0)
+        if use_yaman
+        else (1.0, 1.125, 1.25, 1.25, 1.5, 1.6667, 1.5, 1.25, 1.125, 1.0)
+    )
+    base_sa = 220.0 if vocal_mode == "female" else (164.81 if vocal_mode == "duet" else 130.81)
+    note_count = len(swaras)
+    frames_per_note = max(1.0, n / float(note_count))
+
+    vals: list[float] = []
+    for idx in range(n):
+        t_sec = idx * (frame_period_ms / 1000.0)
+        pos = idx / frames_per_note
+        note_idx = min(note_count - 1, int(pos))
+        frac = pos - note_idx
+        next_idx = min(note_count - 1, note_idx + 1)
+        cur_ratio = swaras[note_idx]
+        nxt_ratio = swaras[next_idx]
+        # Sustain first 65% of each note; glide smoothly (meend) across final 35%
+        if frac > 0.65 and note_idx < note_count - 1:
+            u = (frac - 0.65) / 0.35
+            smooth = u * u * (3.0 - 2.0 * u)
+            ratio = cur_ratio + (nxt_ratio - cur_ratio) * smooth
+            gamak = 1.0 + 0.010 * math.sin(2.0 * math.pi * 7.2 * t_sec)
+        else:
+            ratio = cur_ratio
+            gamak = 1.0
+        vibrato = 1.0 + 0.016 * math.sin(2.0 * math.pi * 5.2 * t_sec)
+        vals.append(base_sa * ratio * gamak * vibrato)
+
+    try:
+        import numpy as np  # type: ignore
+
+        return np.asarray(vals, dtype=np.float64)
+    except ImportError:
+        return vals
+
+
+def extract_singing_f0_contour(audio_path: Path) -> Any | None:
+    """Extract singing F0 pitch contour from guide audio using pyworld.harvest + pyworld.stonemask."""
+    try:
+        import numpy as np  # type: ignore
+        import pyworld as pw  # type: ignore
+    except ImportError:
+        return None
+
+    loaded = _load_mono_wav_float64(audio_path)
+    if loaded is None:
+        return None
+    x, fs = loaded
+    if len(x) < max(64, int(fs * 0.25)):
+        return None
+    try:
+        _f0, t = pw.harvest(x, fs, f0_floor=75.0, f0_ceil=600.0, frame_period=5.0)
+        f0 = pw.stonemask(x, _f0, t, fs)
+        if int(np.sum(f0 > 0.0)) < 10:
+            return None
+        return f0
+    except Exception:
+        return None
+
+
+def _world_vocoder_available() -> bool:
+    """Return True when numpy and pyworld can be imported for F0 singing pitch transfer."""
+    try:
+        import numpy  # type: ignore  # noqa: F401
+        import pyworld  # type: ignore  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def apply_world_singing_pitch_transfer(
+    vocal_path: Path,
+    *,
+    guide_vocal_path: Path | None = None,
+    output_dir: Path,
+    vocal_mode: str = "male",
+    caption: str = "",
+) -> Path:
+    """Transfer continuous singing F0 melody onto clean Hindi vocals via pyworld (preserving formants)."""
+    try:
+        import numpy as np  # type: ignore
+        import pyworld as pw  # type: ignore
+    except ImportError:
+        return vocal_path
+
+    loaded = _load_mono_wav_float64(vocal_path, work_dir=output_dir)
+    if loaded is None:
+        return vocal_path
+    x, fs = loaded
+
+    try:
+        _f0, t = pw.harvest(x, fs, f0_floor=75.0, f0_ceil=600.0, frame_period=5.0)
+        f0_src = pw.stonemask(x, _f0, t, fs)
+        sp = pw.cheaptrick(x, f0_src, t, fs)
+        ap = pw.d4c(x, f0_src, t, fs)
+    except Exception:
+        return vocal_path
+
+    n_frames = len(f0_src)
+    guide_f0 = extract_singing_f0_contour(guide_vocal_path) if guide_vocal_path is not None else None
+    melody_f0 = None
+
+    if guide_f0 is not None:
+        try:
+            voiced_idx = np.flatnonzero(guide_f0 > 0.0)
+            if len(voiced_idx) >= 8:
+                continuous = np.interp(
+                    np.linspace(0, len(guide_f0) - 1, n_frames),
+                    voiced_idx,
+                    guide_f0[voiced_idx],
+                )
+                med = float(np.median(continuous))
+                low_hz, high_hz = (185.0, 360.0) if vocal_mode == "female" else (105.0, 210.0)
+                while med > 0.0 and med < low_hz:
+                    continuous = continuous * 2.0
+                    med *= 2.0
+                while med > high_hz:
+                    continuous = continuous * 0.5
+                    med *= 0.5
+                melody_f0 = continuous
+        except Exception:
+            melody_f0 = None
+
+    if melody_f0 is None:
+        melody_f0 = build_hindustani_raag_f0_curve(
+            n_frames,
+            vocal_mode=vocal_mode,
+            caption=caption,
+            frame_period_ms=5.0,
+        )
+
+    target_f0 = np.where(f0_src > 0.0, melody_f0, 0.0).astype(np.float64)
+    try:
+        y_out = pw.synthesize(target_f0, sp, ap, fs, frame_period=5.0)
+    except Exception:
+        return vocal_path
+
+    peak = float(np.max(np.abs(y_out))) if len(y_out) > 0 else 0.0
+    if peak > 0.0:
+        y_out = y_out * (0.90 / peak)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out_wav = output_dir / f"world-singing-vocal-{uuid4().hex}.wav"
+    try:
+        import soundfile as sf  # type: ignore
+
+        sf.write(str(out_wav), y_out, fs, subtype="PCM_16")
+    except Exception:
+        try:
+            pcm = np.clip(y_out * 32767.0, -32768.0, 32767.0).astype("<i2").tobytes()
+            with wave.open(str(out_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(fs)
+                wf.writeframes(pcm)
+        except Exception:
+            return vocal_path
+
+    if _verify_non_silent_vocal_file(out_wav):
+        return out_wav
+    return vocal_path
+
+
+def generate_vowel_humming_guide_and_bed(
+    *,
+    candidates: list[str],
+    caption: str,
+    vocal_style: str | None,
+    music_style: str | None,
+    vocal_mode: str,
+    model: str,
+    duration_seconds: float,
+    seed: int,
+    hf_token: str | None,
+    work_dir: Path,
+) -> tuple[Path | None, Path | None]:
+    """Generate ACE-Step vowel humming melody guide and separate into (guide_vocal_stem, instrumental_stem)."""
+    if not candidates:
+        return None, None
+    req = {
+        "caption": caption,
+        "lyrics": VOWEL_HUMMING_GUIDE_LYRICS,
+        "duration_seconds": min(float(MAX_SINGLE_CHUNK_SECONDS), max(15.0, float(duration_seconds))),
+        "language": "en",
+        "model": model,
+        "vocal_style": vocal_style,
+        "vocal_direction": vocal_mode,
+        "music_style": music_style,
+        "audio_format": "wav",
+        "seed": seed,
+        "ref_audio": None,
+        "use_voice_continuation": False,
+    }
+    try:
+        guide_mix, _, _ = _execute_single_chunk_with_failover(
+            candidates=candidates,
+            request_params=req,
+            hf_token=hf_token,
+            work_dir=work_dir,
+        )
+    except Exception:
+        return None, None
+
+    vocal_stem, inst_stem, _ = separate_song_vocals_and_instrumental(
+        guide_mix,
+        work_dir=work_dir,
+        hf_timeout=25.0,
+    )
+    return vocal_stem, inst_stem
+
+
 def mix_vocal_over_instrumental(
     vocal_path: Path,
     instrumental_path: Path,
@@ -5105,13 +5388,70 @@ def _run_native_hindi_pipeline_worker(
     space_id: str | None,
     cache_key: str | None = None,
     engine: str = "acestep-v15",
+    vocal_mode: str = "male",
+    vocal_style: str | None = None,
 ) -> None:
-    """Run Native Hindi Lead Vocal -> optional Seed-VC (isolate_stems=False) -> [inst] Accompaniment -> Final Mix."""
+    """Run ACE-Step Vowel Guide -> pyworld WORLD F0 Pitch Transfer -> Seed-VC -> Mix & Outro Trim."""
     work_dir = lead_vocal_path.parent
     work_dir.mkdir(parents=True, exist_ok=True)
     vocal_path = lead_vocal_path
 
     try:
+        if not _verify_non_silent_vocal_file(vocal_path):
+            raise RuntimeError("Generated Hindi vocal track was silent or empty; refusing to return instrumental-only audio.")
+
+        exact_vocal_dur = _measure_audio_duration_seconds(
+            vocal_path,
+            fallback_lyrics=lyrics,
+            opening_offset=NATIVE_HINDI_OPENING_SILENCE_SEC,
+        )
+        inst_duration = max(15.0, min(600.0, max(float(requested_duration or 0.0), float(lead_vocal_duration or 0.0), exact_vocal_dur + 2.0)))
+
+        inst_candidates = songs_space_candidates(space_id, engine="acestep-v15")
+        inst_candidates = inst_candidates[: _effective_space_attempt_limit(inst_candidates)]
+        used_space = inst_candidates[0] if inst_candidates else "local-bhajan-synth"
+        guide_vocal_stem: Path | None = None
+        inst_path: Path | None = None
+
+        # Step 1: When pyworld is available, generate ACE-Step vowel humming guide & instrumental bed
+        world_ready = _world_vocoder_available()
+        if world_ready and inst_candidates:
+            with _JOBS_LOCK:
+                rec = _SONGS_JOBS.get(job_id)
+                if rec is not None:
+                    rec["status"] = "running"
+                    rec["progress_message"] = "Generating ACE-Step singing melody guide & temple accompaniment..."
+                    rec["updated_at"] = time.time()
+            guide_vocal_stem, inst_path = generate_vowel_humming_guide_and_bed(
+                candidates=inst_candidates,
+                caption=caption,
+                vocal_style=vocal_style,
+                music_style=music_style,
+                vocal_mode=vocal_mode,
+                model=model,
+                duration_seconds=inst_duration,
+                seed=seed,
+                hf_token=hf_token,
+                work_dir=work_dir,
+            )
+
+        # Step 2: Transfer continuous singing F0 melody (AI guide or Hindustani Raag Bhupali/Yaman) via pyworld
+        if world_ready:
+            with _JOBS_LOCK:
+                rec = _SONGS_JOBS.get(job_id)
+                if rec is not None:
+                    rec["status"] = "running"
+                    rec["progress_message"] = "Transferring continuous Hindustani raag F0 singing melody (pyworld)..."
+                    rec["updated_at"] = time.time()
+            vocal_path = apply_world_singing_pitch_transfer(
+                vocal_path,
+                guide_vocal_path=guide_vocal_stem,
+                output_dir=work_dir,
+                vocal_mode=vocal_mode,
+                caption=caption,
+            )
+
+        # Step 3: Optional Seed-VC saved voice preset timbre transfer (isolate_stems=False)
         if ref_audio:
             with _JOBS_LOCK:
                 rec = _SONGS_JOBS.get(job_id)
@@ -5121,7 +5461,7 @@ def _run_native_hindi_pipeline_worker(
                 rec["progress_message"] = "Converting Hindi vocal timbre with Seed-VC (preserving pronunciation)..."
                 rec["updated_at"] = time.time()
             converted_vocal = apply_seed_vc_voice_conversion(
-                lead_vocal_path,
+                vocal_path,
                 target_ref_audio=str(ref_audio),
                 output_dir=work_dir,
                 hf_token=hf_token,
@@ -5132,7 +5472,18 @@ def _run_native_hindi_pipeline_worker(
                 isolate_stems=False,
             )
             if _verify_non_silent_vocal_file(converted_vocal):
-                vocal_path = converted_vocal  # Keep verified non-silent Seed-VC vocal; else fall back to lead_vocal_path
+                vocal_path = converted_vocal  # Keep verified non-silent Seed-VC vocal; else fall back
+
+        if re.search(r"\[(?:chorus|mukhda)[^\]]*\]", lyrics or "", flags=re.IGNORECASE):
+            # Re-ensure temple chorus group shimmer if pyworld or Seed-VC produced mono output
+            chorused = _apply_devotional_singing_melody(
+                vocal_path,
+                output_dir=work_dir,
+                is_chorus=True,
+                phrase_pitch_ratio=1.0,
+            )
+            if _verify_non_silent_vocal_file(chorused):
+                vocal_path = chorused
 
         if not _verify_non_silent_vocal_file(vocal_path):
             raise RuntimeError("Generated Hindi vocal track was silent or empty; refusing to return instrumental-only audio.")
@@ -5144,22 +5495,17 @@ def _run_native_hindi_pipeline_worker(
         )
         inst_duration = max(15.0, min(600.0, max(float(requested_duration or 0.0), float(lead_vocal_duration or 0.0), exact_vocal_dur + 2.0)))
 
-        with _JOBS_LOCK:
-            rec = _SONGS_JOBS.get(job_id)
-            if rec is None:
-                return
-            rec["status"] = "running"
-            rec["duration_seconds"] = inst_duration
-            rec["progress_message"] = "Generating strictly instrumental Indian bhajan accompaniment..."
-            rec["updated_at"] = time.time()
+        if (inst_path is None or not inst_path.is_file() or inst_path.stat().st_size == 0) and inst_candidates:
+            with _JOBS_LOCK:
+                rec = _SONGS_JOBS.get(job_id)
+                if rec is None:
+                    return
+                rec["status"] = "running"
+                rec["duration_seconds"] = inst_duration
+                rec["progress_message"] = "Generating strictly instrumental Indian bhajan accompaniment..."
+                rec["updated_at"] = time.time()
 
-        inst_prompt = compose_instrumental_accompaniment_prompt(caption, music_style)
-        inst_candidates = songs_space_candidates(space_id, engine="acestep-v15")
-        inst_candidates = inst_candidates[: _effective_space_attempt_limit(inst_candidates)]
-        used_space = inst_candidates[0] if inst_candidates else "local-bhajan-synth"
-        inst_path: Path | None = None
-
-        if inst_candidates:
+            inst_prompt = compose_instrumental_accompaniment_prompt(caption, music_style)
             inst_request = {
                 "caption": inst_prompt,
                 "lyrics": INSTRUMENTAL_ACCOMPANIMENT_LYRICS,
@@ -5452,6 +5798,8 @@ def submit_hf_song_job(
                     "space_id": space_id,
                     "cache_key": cache_key,
                     "engine": resolved_engine,
+                    "vocal_mode": vocal_mode,
+                    "vocal_style": vocal_style,
                 },
                 daemon=True,
             )
