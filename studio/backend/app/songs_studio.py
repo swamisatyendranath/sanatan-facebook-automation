@@ -66,9 +66,15 @@ EDGE_TTS_HINDI_FEMALE_VOICE = "hi-IN-SwaraNeural"
 EDGE_TTS_GUIDE_RATE = "-12%"
 EDGE_TTS_GUIDE_PITCH = "-4Hz"
 VOICE_CONTINUATION_PREFIX = (
-    "continue the exact same Indian singer voice, authentic North Indian Hindi pronunciation, "
-    "Hindustani raga melody, and acoustic bhajan style"
+    "clone the exact Indian singer vocal timbre, Hindustani pronunciation, and gayaki "
+    "from the reference vocal track while generating fresh accompaniment"
 )
+VOCAL_SEPARATION_SPACES = (
+    "r3gm/Audio_separator",
+    "hugging-apps/bs-roformer-leap-audio-separator",
+    "TheStinger/UVR5_UI",
+)
+VOCAL_ISOLATION_FFMPEG_FILTER = "highpass=f=110,lowpass=f=7500,afftdn=nf=-22,dynaudnorm"
 BUILTIN_VOICE_PRESETS: list[dict[str, Any]] = [
     {
         "id": "preset:male",
@@ -1150,6 +1156,7 @@ def list_voice_presets() -> dict[str, Any]:
                     "name": str(item.get("name") or "Saved Indian Voice"),
                     "category": str(item.get("category") or "male"),
                     "duration_sec": item.get("duration_sec"),
+                    "vocal_isolated": bool(item.get("vocal_isolated", False)),
                     "created_at": item.get("created_at"),
                     "builtin": False,
                 })
@@ -1190,6 +1197,218 @@ def read_voice_preset_audio(preset_id: str) -> tuple[bytes, str] | None:
     return data, detect_audio_media_type(audio_path, fallback_format=audio_path.suffix.lstrip(".") or "mp3")
 
 
+def _vocal_separation_spaces() -> list[str]:
+    override = os.getenv("SONGS_VOCAL_SEPARATION_SPACES", "").strip()
+    if override:
+        return [s.strip() for s in override.split(",") if s.strip()]
+    return list(VOCAL_SEPARATION_SPACES)
+
+
+def _build_vocal_separation_call(api_info: dict[str, Any], src_path: Path) -> tuple[str, list[Any]] | None:
+    named = api_info.get("named_endpoints")
+    if not isinstance(named, dict):
+        return None
+    for ep_name in ("/sound_separate", "/separate", "/roformer_separator", "/mdxnet_separator", "/demucs_separator"):
+        ep = named.get(ep_name)
+        if not isinstance(ep, dict) or not isinstance(ep.get("parameters"), list):
+            continue
+        file_arg = _to_gradio_file_arg(str(src_path))
+        args: list[Any] = []
+        for param in ep["parameters"]:
+            if not isinstance(param, dict):
+                continue
+            pname = (param.get("parameter_name") or "").strip().lower()
+            label = (param.get("label") or "").strip().lower()
+            comp = (param.get("component") or "").strip().lower()
+            py_type = ((param.get("python_type") or {}).get("type") or "").lower()
+            enum_vals = _param_enum(param)
+            val = _param_default_value(param)
+
+            if pname in ("media_file", "audio_file", "audio", "input_audio") or comp in ("audio", "file") or "filepath" in py_type:
+                val = file_arg
+            elif pname == "stem" or label == "stem":
+                val = ["vocal"]
+            elif pname == "variant" or "variant" in label:
+                vocal_opts = [item for item in enum_vals if "vocal" in item.lower()]
+                val = vocal_opts[0] if vocal_opts else (val or "Standard — Vocals")
+            elif pname in ("model_key", "model") and enum_vals:
+                vocal_opts = [item for item in enum_vals if "vocal" in item.lower() or "bs-roformer" in item.lower()]
+                val = vocal_opts[0] if vocal_opts else enum_vals[0]
+            elif pname == "single_stem":
+                val = "Vocals"
+            elif pname == "out_format":
+                val = "wav" if (not enum_vals or "wav" in enum_vals) else enum_vals[0]
+            args.append(val)
+        return ep_name, args
+    return None
+
+
+def _extract_separated_vocal_path(result: Any) -> Path | None:
+    if isinstance(result, (str, Path, dict)):
+        p = _extract_filepath_from_item(result)
+        return Path(p) if p and Path(p).is_file() and Path(p).stat().st_size > 0 else None
+    if isinstance(result, (list, tuple)):
+        valid_paths: list[Path] = []
+        for item in result:
+            p = _extract_filepath_from_item(item)
+            if p and Path(p).is_file() and Path(p).stat().st_size > 0:
+                valid_paths.append(Path(p))
+        for p in valid_paths:
+            if "vocal" in p.name.lower() or "stem 1" in p.name.lower():
+                return p
+        if valid_paths:
+            return valid_paths[0]
+    return None
+
+
+def _separate_vocals_via_hf_spaces(
+    src_path: Path,
+    *,
+    timeout_seconds: float = 25.0,
+) -> tuple[Path | None, bool]:
+    """Attempt vocal separation on public HF Demucs/UVR Spaces across HF_TOKENS."""
+    if importlib.util.find_spec("gradio_client") is None:
+        return None, False
+
+    deadline = time.monotonic() + max(5.0, timeout_seconds)
+    spaces = _vocal_separation_spaces()
+    tokens = hf_tokens_list()
+    ordered_tokens = _ordered_indexed_tokens(tokens)
+
+    for space_id in spaces:
+        if time.monotonic() >= deadline:
+            break
+        for _, tok in ordered_tokens:
+            if time.monotonic() >= deadline:
+                break
+            client = None
+            try:
+                remaining = max(3.0, deadline - time.monotonic())
+                api_info = fetch_gradio_api_info(space_id=space_id, hf_token=tok, timeout=min(8.0, remaining))
+                built = _build_vocal_separation_call(api_info, src_path)
+                if built is None:
+                    break
+                ep_name, args = built
+                client = create_gradio_client(space_id=space_id, hf_token=tok)
+                job = client.submit(*args, api_name=ep_name)
+                while not job.done():
+                    if time.monotonic() >= deadline:
+                        try:
+                            job.cancel()
+                        except Exception:
+                            pass
+                        raise TimeoutError("Vocal separation Space timed out.")
+                    time.sleep(0.5)
+                result = job.result(timeout=0)
+                vocal_path = _extract_separated_vocal_path(result)
+                if vocal_path is not None:
+                    _record_token_event(tok, ok=True, space_id=space_id)
+                    return vocal_path, True
+                break
+            except Exception as exc:
+                err_str = str(exc)
+                if _is_quota_or_rate_limit_error(err_str):
+                    _record_token_event(tok, quota_error=err_str, space_id=space_id)
+                    continue
+                break
+            finally:
+                _close_client_safely(client)
+    return None, False
+
+
+def extract_clean_vocals_only(
+    input_path: Path,
+    *,
+    dest_stem_path: Path,
+    hf_timeout: float = 25.0,
+) -> tuple[Path | None, bool]:
+    """Isolate clean vocals via HF Demucs/UVR Space or local ffmpeg vocal filter and normalize mono 44.1kHz."""
+    ffmpeg_exe = _find_ffmpeg_exe()
+    trimmed_input = input_path
+    temp_trimmed: Path | None = None
+
+    try:
+        # Pre-trim to <= 30s before sending to HF separation so uploads stay fast.
+        if ffmpeg_exe and input_path.is_file():
+            temp_trimmed = Path(tempfile.gettempdir()) / f"voice-trim-{uuid4().hex}.wav"
+            trim_proc = subprocess.run(
+                [ffmpeg_exe, "-y", "-i", str(input_path), "-t", str(int(MAX_VOICE_PRESET_DURATION_SEC)), "-ar", "44100", "-ac", "1", str(temp_trimmed)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if trim_proc.returncode == 0 and temp_trimmed.is_file() and temp_trimmed.stat().st_size > 0:
+                trimmed_input = temp_trimmed
+
+        hf_vocal_path, hf_ok = _separate_vocals_via_hf_spaces(trimmed_input, timeout_seconds=hf_timeout)
+        vocal_source = hf_vocal_path if (hf_ok and hf_vocal_path is not None) else trimmed_input
+
+        if ffmpeg_exe:
+            normalized_mp3 = dest_stem_path.with_suffix(".mp3")
+            af_filter = (
+                "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=7"
+                if hf_ok
+                else VOCAL_ISOLATION_FFMPEG_FILTER
+            )
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-i",
+                str(vocal_source),
+                "-t",
+                str(int(MAX_VOICE_PRESET_DURATION_SEC)),
+                "-ar",
+                "44100",
+                "-ac",
+                "1",
+                "-af",
+                af_filter,
+                "-acodec",
+                "libmp3lame",
+                "-b:a",
+                "192k",
+                str(normalized_mp3),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            if proc.returncode == 0 and normalized_mp3.is_file() and normalized_mp3.stat().st_size > 0:
+                return normalized_mp3, True
+            if not hf_ok:
+                # Fallback if afftdn filter is absent in minimal ffmpeg builds.
+                basic_cmd = [
+                    ffmpeg_exe,
+                    "-y",
+                    "-i",
+                    str(vocal_source),
+                    "-t",
+                    str(int(MAX_VOICE_PRESET_DURATION_SEC)),
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "1",
+                    "-af",
+                    "highpass=f=110,lowpass=f=7500,dynaudnorm",
+                    "-acodec",
+                    "libmp3lame",
+                    "-b:a",
+                    "192k",
+                    str(normalized_mp3),
+                ]
+                proc2 = subprocess.run(basic_cmd, capture_output=True, text=True, timeout=120)
+                if proc2.returncode == 0 and normalized_mp3.is_file() and normalized_mp3.stat().st_size > 0:
+                    return normalized_mp3, True
+
+        if hf_ok and hf_vocal_path is not None and hf_vocal_path.is_file():
+            ext = hf_vocal_path.suffix.lstrip(".") or "wav"
+            out_path = dest_stem_path.with_suffix(f".{ext}")
+            shutil.copy2(hf_vocal_path, out_path)
+            return out_path, True
+
+        return None, False
+    finally:
+        if temp_trimmed is not None:
+            temp_trimmed.unlink(missing_ok=True)
+
+
 def save_voice_preset(
     *,
     name: str,
@@ -1198,7 +1417,7 @@ def save_voice_preset(
     raw_bytes: bytes | None = None,
     filename: str = "",
 ) -> dict[str, Any]:
-    """Normalize (<=30s, 44.1kHz, clean highpass/loudnorm via ffmpeg) and persist a custom singer preset."""
+    """Isolate clean vocals (HF Demucs/UVR or ffmpeg), normalize mono 44.1kHz <=30s, and persist preset."""
     clean_name = " ".join((name or "").split()).strip()[:80]
     if not clean_name:
         raise ValueError("Enter a preset name (e.g. Awadhi Kirtan Male 1).")
@@ -1219,35 +1438,16 @@ def save_voice_preset(
     src_tmp = Path(tempfile.gettempdir()) / f"voice-upload-{uuid4().hex}.{src_ext}"
     src_tmp.write_bytes(raw_data)
     final_path: Path | None = None
+    vocal_isolated = False
     duration_sec = 0.0
     try:
-        if ffmpeg_exe:
-            normalized_mp3 = base_dir / f"{preset_id}.mp3"
-            cmd = [
-                ffmpeg_exe,
-                "-y",
-                "-i",
-                str(src_tmp),
-                "-t",
-                str(int(MAX_VOICE_PRESET_DURATION_SEC)),
-                "-ar",
-                "44100",
-                "-ac",
-                "2",
-                "-af",
-                "highpass=f=60,loudnorm=I=-16:TP=-1.5:LRA=7",
-                "-acodec",
-                "libmp3lame",
-                "-b:a",
-                "192k",
-                str(normalized_mp3),
-            ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-            if proc.returncode == 0 and normalized_mp3.is_file() and normalized_mp3.stat().st_size > 0:
-                final_path = normalized_mp3
-                duration_sec = _probe_audio_duration_sec(normalized_mp3, ffmpeg_exe=ffmpeg_exe)
-
-        if final_path is None:
+        final_path, vocal_isolated = extract_clean_vocals_only(
+            src_tmp,
+            dest_stem_path=base_dir / preset_id,
+        )
+        if final_path is not None and final_path.is_file() and final_path.stat().st_size > 0:
+            duration_sec = _probe_audio_duration_sec(final_path, ffmpeg_exe=ffmpeg_exe)
+        else:
             fallback_path = base_dir / f"{preset_id}.{src_ext}"
             fallback_path.write_bytes(raw_data)
             final_path = fallback_path
@@ -1261,6 +1461,7 @@ def save_voice_preset(
         "category": clean_category,
         "filename": final_path.name,
         "duration_sec": duration_sec,
+        "vocal_isolated": bool(vocal_isolated),
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "builtin": False,
     }

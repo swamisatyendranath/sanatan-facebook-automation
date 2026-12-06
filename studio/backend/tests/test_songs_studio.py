@@ -247,10 +247,20 @@ class SongsStudioUnitTests(unittest.TestCase):
         self._guide_patch_active = True
         self.addCleanup(self._stop_guide_patch)
 
+        self._sep_patch = patch("app.songs_studio._separate_vocals_via_hf_spaces", return_value=(None, False))
+        self._sep_patch.start()
+        self._sep_patch_active = True
+        self.addCleanup(self._stop_sep_patch)
+
     def _stop_guide_patch(self):
         if getattr(self, "_guide_patch_active", False):
             self._guide_patch.stop()
             self._guide_patch_active = False
+
+    def _stop_sep_patch(self):
+        if getattr(self, "_sep_patch_active", False):
+            self._sep_patch.stop()
+            self._sep_patch_active = False
 
     def test_fetch_gradio_api_info_passes_hf_token_only_when_set(self):
         captured_headers = []
@@ -1504,8 +1514,11 @@ class SongsStudioUnitTests(unittest.TestCase):
                 self.assertTrue(preset_id.startswith("voice-awadhi-kirtan-male-1-"))
                 self.assertEqual(saved_preset["category"], "male")
                 self.assertEqual(saved_preset["duration_sec"], 18.5)
+                self.assertTrue(saved_preset["vocal_isolated"])
+                self.assertTrue(created["saved"][0]["vocal_isolated"])
                 self.assertEqual(len(created["saved"]), 1)
-                self.assertTrue(any("-t" in cmd and "30" in cmd and "44100" in cmd for cmd in ffmpeg_calls))
+                self.assertTrue(any("-t" in cmd and "30" in cmd and "44100" in cmd and "-ac" in cmd and "1" in cmd for cmd in ffmpeg_calls))
+                self.assertTrue(any(songs_studio.VOCAL_ISOLATION_FFMPEG_FILTER in " ".join(cmd) for cmd in ffmpeg_calls))
                 self.assertTrue(any(method == "PUT" and "presets.json" in url for method, url, _ in github_calls))
 
                 # Preview read works
@@ -1513,7 +1526,11 @@ class SongsStudioUnitTests(unittest.TestCase):
                 self.assertEqual(media_type, "audio/mpeg")
                 self.assertTrue(preview_data.startswith(b"ID3"))
 
-                # Selecting saved preset passes normalized file AND continuation prompt in both ACE-Step 1.5 & DiffRhythm
+                # Selecting saved preset passes normalized file AND pure vocal continuation prompt
+                self.assertEqual(
+                    songs_studio.VOICE_CONTINUATION_PREFIX,
+                    "clone the exact Indian singer vocal timbre, Hindustani pronunciation, and gayaki from the reference vocal track while generating fresh accompaniment",
+                )
                 acestep_info = _sample_gradio_api_info()
                 acestep_args, acestep_meta = songs_studio.build_generation_args(
                     acestep_info,
@@ -1570,6 +1587,78 @@ class SongsStudioUnitTests(unittest.TestCase):
                 self.assertEqual(after_del["saved"], [])
                 self.assertFalse((bank_dir / f"{preset_id}.mp3").exists())
                 self.assertTrue(any(method == "DELETE" for method, _, _ in github_calls))
+
+    def test_extract_clean_vocals_hf_demucs_rotation_and_ffmpeg_vocal_filter_fallback(self):
+        self._stop_sep_patch()
+        audio_sep_info = {
+            "named_endpoints": {
+                "/sound_separate": {
+                    "parameters": [
+                        {"label": "Audio file", "parameter_name": "media_file", "python_type": {"type": "filepath"}, "component": "File"},
+                        {"label": "Stem", "parameter_name": "stem", "python_type": {"type": "list[Literal['vocal', 'background']]"}, "parameter_default": ["vocal"], "component": "CheckboxGroup"},
+                    ],
+                    "returns": [{"label": "Result", "component": "File"}],
+                }
+            }
+        }
+        seen_tokens = []
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            src_wav = tmp / "input_song.wav"
+            with wave.open(str(src_wav), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(22050)
+                wf.writeframes(struct.pack("<hh", 500, 500) * 22050)
+            separated_vocal = tmp / "separated_vocal.wav"
+            separated_vocal.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+
+            class FakeSepJob:
+                def __init__(self, tok):
+                    self.tok = tok
+
+                def done(self):
+                    return True
+
+                def result(self, timeout=None):
+                    if self.tok == "hf_sep1":
+                        raise RuntimeError("You have exceeded your ZeroGPU runs limit.")
+                    return str(separated_vocal)
+
+            class FakeClient:
+                def __init__(self, src, token=None, hf_token=None, **kwargs):
+                    self.tok = token or hf_token
+                    seen_tokens.append(self.tok)
+
+                def submit(self, *args, api_name=None):
+                    return FakeSepJob(self.tok)
+
+                def close(self):
+                    pass
+
+            ffmpeg_cmds = []
+
+            def fake_ffmpeg(cmd, capture_output=True, text=True, timeout=120):
+                ffmpeg_cmds.append(cmd)
+                Path(cmd[-1]).write_bytes(b"ID3\x03\x00mono-vocal-mp3")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.dict(os.environ, {"HF_TOKENS": "hf_sep1,hf_sep2", "SONGS_VOCAL_SEPARATION_SPACES": "r3gm/Audio_separator"}, clear=False):
+                with patch("app.songs_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                    with patch("app.songs_studio.subprocess.run", side_effect=fake_ffmpeg):
+                        with patch("app.songs_studio.fetch_gradio_api_info", return_value=audio_sep_info):
+                            with patch("gradio_client.Client", FakeClient):
+                                out_path, isolated = songs_studio.extract_clean_vocals_only(
+                                    src_wav,
+                                    dest_stem_path=tmp / "voice_out",
+                                )
+
+            self.assertEqual(seen_tokens, ["hf_sep1", "hf_sep2"])
+            self.assertTrue(isolated)
+            self.assertTrue(out_path and out_path.is_file())
+            self.assertTrue(any("-ac" in c and "1" in c and "-ar" in c and "44100" in c for c in ffmpeg_cmds))
+            self.assertFalse(any(songs_studio.VOCAL_ISOLATION_FFMPEG_FILTER in " ".join(c) for c in ffmpeg_cmds))
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
