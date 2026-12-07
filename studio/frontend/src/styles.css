@@ -407,3 +407,62 @@
 .song-history-meta span{color:#a99a80;font-size:10px}
 @media(max-width:900px){.song-fields{grid-template-columns:1fr}}
 @media(max-width:650px){.song-fields{gap:14px}.song-studio .voice-controls{grid-template-columns:1fr}}
+
+
+/* Visual & Animation Studio + Storyboard Inline Upgrades */
+.visual-studio-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.95fr);gap:18px;align-items:start}
+.visual-form-panel,.visual-preview-panel,.vs-animation-panel{min-width:0}
+.style-preset-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-bottom:18px}
+.style-preset-card{display:flex;flex-direction:column;gap:4px;padding:10px;background:#0e0e12;border:1px solid #343238;border-radius:9px;color:#eee;text-align:left;transition:border-color .2s,background .2s}
+.style-preset-card strong{font-size:10px;color:#e6d7ba}
+.style-preset-card small{font-size:8px;color:#918b94;line-height:1.35}
+.style-preset-card.selected{border-color:#c9a45c;background:#231c12;box-shadow:0 0 0 1px #c9a45c44}
+.ratio-pill-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+.vs-prompt-textarea{height:110px;min-height:92px}
+.vs-motion-textarea{height:82px;min-height:70px;margin-bottom:14px}
+.vs-enhance-note{margin:-12px 0 14px;padding:7px 10px;border-radius:7px;background:#181510;border:1px solid #493b26}
+.vs-sliders{margin:2px 0 12px}
+.vs-seed-row,.vs-fps-seed-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.vs-seed-check{margin:0!important}
+.vs-seed-input{width:130px;height:36px;margin-bottom:0!important}
+.vs-file-drop{margin-bottom:12px}
+.vs-ref-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:16px}
+.vs-ref-card{display:flex;align-items:center;gap:8px;padding:7px;border:1px solid #343238;border-radius:8px;background:#0e0e12}
+.vs-ref-card img{width:38px;height:38px;object-fit:cover;border-radius:6px;flex-shrink:0}
+.vs-ref-card input{flex:1;min-width:0;height:30px;background:#151519;border:1px solid #343238;border-radius:6px;padding:0 7px;color:#eee;font-size:10px}
+.vs-main-preview,.vs-anim-preview{max-height:480px}
+.vs-result-meta{display:grid;gap:4px;margin-top:11px;font-size:10px}
+.vs-result-meta strong{color:#e6c989}
+.vs-result-meta span{color:#9a9490;font-size:9px}
+.vs-action-row{margin-top:12px}
+.vs-action-row .primary-btn,.vs-action-row .secondary-btn{flex:1 1 auto}
+.vs-empty-preview{margin-top:8px;padding:42px 18px}
+.vs-gallery-block{margin-top:20px}
+.vs-gallery-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px;margin-top:8px}
+.vs-gallery-item{border:1px solid #2e2c32;border-radius:9px;background:#0e0e12;overflow:hidden}
+.vs-gallery-item.selected{border-color:#c9a45c;box-shadow:0 0 0 1px #c9a45c55}
+.vs-gallery-thumb-btn{display:block;width:100%;padding:0;border:0;background:transparent}
+.vs-gallery-thumb-btn img{display:block;width:100%;height:96px;object-fit:cover}
+.vs-gallery-foot{display:flex;align-items:center;justify-content:space-between;padding:5px 7px;font-size:8px;color:#9f9890}
+.vs-animation-panel{margin-top:22px}
+.vs-anim-grid{display:grid;grid-template-columns:minmax(220px,.85fr) minmax(0,1.35fr);gap:18px;align-items:start}
+.vs-job-status{align-items:center}
+.vs-job-status>div{display:grid;gap:3px}
+.vs-job-status small{color:#9e9588;font-size:9px}
+
+/* Storyboard inline upgrades */
+.vs-inline-select{display:inline-flex;align-items:center;gap:8px;font-size:10px;color:#c9bda9}
+.vs-inline-select select,.scene-mini-controls select{height:34px;background:#0d0d10;border:1px solid #493b26;border-radius:7px;padding:0 8px;color:#eee9df;font-size:10px}
+.scene-image-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.scene-mini-controls{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0}
+.scene-mini-controls label{display:flex;flex-direction:column;gap:4px;margin:0!important;font-size:8px}
+.scene-inline-textarea{width:100%;background:#0e0e12;border:1px solid #35333a;border-radius:8px;padding:8px 10px;color:#e8e2d7;font:11px/1.55 'DM Sans',sans-serif;resize:vertical}
+.scene-inline-textarea:focus{outline:none;border-color:#c9a45c}
+
+@media(max-width:900px){
+  .visual-studio-grid,.vs-anim-grid{grid-template-columns:1fr}
+  .style-preset-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:650px){
+  .style-preset-grid,.vs-ref-grid,.scene-mini-controls{grid-template-columns:1fr}
+}

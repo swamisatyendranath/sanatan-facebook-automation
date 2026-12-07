@@ -2,11 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import VoiceoverStudio from "./VoiceoverStudio.jsx";
 import SoundEffectsPanel from "./SoundEffectsPanel.jsx";
 import SongsStudio from "./SongsStudio.jsx";
-import { studioFetch } from "./studioApi.js";
+import VisualAnimationStudio from "./VisualAnimationStudio.jsx";
+import {
+  CAMERA_MOTION_OPTIONS,
+  IMAGE_STYLE_PRESETS,
+  resizeImageDataUrl,
+  studioFetch,
+  submitAndPollAnimationJob,
+} from "./studioApi.js";
 import {
   ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
-  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2
+  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -139,10 +146,15 @@ function App() {
   const [sceneImages, setSceneImages] = useState({});
   const [animatedClips, setAnimatedClips] = useState({});
   const [animationBusy, setAnimationBusy] = useState("");
+  const [animationStatusText, setAnimationStatusText] = useState("");
   const [animationError, setAnimationError] = useState("");
   const [imageBusy, setImageBusy] = useState("");
+  const [sceneEnhanceBusy, setSceneEnhanceBusy] = useState("");
+  const [sceneUpscaleBusy, setSceneUpscaleBusy] = useState("");
+  const [defaultSceneStyle, setDefaultSceneStyle] = useState("photorealistic_mythology");
   const [characterSheetBusy, setCharacterSheetBusy] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+  const [mediaStatus, setMediaStatus] = useState(null);
   const [imageServiceConfigured, setImageServiceConfigured] = useState(null);
   const [referenceImageServiceConfigured, setReferenceImageServiceConfigured] = useState(false);
   const [imageError, setImageError] = useState("");
@@ -201,7 +213,15 @@ function App() {
       const data = await response.json();
       setProjects(data.projects || []);
       setApiState("online");
-      try { const statusResponse = await studioFetch(API + "/api/media/status"); if (statusResponse.ok) { const mediaStatus = await statusResponse.json(); setImageServiceConfigured(mediaStatus.image_generation_configured === true); setReferenceImageServiceConfigured(mediaStatus.reference_image_generation_configured === true); } } catch { setImageServiceConfigured(false); }
+      try {
+        const statusResponse = await studioFetch(API + "/api/media/status");
+        if (statusResponse.ok) {
+          const ms = await statusResponse.json();
+          setMediaStatus(ms);
+          setImageServiceConfigured(ms.image_generation_configured === true);
+          setReferenceImageServiceConfigured(ms.reference_image_generation_configured === true);
+        }
+      } catch { setImageServiceConfigured(false); }
     } catch {
       setApiState("offline");
     }
@@ -243,22 +263,69 @@ function App() {
     finally { setPlanBusy(false); }
   }
   async function makeCharacterReferenceImage(imageUrl) {
-    const image = await new Promise((resolve, reject) => {
-      const element = new window.Image();
-      element.onload = () => resolve(element);
-      element.onerror = () => reject(new Error("Could not prepare the character reference image."));
-      element.src = imageUrl;
+    return resizeImageDataUrl(imageUrl, 448, 0.86);
+  }
+
+  function updateSceneField(sceneNumber, field, value) {
+    setSelectedPlan(curr => {
+      if (!curr?.scenes) return curr;
+      return {
+        ...curr,
+        scenes: curr.scenes.map(sc =>
+          Number(sc.scene_number) === Number(sceneNumber) ? { ...sc, [field]: value } : sc
+        ),
+      };
     });
-    const canvas = document.createElement("canvas");
-    canvas.width = 448; canvas.height = 448;
-    const context = canvas.getContext("2d");
-    context.fillStyle = "#171717";
-    context.fillRect(0, 0, 448, 448);
-    const scale = Math.min(416 / image.width, 416 / image.height);
-    const width = Math.round(image.width * scale);
-    const height = Math.round(image.height * scale);
-    context.drawImage(image, (448 - width) / 2, (448 - height) / 2, width, height);
-    return canvas.toDataURL("image/jpeg", 0.86);
+  }
+
+  async function enhanceScenePrompt(scene) {
+    if (!scene?.visual_prompt || sceneEnhanceBusy) return;
+    const key = String(scene.scene_number);
+    setSceneEnhanceBusy(key);
+    setImageError("");
+    try {
+      const response = await studioFetch(`${API}/api/studio/images/enhance-prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: scene.visual_prompt,
+          style_preset: scene.style_preset || defaultSceneStyle,
+          aspect_ratio: selectedProject?.format === "reel" ? "9:16" : "16:9",
+          language: selectedProject?.language || "Hindi",
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Could not enhance scene prompt.");
+      if (data.enhanced_prompt) updateSceneField(scene.scene_number, "visual_prompt", data.enhanced_prompt);
+    } catch (error) {
+      setImageError(error.message || "Scene prompt enhancement failed.");
+    } finally {
+      setSceneEnhanceBusy("");
+    }
+  }
+
+  async function upscaleSceneImage(scene) {
+    const key = String(scene.scene_number);
+    const existing = sceneImages[key];
+    if (!selectedProject || !existing || sceneUpscaleBusy) return;
+    setSceneUpscaleBusy(key);
+    setImageError("");
+    try {
+      const response = await studioFetch(`${API}/api/studio/images/upscale`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image_data: existing, scale: 2 }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Upscale failed.");
+      const upscaledUrl = `data:${data.mime_type || "image/png"};base64,${data.image_data}`;
+      setSceneImages(current => ({ ...current, [key]: upscaledUrl }));
+      try { await saveSceneImage(selectedProject.id, key, upscaledUrl); } catch { /* ignore storage quota */ }
+    } catch (error) {
+      setImageError(error.message || "Could not upscale scene image.");
+    } finally {
+      setSceneUpscaleBusy("");
+    }
   }
 
   function characterIdentityText(character) {
@@ -315,9 +382,10 @@ function App() {
       const identityDirection = continuity
         ? `CANONICAL CHARACTER IDENTITY — keep face, complexion, hair, costume, jewellery and sacred attributes unchanged: ${continuity.slice(0, 520)}`
         : "";
-      const prompt = [sceneDirection, identityDirection,
-        "Photorealistic live-action Indian mythological feature-film still; one clear cinematic frame, physically real costume and set, accurate traditional iconography, no illustration or cartoon, no text."
-      ].filter(Boolean).join("\n\n").slice(0, 1500);
+      const prompt = [sceneDirection, identityDirection]
+        .filter(Boolean)
+        .join("\n\n")
+        .slice(0, 2200);
       const referenceImages = referenceImageServiceConfigured
         ? characters.map(character => availableImages[`character-reference:${character.character_id}`]).filter(Boolean).slice(0, 4)
         : [];
@@ -327,8 +395,10 @@ function App() {
         body: JSON.stringify({
           prompt,
           aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9",
+          style_preset: scene.style_preset || defaultSceneStyle,
           reference_images: referenceImages,
-          reference_labels: referenceImageServiceConfigured ? characters.slice(0, 4).map(character => character.display_name) : []
+          reference_labels: referenceImageServiceConfigured ? characters.slice(0, 4).map(character => character.display_name) : [],
+          reference_weight: 0.75
         })
       });
       const data = await response.json();
@@ -372,27 +442,35 @@ function App() {
   async function animateScene(scene) {
     if (!selectedProject || !scene?.animation_prompt || !sceneImages[String(scene.scene_number)]) return;
     const sceneNumber = String(scene.scene_number);
-    setAnimationBusy(sceneNumber); setAnimationError("");
+    setAnimationBusy(sceneNumber);
+    setAnimationStatusText("Queueing ZeroGPU animation job...");
+    setAnimationError("");
     try {
-      const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const requestedDur = Math.max(2.0, Math.min(6.0, Number(scene.anim_duration_seconds) || 4.0));
+      const data = await submitAndPollAnimationJob(
+        `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
+        {
           image_data: sceneImages[sceneNumber],
-          motion_prompt: `${scene.animation_prompt}. Create one continuous clearly readable action for the full shot: the subject must visibly move throughout the clip, with a deliberate beginning, middle and end; include natural body movement, cloth/hair movement and environmental motion. Use a slow controlled cinematic camera push-in or tracking move. Preserve the exact face, costume and anatomy. No static freeze, no tiny idle motion, no sudden cuts, no morphing.`,
-          duration_seconds: 5,
+          motion_prompt: `${scene.animation_prompt}. Preserve exact character face, costume and sacred attributes with smooth natural motion.`,
+          camera_motion: scene.camera_motion || "dolly_push_in",
+          duration_seconds: requestedDur,
+          fps: Number(scene.anim_fps) || 24,
+          motion_strength: Number(scene.motion_strength) || 0.65,
           seed: 42
-        })
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "AI animation could not be generated.");
-      const videoUrl = `data:${data.mime_type};base64,${data.video_data}`;
+        },
+        API,
+        jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Animating...")
+      );
+      const videoUrl = `data:${data.mime_type || "video/mp4"};base64,${data.video_data}`;
       const record = { dataUrl: videoUrl, metadata: { provider: data.provider, model: data.model, duration_seconds: data.duration_seconds, fps: data.fps, resolution_note: data.resolution_note } };
       await saveSceneVideo(selectedProject.id, sceneNumber, videoUrl, record.metadata);
       setAnimatedClips(current => ({ ...current, [sceneNumber]: record }));
     } catch (error) {
       setAnimationError(error.message || "The free AI video queue is unavailable. Your still image is safe.");
-    } finally { setAnimationBusy(""); }
+    } finally {
+      setAnimationBusy("");
+      setAnimationStatusText("");
+    }
   }
 
   function downloadAnimatedClip(sceneNumber) {
@@ -419,24 +497,53 @@ function App() {
   }
   function downloadVoiceover() { if (!voiceoverUrl) return; const link = document.createElement("a"); link.href = voiceoverUrl; link.download = `${downloadSlug(selectedProject?.title, "sanatan-narration")}_narration_${downloadStamp()}.wav`; document.body.appendChild(link); link.click(); link.remove(); }
   async function renderCinematicDraft() {
-    const scenes = (selectedPlan?.scenes || []).filter(scene => sceneImages[String(scene.scene_number)]);
-    if (!scenes.length) { setRenderError("Generate at least one scene image before rendering."); return; }
+    const scenes = (selectedPlan?.scenes || []).filter(scene => {
+      const num = String(scene.scene_number);
+      return Boolean(animatedClips[num]?.dataUrl || sceneImages[num]);
+    });
+    if (!scenes.length) { setRenderError("Generate at least one scene image or AI animation before rendering."); return; }
     if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { setRenderError("This browser does not support video export. Try the latest Chrome on desktop."); return; }
     setRenderBusy(true); setRenderProgress(0); setRenderError("");
     let stream;
+    const videoElementsToCleanup = [];
     try {
       const width = selectedProject.format === "reel" ? 720 : 1280;
       const height = selectedProject.format === "reel" ? 1280 : 720;
       const canvas = document.createElement("canvas");
       canvas.width = width; canvas.height = height;
       const ctx = canvas.getContext("2d");
-      const loaded = await Promise.all(scenes.map(scene => {
-        return new Promise((resolve, reject) => {
-          const img = new window.Image();
-          img.onload = () => resolve({ scene, img });
-          img.onerror = () => reject(new Error("A scene image could not be loaded."));
-          img.src = sceneImages[String(scene.scene_number)];
-        });
+      const loaded = await Promise.all(scenes.map(async scene => {
+        const key = String(scene.scene_number);
+        let img = null;
+        if (sceneImages[key]) {
+          img = await new Promise((resolve, reject) => {
+            const el = new window.Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error("A scene image could not be loaded."));
+            el.src = sceneImages[key];
+          });
+        }
+        let video = null;
+        if (animatedClips[key]?.dataUrl) {
+          video = await new Promise(resolve => {
+            const vid = document.createElement("video");
+            vid.muted = true;
+            vid.playsInline = true;
+            vid.loop = true;
+            vid.preload = "auto";
+            let settled = false;
+            const done = result => {
+              if (!settled) { settled = true; resolve(result); }
+            };
+            vid.onloadeddata = () => done(vid);
+            vid.onerror = () => done(null);
+            window.setTimeout(() => done(vid.readyState >= 2 ? vid : null), 5000);
+            vid.src = animatedClips[key].dataUrl;
+            vid.load();
+          });
+          if (video) videoElementsToCleanup.push(video);
+        }
+        return { scene, img, video };
       }));
       const mimeType = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(type => MediaRecorder.isTypeSupported(type));
       if (!mimeType) throw new Error("This browser has no supported WebM video encoder.");
@@ -488,17 +595,36 @@ function App() {
         }
       }
       if (audioElement && audioContext) await audioElement.play();
-      const sceneMs = Math.max(2400, ((audioElement?.duration || 0) * 1000) / loaded.length);
+      const plannedWeights = loaded.map(entry => Math.max(2.4, Number(entry.scene.duration_seconds) || 4));
+      const weightSum = plannedWeights.reduce((acc, v) => acc + v, 0) || loaded.length;
+      const totalMs = audioElement?.duration && Number.isFinite(audioElement.duration)
+        ? Math.max(loaded.length * 2400, audioElement.duration * 1000)
+        : weightSum * 1000;
       for (let index = 0; index < loaded.length; index++) {
-        const img = loaded[index].img;
+        const entry = loaded[index];
+        const sceneMs = Math.max(2400, (totalMs * plannedWeights[index]) / weightSum);
+        if (entry.video) {
+          entry.video.currentTime = 0;
+          await entry.video.play().catch(() => {});
+        }
         const start = performance.now();
         while (performance.now() - start < sceneMs) {
           const t = Math.min(1, (performance.now() - start) / sceneMs);
-          const scale = Math.max(width / img.width, height / img.height) * (1.02 + 0.08 * t);
-          const dw = img.width * scale, dh = img.height * scale;
           ctx.fillStyle = "#080707"; ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, (width - dw) / 2 - (t - 0.5) * 24, (height - dh) / 2, dw, dh);
-          const sceneText = String(loaded[index].scene.on_screen_text || "").trim();
+          if (entry.video && entry.video.readyState >= 2 && entry.video.videoWidth > 0) {
+            const vw = entry.video.videoWidth;
+            const vh = entry.video.videoHeight;
+            const vScale = Math.max(width / vw, height / vh);
+            const dw = vw * vScale;
+            const dh = vh * vScale;
+            ctx.drawImage(entry.video, (width - dw) / 2, (height - dh) / 2, dw, dh);
+          } else if (entry.img) {
+            const img = entry.img;
+            const scale = Math.max(width / img.width, height / img.height) * (1.02 + 0.08 * t);
+            const dw = img.width * scale, dh = img.height * scale;
+            ctx.drawImage(img, (width - dw) / 2 - (t - 0.5) * 24, (height - dh) / 2, dw, dh);
+          }
+          const sceneText = String(entry.scene.on_screen_text || "").trim();
           const shade = ctx.createLinearGradient(0, height - 300, 0, height);
           shade.addColorStop(0, "rgba(0,0,0,0)");
           shade.addColorStop(0.35, "rgba(0,0,0,0.62)");
@@ -523,6 +649,9 @@ function App() {
           if (Math.round(t * 100) % 10 === 0) setRenderProgress(Math.round(((index + t) / loaded.length) * 100));
           await new Promise(resolve => requestAnimationFrame(resolve));
         }
+        if (entry.video) {
+          entry.video.pause();
+        }
       }
       if (audioElement) audioElement.pause();
       recorder.stop(); await stopped;
@@ -537,7 +666,11 @@ function App() {
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       setRenderProgress(100);
     } catch (error) { setRenderError(error.message || "Could not render the video draft."); }
-    finally { if (stream) stream.getTracks().forEach(track => track.stop()); setRenderBusy(false); }
+    finally {
+      videoElementsToCleanup.forEach(vid => { try { vid.pause(); vid.removeAttribute("src"); } catch { /* ignore */ } });
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      setRenderBusy(false);
+    }
   }
 
   async function convertDraftToMp4() {
@@ -667,6 +800,7 @@ function App() {
   const nav = [
     { id: "create", label: "Create video", icon: WandSparkles },
     { id: "projects", label: "My projects", icon: FolderOpen },
+    { id: "visuals", label: "Visual & Animation Studio", icon: Sparkles },
     { id: "pipeline", label: "Production pipeline", icon: Layers3 },
     { id: "voiceover", label: "Voice-over Studio", icon: Mic2 },
     { id: "songs", label: "Songs Studio", icon: Music2 },
@@ -783,10 +917,24 @@ function App() {
             <SoundEffectsPanel effects={soundEffects} onChange={updateSoundEffects}/>
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
             <div className="visual-tools">
-              <div><strong>Stage 2 · Automatic character sheets & scene artwork</strong><span>The Director identifies recurring characters. The Studio creates a multi-view character reference sheet first, then carries the character bible into every linked scene prompt. {referenceImageServiceConfigured ? "Reference-image conditioning is enabled for scene generation." : "Reference-image conditioning is available as an opt-in provider setting; the current default remains text-only to avoid unexpected paid usage."}</span></div>
+              <div>
+                <strong>Stage 2 · Automatic character sheets, scene artwork &amp; AI motion</strong>
+                <span>
+                  {mediaStatus?.cloudflare_configured
+                    ? `Cloudflare ${mediaStatus.model} + ${(mediaStatus.hf_image_models || []).join(" / ")} fallback ready.`
+                    : "Multi-provider image generation ready."}
+                  {referenceImageServiceConfigured ? " Character reference image locking is enabled." : ""}
+                </span>
+              </div>
+              <label className="vs-inline-select">
+                <span>Default Style</span>
+                <select value={defaultSceneStyle} onChange={e => setDefaultSceneStyle(e.target.value)}>
+                  {IMAGE_STYLE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+                </select>
+              </label>
               <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || !!imageBusy || characterSheetBusy || imageServiceConfigured === false}>{batchBusy || characterSheetBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy || characterSheetBusy ? "Building character sheets & scenes…" : "Generate character sheets + all scenes"}</button>
-              {imageServiceConfigured === false && <span className="service-warning">Image generation needs Cloudflare account credentials in Render.</span>}
-              <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || !Object.keys(sceneImages).length}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
+              {imageServiceConfigured === false && <span className="service-warning">Configure Cloudflare credentials or HF_TOKENS in Render to enable image generation.</span>}
+              <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || (!Object.keys(sceneImages).length && !Object.keys(animatedClips).length)}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
               <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
               {(mp4Busy || mp4Status) && <div className="mp4-progress-panel" role="status" aria-live="polite"><div className="mp4-progress-copy"><span>{mp4Status}</span><strong>{mp4Progress}%</strong></div><div className="mp4-progress-track"><div className="mp4-progress-fill" style={{width: mp4Progress + "%"}}/></div></div>}
               <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
@@ -794,8 +942,122 @@ function App() {
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
               </button>
             </div>
-            {(selectedPlan.character_bibles || []).map(character => sceneImages[`character-sheet:${character.character_id}`] && <div className="plan-block" key={character.character_id}><label>AI CHARACTER SHEET · {character.display_name}</label><img className="scene-image-preview" src={sceneImages[`character-sheet:${character.character_id}`]} alt={`Character reference sheet for ${character.display_name}`} loading="lazy"/><p>Saved in this browser as the visual design guide. The current scene model still relies on the written identity details, not direct image-reference input.</p></div>)}
-            {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}{animationError && <div className="notice"><AlertCircle size={16}/>{animationError}</div>}{renderError && <div className="notice"><AlertCircle size={16}/>{renderError}</div>}<div className="scene-grid">{(selectedPlan.scenes || []).map(scene => <article className="scene-card" key={scene.scene_number}><div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div><p className="scene-voice">{scene.narration}</p>{sceneImages[String(scene.scene_number)] && <><img className="scene-image-preview" src={sceneImages[String(scene.scene_number)]} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/><button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button></>}{animatedClips[String(scene.scene_number)]?.dataUrl && <div className="scene-ai-video"><video controls playsInline preload="metadata" src={animatedClips[String(scene.scene_number)].dataUrl}/><div className="scene-card-top"><span>REAL AI VIDEO · WAN 2.2</span><button className="text-copy-btn" type="button" onClick={() => downloadAnimatedClip(scene.scene_number)}><Download size={13}/> Download MP4</button></div><small>{animatedClips[String(scene.scene_number)].metadata?.resolution_note || "AI-generated motion clip"}</small></div>}<button className="secondary-btn scene-generate-btn" type="button" onClick={() => animateScene(scene)} disabled={!sceneImages[String(scene.scene_number)] || !!animationBusy}>{animationBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Film size={14}/>} {animationBusy === String(scene.scene_number) ? "Waiting for free GPU…" : animatedClips[String(scene.scene_number)] ? "Regenerate AI video" : "Animate image with AI"}</button><button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>{imageBusy === String(scene.scene_number) ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>} {imageBusy === String(scene.scene_number) ? "Generating…" : sceneImages[String(scene.scene_number)] ? "Regenerate image" : "Generate scene image"}</button><div className="prompt-label-row"><label>IMAGE PROMPT</label><button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", String(scene.scene_number))}>{copiedPrompt === String(scene.scene_number) ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === String(scene.scene_number) ? "Copied" : "Copy prompt"}</button></div><p>{scene.visual_prompt}</p><label>ANIMATION PROMPT</label><p>{scene.animation_prompt}</p><label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p><label>SOUND DESIGN</label><p>{scene.sound_design}</p></article>)}</div>
+            {(selectedPlan.character_bibles || []).map(character => sceneImages[`character-sheet:${character.character_id}`] && <div className="plan-block" key={character.character_id}><label>AI CHARACTER SHEET · {character.display_name}</label><img className="scene-image-preview" src={sceneImages[`character-sheet:${character.character_id}`]} alt={`Character reference sheet for ${character.display_name}`} loading="lazy"/><p>{referenceImageServiceConfigured ? "Saved as character reference sheet and automatically passed for identity consistency across linked scenes." : "Saved locally in browser as canonical visual reference guide."}</p></div>)}
+            {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}{animationError && <div className="notice"><AlertCircle size={16}/>{animationError}</div>}{renderError && <div className="notice"><AlertCircle size={16}/>{renderError}</div>}
+            <div className="scene-grid">{(selectedPlan.scenes || []).map(scene => {
+              const sceneKey = String(scene.scene_number);
+              const clip = animatedClips[sceneKey];
+              const sceneImg = sceneImages[sceneKey];
+              return (
+                <article className="scene-card" key={scene.scene_number}>
+                  <div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div>
+                  <p className="scene-voice">{scene.narration}</p>
+                  {sceneImg && (
+                    <>
+                      <img className="scene-image-preview" src={sceneImg} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/>
+                      <div className="scene-image-actions">
+                        <button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button>
+                        <button className="text-copy-btn" type="button" onClick={() => upscaleSceneImage(scene)} disabled={!!sceneUpscaleBusy}>
+                          {sceneUpscaleBusy === sceneKey ? <LoaderCircle className="spin" size={13}/> : <ZoomIn size={13}/>} {sceneUpscaleBusy === sceneKey ? "Upscaling…" : "Upscale 2x"}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                  {clip?.dataUrl && (
+                    <div className="scene-ai-video">
+                      <video controls playsInline preload="metadata" src={clip.dataUrl}/>
+                      <div className="scene-card-top">
+                        <span>REAL AI VIDEO · {clip.metadata?.model || "WAN 2.2"} · {clip.metadata?.fps || 16} FPS</span>
+                        <button className="text-copy-btn" type="button" onClick={() => downloadAnimatedClip(scene.scene_number)}><Download size={13}/> Download MP4</button>
+                      </div>
+                      <small>{clip.metadata?.resolution_note || "Included automatically in Render cinematic draft"}</small>
+                    </div>
+                  )}
+
+                  <div className="scene-mini-controls">
+                    <label>
+                      <span>Style</span>
+                      <select
+                        value={scene.style_preset || defaultSceneStyle}
+                        onChange={e => updateSceneField(scene.scene_number, "style_preset", e.target.value)}
+                      >
+                        {IMAGE_STYLE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      <span>Camera Motion</span>
+                      <select
+                        value={scene.camera_motion || "dolly_push_in"}
+                        onChange={e => updateSceneField(scene.scene_number, "camera_motion", e.target.value)}
+                      >
+                        {CAMERA_MOTION_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      <span>Anim Dur</span>
+                      <select
+                        value={Number(scene.anim_duration_seconds) || 4.0}
+                        onChange={e => updateSceneField(scene.scene_number, "anim_duration_seconds", Number(e.target.value))}
+                      >
+                        <option value={2.5}>2.5s</option>
+                        <option value={3.5}>3.5s</option>
+                        <option value={4.0}>4.0s</option>
+                        <option value={5.0}>5.0s</option>
+                        <option value={6.0}>6.0s</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>FPS</span>
+                      <select
+                        value={Number(scene.anim_fps) || 24}
+                        onChange={e => updateSceneField(scene.scene_number, "anim_fps", Number(e.target.value))}
+                      >
+                        <option value={16}>16</option>
+                        <option value={24}>24 Smooth</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <button className="secondary-btn scene-generate-btn" type="button" onClick={() => animateScene(scene)} disabled={!sceneImg || !!animationBusy}>
+                    {animationBusy === sceneKey ? <LoaderCircle className="spin" size={14}/> : <Film size={14}/>}
+                    {animationBusy === sceneKey ? (animationStatusText || "Animating…") : clip ? "Regenerate AI video" : "Animate image with AI"}
+                  </button>
+                  <button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>
+                    {imageBusy === sceneKey ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>}
+                    {imageBusy === sceneKey ? "Generating…" : sceneImg ? "Regenerate image" : "Generate scene image"}
+                  </button>
+
+                  <div className="prompt-label-row">
+                    <label>IMAGE PROMPT (EDITABLE)</label>
+                    <div className="song-label-actions">
+                      <button className="text-copy-btn" type="button" onClick={() => enhanceScenePrompt(scene)} disabled={sceneEnhanceBusy === sceneKey}>
+                        {sceneEnhanceBusy === sceneKey ? <LoaderCircle className="spin" size={12}/> : <WandSparkles size={12}/>}
+                        {sceneEnhanceBusy === sceneKey ? "Enhancing…" : "Enhance"}
+                      </button>
+                      <button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", sceneKey)}>
+                        {copiedPrompt === sceneKey ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === sceneKey ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    className="scene-inline-textarea"
+                    value={scene.visual_prompt || ""}
+                    onChange={e => updateSceneField(scene.scene_number, "visual_prompt", e.target.value)}
+                    rows={3}
+                  />
+
+                  <label>ANIMATION PROMPT (EDITABLE)</label>
+                  <textarea
+                    className="scene-inline-textarea"
+                    value={scene.animation_prompt || ""}
+                    onChange={e => updateSceneField(scene.scene_number, "animation_prompt", e.target.value)}
+                    rows={2}
+                  />
+                  <label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p>
+                  <label>SOUND DESIGN</label><p>{scene.sound_design}</p>
+                </article>
+              );
+            })}</div>
             <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
             <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
             <div className="plan-block"><label>HASHTAGS</label><p>{(selectedPlan.hashtags || []).join(" ")}</p></div>
@@ -811,6 +1073,7 @@ function App() {
             <div className="project-list">{projects.map(project => <article className="project-row" key={project.id} role="button" tabIndex={0} onClick={() => openProject(project)} onKeyDown={event => {if(event.key === "Enter" || event.key === " ") {event.preventDefault();openProject(project);}}} aria-label={`Open project ${project.title}`}><div className="project-thumb"><Clapperboard size={22}/></div><div className="project-info"><strong>{project.title}</strong><span>{project.topic}</span><small>{project.language} · {project.format === "reel" ? "9:16 Reel" : "16:9 YouTube"} · {project.duration_seconds}s</small></div><span className="draft-status"><Clock3 size={13}/> Brief saved</span></article>)}</div>}
         </section>}
 
+        {active === "visuals" && <VisualAnimationStudio mediaStatus={mediaStatus} />}
         {active === "voiceover" && <VoiceoverStudio />}
         {active === "songs" && <SongsStudio />}
 
@@ -820,15 +1083,60 @@ function App() {
         </section>}
 
         {active === "pipeline" && <section className="content">
-          <div className="page-heading"><div className="eyebrow"><span/> PRODUCTION ENGINE</div><h1>The creative <em>pipeline.</em></h1><p>Each stage will become an independently testable module.</p></div>
+          <div className="page-heading"><div className="eyebrow"><span/> PRODUCTION ENGINE</div><h1>The creative <em>pipeline.</em></h1><p>Live status across script planning, multi-provider image generation, async I2V animation, and export.</p></div>
           <div className="pipeline-list">
             {[
-              [WandSparkles,"01","Script & storyboard","Gemini script and scene planning · connected"],
-              [Image,"02","Scene artwork","Cloudflare Workers AI adapter · credentials required"],
-              [Film,"03","Cinematic draft","Browser pan/zoom WebM assembly · connected"],
-              [AudioLines,"04","Voiceover","Gemini TTS WAV generation · connected"],
-              [Clapperboard,"05","Final assembly & export","Narrated WebM draft · MP4 and generative motion pending"]
-            ].map(([Icon,num,title,desc]) => <div className="pipeline-row" key={num}><div className="pipeline-number">{num}</div><div className="pipeline-icon"><Icon size={19}/></div><div className="pipeline-text"><strong>{title}</strong><span>{desc}</span></div><span className="planned">PLANNED</span></div>)}
+              [
+                WandSparkles,
+                "01",
+                "Script & storyboard + AI Prompt Enhancer",
+                mediaStatus?.prompt_enhancer_configured
+                  ? "Gemini script planner & built-in devotional prompt enhancer ready"
+                  : "Gemini planner checking status",
+                true,
+              ],
+              [
+                Image,
+                "02",
+                "Multi-Provider Scene Artwork & 4K Upscaler",
+                mediaStatus
+                  ? `${mediaStatus.cloudflare_configured ? `Primary ${mediaStatus.model}` : "Cloudflare unconfigured"} · HF fallback (${mediaStatus.hf_tokens_count || 0} tokens) · 6 style presets & 2x/4x upscaler`
+                  : "Checking /api/media/status...",
+                Boolean(mediaStatus?.image_generation_configured),
+              ],
+              [
+                Film,
+                "03",
+                "Async ZeroGPU AI Scene Animation",
+                mediaStatus
+                  ? `${mediaStatus.ai_video_model || "Wan 2.2"} async job queue · ${(mediaStatus.camera_motions || []).length} camera motions · 16/24 FPS smoothing`
+                  : "Async Wan 2.2 animation engine",
+                Boolean(mediaStatus?.ai_video_provider_integrated),
+              ],
+              [
+                AudioLines,
+                "04",
+                "Voiceover & Indian Bhajan Audio",
+                mediaStatus?.voiceover_generation_configured
+                  ? "Gemini TTS + AI4Bharat Indic + Edge-TTS + Sound Effects ready"
+                  : "Edge-TTS / local audio engines ready (set GEMINI_API_KEY for Gemini TTS)",
+                Boolean(mediaStatus?.voiceover_generation_configured),
+              ],
+              [
+                Clapperboard,
+                "05",
+                "AI Video Clip + WebM/MP4 Export",
+                "Renders real AI-animated Wan 2.2 video clips & synced audio into WebM and H.264 MP4",
+                true,
+              ],
+            ].map(([Icon,num,title,desc,ready]) => (
+              <div className="pipeline-row" key={num}>
+                <div className="pipeline-number">{num}</div>
+                <div className="pipeline-icon"><Icon size={19}/></div>
+                <div className="pipeline-text"><strong>{title}</strong><span>{desc}</span></div>
+                <span className={ready ? "draft-status" : "planned"}>{ready ? "CONNECTED" : "SETUP NEEDED"}</span>
+              </div>
+            ))}
           </div>
         </section>}
 
