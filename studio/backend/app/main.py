@@ -399,6 +399,8 @@ class SceneImageRequest(BaseModel):
         "nvidia_nim",
         "cloudflare_flux",
         "pollinations_flux",
+        "qwen_image_2512",
+        "flux_2_dev",
     ] = "auto"
     guidance: float = Field(default=4.5, ge=1.0, le=20.0)
     negative_prompt: str = Field(default="", max_length=1500)
@@ -411,7 +413,7 @@ class SceneImageRequest(BaseModel):
     @classmethod
     def normalize_model_choice(cls, value: object) -> str:
         cleaned = str(value or "auto").strip()
-        if cleaned in ("", "best", "qwen_image_2512", "flux_2_dev", "flux_1_dev", "flux_1_schnell"):
+        if cleaned in ("", "best", "flux_1_dev", "flux_1_schnell"):
             return "auto"
         allowed = {
             "auto",
@@ -423,6 +425,8 @@ class SceneImageRequest(BaseModel):
             "nvidia_nim",
             "cloudflare_flux",
             "pollinations_flux",
+            "qwen_image_2512",
+            "flux_2_dev",
         }
         return cleaned if cleaned in allowed else "auto"
 
