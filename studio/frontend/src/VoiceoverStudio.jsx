@@ -183,9 +183,17 @@ export default function VoiceoverStudio() {
     studioFetch(API+"/api/voiceover/nvidia/voices")
       .then(async response=>{const data=await response.json();if(!response.ok)throw new Error(data.detail||"Could not load NVIDIA voices.");
         const catalog=data.catalog||{};
-        const found=Object.entries(catalog).flatMap(([locale,entry])=>(entry?.voices||[]).map(name=>({name,locale})));
+        const found=Object.values(catalog).flatMap(entry=>(Array.isArray(entry?.voices)?entry.voices:[]))
+          .filter(name=>typeof name==="string")
+          .map(name=>{
+            const parts=name.split(".");
+            const locale=(parts.find(part=>/^[A-Z]{2}-[A-Z]{2}$/.test(part))||"").toLowerCase();
+            const speaker=parts[parts.findIndex(part=>/^[A-Z]{2}-[A-Z]{2}$/.test(part))+1]||name;
+            const emotion=parts.length>3?parts.slice(3).join(" "):"Default";
+            return {name,locale,speaker,emotion};
+          });
         if(!found.length)throw new Error("NVIDIA returned an empty voice catalog.");
-        if(active){setNvidiaVoices(found);setVoice(current=>found.some(v=>v.name===current)?current:(found.find(v=>v.locale==="hi-IN")||found[0]).name);setNvidiaVoiceStatus(found.length+" live Magpie voices loaded.");}
+        if(active){setNvidiaVoices(found);setVoice(current=>found.some(v=>v.name===current)?current:(found.find(v=>v.locale==="hi-in")||found[0]).name);setNvidiaVoiceStatus(found.length+" live Magpie voices loaded. Showing voices for the selected language.");}
       }).catch(error=>{if(active)setNvidiaVoiceStatus(error.message||"NVIDIA voice catalog unavailable.");});
     return ()=>{active=false;};
   },[voiceProvider]);
@@ -446,7 +454,7 @@ export default function VoiceoverStudio() {
       {voiceProvider==="nvidia"&&<p className="voice-hint">{nvidiaVoiceStatus||"NVIDIA voice catalog has not loaded yet."} These are real provider voice IDs, not pitch-shifted effects.</p>}
       <label className="field-label">{voiceProvider==="nvidia"?"NVIDIA MAGPIE VOICE ID":"VOICE CHARACTER ("+(gender==="None"?"ALL SPEAKERS":gender.toUpperCase()+"-SOUNDING OPTIONS")+")"}</label>
       <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
-        {voiceProvider==="nvidia"?nvidiaVoices.map(item=><option key={item.name} value={item.name}>{item.locale} · {item.name}</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
+        {voiceProvider==="nvidia"?nvidiaVoices.filter(item=>item.locale===(language==="English"?"en-us":"hi-in")).map(item=><option key={item.name} value={item.name}>{item.speaker} · {item.emotion} ({item.locale.toUpperCase()})</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
       <label className="field-label">VOICE PERSONA · NATURAL CHARACTER</label>
       <select className="text-input" value={voicePersona} onChange={e=>{setVoicePersona(e.target.value);setGender("None");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>
