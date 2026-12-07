@@ -1557,6 +1557,7 @@ def generate_studio_image(
 
     nvidia_ready = bool(nvidia_api_keys_list()) and not refs
     gemini_ready = bool(gemini_api_keys_list())
+    hf_ready = bool(hf_tokens_list()) and not refs
     cf_ready = bool(os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.getenv("CLOUDFLARE_API_TOKEN", "").strip())
 
     if choice == "nvidia":
@@ -1608,6 +1609,10 @@ def generate_studio_image(
             pipeline.append(("NVIDIA NIM", _run_nvidia_models(nv_hq_models)))
         if gemini_ready:
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        # Use the configured high-detail Hugging Face route before fast or lower-tier fallbacks.
+        # This route was previously advertised as available but omitted from the automatic pipeline.
+        if hf_ready:
+            pipeline.append(("Hugging Face High Detail (Qwen / FLUX)", _run_hf))
         if nvidia_ready and nv_fast_models:
             pipeline.append(("NVIDIA NIM Fast", _run_nvidia_models(nv_fast_models)))
         if cf_ready:
