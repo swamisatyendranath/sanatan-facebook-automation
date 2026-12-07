@@ -195,10 +195,14 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     setImageBusy(true);
     setImageError("");
     const activeSeed = useRandomSeed ? Math.floor(Math.random() * 1_000_000) : Number(seed) || 108;
+    const requestSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(120000)
+      : undefined;
     try {
       const res = await studioFetch(`${API}/api/studio/images/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: requestSignal,
         body: JSON.stringify({
           prompt: prompt.trim(),
           aspect_ratio: aspectRatio,
@@ -353,6 +357,15 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   }
 
   const effectiveAnimPreview = animSourceUrl || activeImage?.dataUrl || "";
+  const engineChoices = (() => {
+    const byId = new Map(IMAGE_MODEL_CHOICES.map(mc => [mc.id, mc]));
+    for (const remoteChoice of mediaStatus?.image_model_choices || []) {
+      if (remoteChoice?.id && !byId.has(remoteChoice.id)) {
+        byId.set(remoteChoice.id, remoteChoice);
+      }
+    }
+    return Array.from(byId.values());
+  })();
 
   return (
     <section className="content visual-studio-page">
@@ -360,8 +373,8 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         <div className="eyebrow"><span /> STANDALONE VISUAL &amp; MOTION ENGINE</div>
         <h1>Visual &amp; <em>Animation Studio.</em></h1>
         <p>
-          Create 4K devotional imagery across six sacred styles with Google Gemini Imagen 3 primary, Pollinations FLUX
-          fallback, and Cloudflare / HF resilience, upscale fine details, and animate scenes asynchronously at 24 FPS.
+          Create 4K devotional imagery across six sacred styles with NVIDIA FLUX.1-dev and Google Imagen 3 / Gemini Image
+          primary precision, Cloudflare FLUX.2-dev &amp; Pollinations resilience, upscale fine details, and animate scenes at 24 FPS.
         </p>
       </div>
 
@@ -373,17 +386,19 @@ export default function VisualAnimationStudio({ mediaStatus }) {
               <strong>
                 {mediaStatus.nvidia_configured
                   ? "NVIDIA NIM · FLUX.1-dev Primary"
-                  : mediaStatus.cloudflare_configured
-                    ? "Cloudflare · FLUX.2-dev Primary"
-                    : "Pollinations AI · GPTImage / FLUX Primary"}
-                {mediaStatus.cloudflare_configured && mediaStatus.nvidia_configured ? " · Cloudflare Backup" : ""}
+                  : mediaStatus.gemini_image_configured
+                    ? "Google Imagen 3 / Gemini Image Primary"
+                    : mediaStatus.cloudflare_configured
+                      ? "Cloudflare · FLUX.2-dev Primary"
+                      : "Pollinations AI · GPTImage / FLUX Primary"}
+                {mediaStatus.gemini_image_configured && mediaStatus.nvidia_configured ? " · Google Imagen 3 / Gemini Priority" : ""}
               </strong>
               <span>
-                Chain: NVIDIA NIM FLUX.1-dev -&gt; Cloudflare FLUX.2-dev -&gt; Pollinations · Animation: {mediaStatus.ai_video_model || "LTX-2.5 / Wan 2.2"}
+                Chain: NVIDIA FLUX.1-dev (28 steps) -&gt; Google Imagen 3 / Gemini Image -&gt; Cloudflare -&gt; Pollinations · Animation: {mediaStatus.ai_video_model || "LTX-2.5 / Wan 2.2"}
               </span>
             </div>
           </div>
-          <span className="voice-free-label">MULTI-PROVIDER RESILIENT</span>
+          <span className="voice-free-label">HIGH-PRECISION STUDIO</span>
         </div>
       )}
 
@@ -416,7 +431,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
             value={modelChoice}
             onChange={e => setModelChoice(e.target.value)}
           >
-            {IMAGE_MODEL_CHOICES.map(mc => (
+            {engineChoices.map(mc => (
               <option key={mc.id} value={mc.id}>{mc.label}</option>
             ))}
           </select>
