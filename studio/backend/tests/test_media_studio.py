@@ -169,12 +169,11 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("parameters", hf_attempts[3][2])
         self.assertEqual(list(hf_attempts[4][2].keys()), ["inputs"])
 
-        # 3. auto_best runs active Gemini Flash Image (#1) via generateContent (responseModalities: ["IMAGE", "TEXT"])
-        gemini_calls = []
+        # 3. auto_best runs Cinematic Art Director (gemini-3.5-flash) + NVIDIA NIM (#1 with NVIDIA_API_KEYS 429 rotation)
+        nvidia_calls = []
 
-        def fake_gemini_flash_primary(url, params=None, json=None, timeout=None, headers=None):
-            gemini_calls.append((url, json))
-            if "gemini-2.5-flash-image:generateContent" in url:
+        def fake_nvidia_and_director(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
+            if "gemini-3.5-flash:generateContent" in url:
                 return _FakeHttpxResponse(
                     status_code=200,
                     json_data={
@@ -182,33 +181,96 @@ class MediaStudioUnitTests(unittest.TestCase):
                             {
                                 "content": {
                                     "parts": [
-                                        {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(fake_png).decode("ascii")}}
+                                        {
+                                            "text": (
+                                                "Lord Shiva seated on Mount Kailash, radiant luminous golden Om mandala halo, "
+                                                "dramatic volumetric god-rays, deep shadows, rich filmic contrast, ultra-sharp textures"
+                                            )
+                                        }
                                     ]
                                 }
                             }
                         ]
                     },
                 )
-            raise AssertionError(f"Unexpected call after gemini-2.5-flash-image succeeded: {url}")
+            auth = (headers or {}).get("Authorization", "")
+            nvidia_calls.append((url, auth, json))
+            if auth == "Bearer nv_1":
+                return _FakeHttpxResponse(status_code=429, text="NVIDIA credits rate limit")
+            return _FakeHttpxResponse(
+                status_code=200,
+                json_data={"artifacts": [{"base64": base64.b64encode(fake_png).decode("ascii")}]},
+            )
 
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
-            with patch("app.media_studio.httpx.post", side_effect=fake_gemini_flash_primary):
-                res_gem = media_studio.generate_studio_image(
+        with patch.dict(
+            os.environ,
+            {
+                "NVIDIA_API_KEYS": "nv_1,nv_2",
+                "NVIDIA_API_KEY": "",
+                "GEMINI_API_KEY": "gem_dir_key",
+                "HF_TOKENS": "hf_1",
+            },
+            clear=False,
+        ):
+            with patch("app.media_studio.httpx.post", side_effect=fake_nvidia_and_director):
+                res_nv = media_studio.generate_studio_image(
                     prompt="Lord Shiva meditating at Mount Kailash",
-                    aspect_ratio="4:5",
+                    aspect_ratio="9:16",
                     model_choice="auto_best",
                 )
 
-        self.assertEqual(res_gem["provider"], "Google Gemini / Imagen")
-        self.assertEqual(res_gem["model"], "gemini-2.5-flash-image")
-        self.assertFalse(res_gem["fallback_used"])
-        self.assertEqual(gemini_calls[0][1]["generationConfig"]["responseModalities"], ["IMAGE", "TEXT"])
+        self.assertEqual(res_nv["provider"], "NVIDIA NIM")
+        self.assertEqual(res_nv["model"], "black-forest-labs/flux.1-dev")
+        self.assertFalse(res_nv["fallback_used"])
+        self.assertEqual(nvidia_calls[0][1], "Bearer nv_1")
+        self.assertEqual(nvidia_calls[1][1], "Bearer nv_2")
+        self.assertIn("ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev", nvidia_calls[1][0])
+        self.assertIn("golden Om mandala halo", nvidia_calls[1][2]["prompt"])
+        self.assertEqual(nvidia_calls[1][2]["steps"], 28)
 
-        # 4. Deprecated/404 Gemini IDs never abort loop: falls through Flash models -> imagen-4.0-generate-001 -> imagen-4.0-fast-generate-001
+        # 4. auto_best runs HF Router Serverless Inference (FLUX.1-dev -> Qwen/Qwen-Image) as #2 when NVIDIA unavailable
+        hf_router_calls = []
+
+        def fake_hf_router_qwen(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
+            if "generativelanguage.googleapis.com" in url:
+                return _FakeHttpxResponse(status_code=429, text="Gemini skip")
+            hf_router_calls.append((url, (headers or {}).get("Authorization", ""), json))
+            if "FLUX.1-dev" in url:
+                return _FakeHttpxResponse(status_code=503, text="FLUX loading")
+            return _FakeHttpxResponse(status_code=200, content=fake_png, headers={"content-type": "image/png"})
+
+        with patch.dict(
+            os.environ,
+            {
+                "NVIDIA_API_KEYS": "",
+                "NVIDIA_API_KEY": "",
+                "HF_TOKENS": "hf_1,hf_2",
+                "HF_IMAGE_MODELS": "",
+                "GEMINI_API_KEY": "",
+                "GEMINI_API_KEYS": "",
+            },
+            clear=False,
+        ):
+            with patch("app.media_studio.httpx.post", side_effect=fake_hf_router_qwen):
+                res_hf_qwen = media_studio.generate_studio_image(
+                    prompt="Lord Shiva meditating at Mount Kailash",
+                    aspect_ratio="9:16",
+                    model_choice="auto_best",
+                )
+
+        self.assertEqual(res_hf_qwen["provider"], "Hugging Face Inference")
+        self.assertEqual(res_hf_qwen["model"], "Qwen/Qwen-Image")
+        self.assertFalse(res_hf_qwen["fallback_used"])
+        self.assertIn("router.huggingface.co/hf-inference/models/Qwen/Qwen-Image", hf_router_calls[-1][0])
+        self.assertEqual(hf_router_calls[-1][2]["parameters"]["num_inference_steps"], 28)
+
+        # 5. gemini_imagen tries gemini-2.5-flash-image -> imagen-4.0-generate-001 -> imagen-4.0-fast-generate-001
         imagen4_calls = []
 
         def fake_imagen4_fallback(url, params=None, json=None, timeout=None, headers=None):
             imagen4_calls.append((url, json))
+            if "gemini-3.5-flash:generateContent" in url or "gemini-2.5-flash:generateContent" in url:
+                return _FakeHttpxResponse(status_code=429, text="Skip art director in this subtest")
             if "gemini-2.5-flash-image" in url or "gemini-2.0-flash-exp-image-generation" in url:
                 return _FakeHttpxResponse(status_code=400, text="Model image modality unavailable")
             if "imagen-4.0-generate-001:predict" in url:
@@ -224,7 +286,7 @@ class MediaStudioUnitTests(unittest.TestCase):
                 )
             return _FakeHttpxResponse(status_code=500, text="Unexpected")
 
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_img_key"}, clear=False):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_img_key", "GEMINI_API_KEYS": ""}, clear=False):
             with patch("app.media_studio.httpx.post", side_effect=fake_imagen4_fallback):
                 res_img4 = media_studio.generate_studio_image(
                     prompt="Radha Krishna rasleela temple mural",
@@ -233,14 +295,15 @@ class MediaStudioUnitTests(unittest.TestCase):
                 )
         self.assertEqual(res_img4["provider"], "Google Gemini / Imagen")
         self.assertEqual(res_img4["model"], "imagen-4.0-fast-generate-001")
-        self.assertEqual(len(imagen4_calls), 4)
-        self.assertEqual(imagen4_calls[3][1]["parameters"]["aspectRatio"], "3:4")
+        self.assertEqual(imagen4_calls[-1][1]["parameters"]["aspectRatio"], "3:4")
 
-        # 5. GEMINI_API_KEYS rotates on HTTP 429 instead of failing immediately
+        # 6. GEMINI_API_KEYS rotates on HTTP 429 instead of failing immediately
         rot_keys = []
 
         def fake_gem_429_rotate(url, params=None, json=None, timeout=None, headers=None):
             key = (params or {}).get("key", "")
+            if "gemini-3.5-flash:generateContent" in url or "gemini-2.5-flash:generateContent" in url:
+                return _FakeHttpxResponse(status_code=429, text="Skip art director")
             rot_keys.append((url, key))
             if key == "gem_k1":
                 return _FakeHttpxResponse(status_code=429, text="Resource exhausted")
@@ -265,7 +328,7 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(rot_keys[0][1], "gem_k1")
         self.assertEqual(rot_keys[1][1], "gem_k2")
 
-        # 6. If Gemini fails, Pollinations tries model=gptimage then model=flux cleanly (<280 chars, no negative_prompt/guardrails)
+        # 7. Pollinations tries model=gptimage then model=flux cleanly (<280 chars, no negative_prompt/guardrails)
         pol_calls = []
         fake_large_jpeg = b"\xff\xd8\xff\xe0" + b"\x11" * 2048
 
@@ -284,15 +347,16 @@ class MediaStudioUnitTests(unittest.TestCase):
             "sacred ash vibhuti on forehead, tranquil Himalayan mist, warm amber sunlight, traditional tiger skin drape, "
             "detailed rocky mountain cave and sacred frozen lake Manasarovar reflecting sunrise light"
         )
-        with patch.dict(os.environ, {"GEMINI_API_KEYS": "", "GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
-            with patch("app.media_studio.httpx.post", return_value=_FakeHttpxResponse(status_code=429, text="Gemini limit")):
-                with patch("app.media_studio.httpx.get", side_effect=fake_pol_get):
-                    res_pol = media_studio.generate_studio_image(
-                        prompt=long_prompt,
-                        aspect_ratio="9:16",
-                        seed=555,
-                        model_choice="auto_best",
-                    )
+        with patch.dict(os.environ, {"NVIDIA_API_KEYS": "", "NVIDIA_API_KEY": "", "GEMINI_API_KEYS": "", "GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
+            with patch("app.media_studio._call_hf_image_model", side_effect=RuntimeError("HF busy")):
+                with patch("app.media_studio.httpx.post", return_value=_FakeHttpxResponse(status_code=429, text="Gemini limit")):
+                    with patch("app.media_studio.httpx.get", side_effect=fake_pol_get):
+                        res_pol = media_studio.generate_studio_image(
+                            prompt=long_prompt,
+                            aspect_ratio="9:16",
+                            seed=555,
+                            model_choice="auto_best",
+                        )
 
         from urllib.parse import unquote
 
@@ -310,7 +374,7 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(pol_calls[1][2], 45.0)
         self.assertIn("Mozilla/5.0", pol_calls[1][1]["User-Agent"])
 
-        # 7. POLLINATIONS_API_KEY header + exact HTTP error surfacing + Cloudflare higher-detail chain (flux-2-dev -> lucid-origin)
+        # 8. POLLINATIONS_API_KEY header + exact HTTP error surfacing + Cloudflare higher-detail chain (flux-2-dev steps=28 -> lucid-origin)
         pol_auth_headers = []
         cf_chain_calls = []
 
@@ -319,7 +383,7 @@ class MediaStudioUnitTests(unittest.TestCase):
             return _FakeHttpxResponse(status_code=402, text="Pollen balance exhausted")
 
         def fake_cf_chain_post(url, headers=None, data=None, files=None, timeout=None, json=None):
-            cf_chain_calls.append((url, bool(data), bool(json)))
+            cf_chain_calls.append((url, data, json))
             if "flux-2-dev" in url:
                 return _FakeHttpxResponse(status_code=404, text="Model unavailable on account")
             if "lucid-origin" in url and data is not None:
@@ -331,6 +395,8 @@ class MediaStudioUnitTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
+                "NVIDIA_API_KEYS": "",
+                "NVIDIA_API_KEY": "",
                 "GEMINI_API_KEYS": "",
                 "GEMINI_API_KEY": "",
                 "HF_TOKENS": "",
@@ -356,7 +422,9 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertTrue(res_cf_chain["fallback_used"])
         self.assertIn("HTTP 402: Pollen balance exhausted", res_cf_chain["primary_error"])
         self.assertIn("flux-2-dev", cf_chain_calls[0][0])
-        self.assertTrue(cf_chain_calls[-1][2])
+        self.assertEqual(cf_chain_calls[0][1]["steps"], "28")
+        self.assertEqual(cf_chain_calls[0][1]["guidance"], "4.5")
+        self.assertEqual(cf_chain_calls[-1][2]["steps"], 28)
 
     def test_prompt_enhancer_uses_gemini_or_template_fallback(self):
         # 1. Gemini API path: tries gemini-3.5-flash across GEMINI_API_KEYS -> falls back to gemini-2.5-flash on 404/429
@@ -506,18 +574,19 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("semicircular camera orbit", wan_calls[1][2])
         self.assertTrue(any("minterpolate=fps=24" in " ".join(c) for c in ffmpeg_24_calls))
 
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_ok", "HF_TOKENS": "hf_a hf_b;hf_c,hf_d"}, clear=False):
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "nv_ok", "GEMINI_API_KEY": "gem_ok", "HF_TOKENS": "hf_a hf_b;hf_c,hf_d"}, clear=False):
             status = media_studio.get_studio_media_status()
         self.assertTrue(status["ai_video_async_jobs"])
+        self.assertTrue(status["nvidia_configured"])
         self.assertTrue(status["gemini_image_configured"])
         self.assertTrue(status["pollinations_configured"])
         self.assertTrue(status["hf_tokens_configured"])
-        self.assertEqual(status["provider"], "Google Gemini / Imagen")
-        self.assertEqual([c["id"] for c in status["image_model_choices"]], ["auto_best", "gemini_imagen", "pollinations_flux", "cloudflare_flux"])
+        self.assertEqual(status["provider"], "NVIDIA NIM")
+        self.assertEqual([c["id"] for c in status["image_model_choices"]], ["auto_best", "nvidia_nim", "gemini_imagen", "pollinations_flux", "cloudflare_flux"])
         self.assertEqual(len(status["hf_image_spaces"]), 3)
         self.assertEqual(len(status["style_presets"]), 6)
         self.assertEqual(status["aspect_ratios"], ["9:16", "16:9", "1:1", "4:5"])
-        self.assertEqual(len(status["image_model_choices"]), 4)
+        self.assertEqual(len(status["image_model_choices"]), 5)
         self.assertEqual(len(status["video_engine_choices"]), 3)
 
     def test_flagship_2026_image_model_choices_and_ltx2_video_engine(self):
@@ -535,6 +604,7 @@ class MediaStudioUnitTests(unittest.TestCase):
                 default_chain,
                 [
                     "black-forest-labs/FLUX.1-dev",
+                    "Qwen/Qwen-Image",
                     "stabilityai/stable-diffusion-3.5-large",
                     "stabilityai/stable-diffusion-xl-base-1.0",
                 ],

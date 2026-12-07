@@ -371,7 +371,13 @@ export default function VisualAnimationStudio({ mediaStatus }) {
             <Sparkles size={18} />
             <div>
               <strong>
-                {mediaStatus.gemini_image_configured ? "Google Gemini / Imagen Primary" : "Pollinations AI Primary"}
+                {mediaStatus.nvidia_configured
+                  ? "NVIDIA NIM FLUX.1-dev Primary"
+                  : mediaStatus.hf_tokens_configured
+                    ? "HF Router FLUX.1-dev Primary"
+                    : mediaStatus.gemini_image_configured
+                      ? "Google Gemini / Imagen Primary"
+                      : "Pollinations / Cloudflare Primary"}
                 {mediaStatus.cloudflare_configured ? " · Cloudflare Backup" : ""}
                 {mediaStatus.hf_tokens_count ? ` · ${mediaStatus.hf_tokens_count} HF Token Pool Ready` : ""}
               </strong>
