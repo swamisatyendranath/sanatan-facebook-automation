@@ -88,7 +88,7 @@ async function renderVoiceEffect(dataUrl,preset,intensity=1) {
     const tail=(cfg.echo+cfg.reverb)>0?2.0:0.15;
     const outputFrames=Math.ceil((decoded.duration/playbackRate+tail)*rate);
     const offline=new OfflineAudioContext(Math.max(1,Math.min(2,decoded.numberOfChannels)),outputFrames,rate);
-    const src=offline.createBufferSource();src.buffer=decoded;
+    const src=offline.createBufferSource();src.buffer=decoded;src.playbackRate.value=speed;
     const filter=offline.createBiquadFilter();filter.type=cfg.filter;filter.frequency.value=cfg.freq;filter.Q.value=cfg.filter==="bandpass"?0.75:0.85;filter.gain.value=cfg.db*amount;
     const level=offline.createGain();level.gain.value=0.88;
     src.detune.value=cfg.cents*amount;
@@ -379,7 +379,7 @@ export default function VoiceoverStudio() {
   }
   async function generate(){
     if(!textValue.trim()) return;
-    setBusy(true);setError("");setMessage("");setAudioUrl("");
+    setBusy(true);setError("");setMessage("");setAudioUrl("");setEffectError("");if(effectAudioUrl)URL.revokeObjectURL(effectAudioUrl);setEffectAudioUrl("");
     try{
       const response=await studioFetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:textValue,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
       const data=await response.json();
