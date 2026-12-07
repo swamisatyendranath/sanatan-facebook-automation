@@ -386,8 +386,9 @@ export default function VoiceoverStudio() {
       <p className="voice-hint">Tip: Try Charon for a deep male narration or Gacrux for a mature female narration.</p>
       <button className="primary-btn voice-generate" type="button" onClick={generate} disabled={busy||!textValue.trim()}>{busy?<LoaderCircle className="spin" size={16}/>:<Sparkles size={16}/>} {busy?"Generating voice…":"Generate voice-over"}</button>
       {audioUrl&&<div className="audio-result"><strong>Voice-over preview · Original</strong><audio controls src={audioUrl}/><button className="secondary-btn" onClick={download}><Download size={15}/> Download original WAV</button></div>}
-      {audioUrl&&<div className="form-panel voice-effects-panel">
+      <div className="form-panel voice-effects-panel">
         <div className="voice-section-title"><Sparkles size={17}/><strong>04 · Character Voice Effects</strong></div>
+        {!audioUrl&&<p className="clone-intro">Generate a voice-over first. Character effects will be ready here as soon as the original audio is created.</p>}
         <p className="clone-intro">Apply local audio effects in your browser. No extra API call, no paid service and no additional TTS quota.</p>
         <label className="field-label">CHOOSE CHARACTER SOUND</label>
         <select className="text-input" value={effectPreset} onChange={e=>setEffectPreset(e.target.value)}>
@@ -395,10 +396,10 @@ export default function VoiceoverStudio() {
         </select>
         <label className="field-label">EFFECT STRENGTH · {effectIntensity==="1"?"Normal":effectIntensity==="0.65"?"Subtle":"Powerful"}</label>
         <input className="text-input" type="range" min="0.65" max="1.35" step="0.05" value={effectIntensity} onChange={e=>setEffectIntensity(e.target.value)}/>
-        <button className="secondary-btn" type="button" onClick={applyVoiceEffect} disabled={effectBusy}>{effectBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {effectBusy?"Applying effect locally…":"Apply voice effect"}</button>
+        <button className="secondary-btn" type="button" onClick={applyVoiceEffect} disabled={!audioUrl||effectBusy}>{effectBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {effectBusy?"Applying effect locally…":"Apply voice effect"}</button>
         {effectError&&<div className="notice">{effectError}</div>}
         {effectAudioUrl&&<div className="audio-result"><strong>Processed character voice · {effectPreset}</strong><audio controls src={effectAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadEffect}><Download size={15}/> Download effected WAV</button></div>}
-      </div>}
+      </div>
       {message&&<div className="notice">{message}</div>}{error&&<div className="notice">{error}</div>}
     </div><div className="voice-side">
       <div className="form-panel clone-panel"><div className="voice-section-title"><Mic2 size={17}/><strong>02 · Voice cloning</strong></div>
