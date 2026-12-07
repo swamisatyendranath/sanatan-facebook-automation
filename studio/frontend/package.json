@@ -19,7 +19,8 @@
     "@capacitor/android": "^7.4.3",
     "@aparajita/capacitor-secure-storage": "^7.1.6",
     "@capacitor/filesystem": "^7.1.4",
-    "@capacitor/share": "^7.0.1"
+    "@capacitor/share": "^7.0.1",
+    "@capacitor/browser": "^7.0.2"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
