@@ -119,6 +119,9 @@ export default function VoiceoverStudio() {
   const [cloneAudioUrl,setCloneAudioUrl]=useState("");
   const [cloneAudioBase64,setCloneAudioBase64]=useState("");
   const [cloneAudioMime,setCloneAudioMime]=useState("audio/wav");
+  const [cloneEffectAudioUrl,setCloneEffectAudioUrl]=useState("");
+  const [cloneEffectBusy,setCloneEffectBusy]=useState(false);
+  const [cloneEffectError,setCloneEffectError]=useState("");
   const [cloneVoiceId,setCloneVoiceId]=useState("");
   const [cloneVoices,setCloneVoices]=useState([]);
   const [cloneVoiceName,setCloneVoiceName]=useState("My Sanatan Voice");
@@ -257,6 +260,14 @@ export default function VoiceoverStudio() {
     }catch(e){setCloneError(e.message||"Could not generate cloned voice.");}
     finally{setCloneBusy(false);}
   }
+  async function applyCloneEffect(){
+    if(!cloneAudioUrl||cloneEffectBusy)return;
+    setCloneEffectBusy(true);setCloneEffectError("");
+    try{const next=await renderVoiceEffect(cloneAudioUrl,effectPreset);if(cloneEffectAudioUrl)URL.revokeObjectURL(cloneEffectAudioUrl);setCloneEffectAudioUrl(next);}
+    catch(e){setCloneEffectError(e.message||"Could not apply the character effect.");}
+    finally{setCloneEffectBusy(false);}
+  }
+  function downloadCloneEffect(){if(!cloneEffectAudioUrl)return;const a=document.createElement("a");a.href=cloneEffectAudioUrl;a.download=`${audioFileSlug(cloneVoiceName||"my-voice")}_${effectPreset}_effect.wav`;document.body.appendChild(a);a.click();a.remove();}
   async function downloadClone(){
     if(!cloneAudioBase64)return;
     try{
@@ -411,7 +422,17 @@ export default function VoiceoverStudio() {
         </div>
         <label className="clone-consent"><input type="checkbox" checked={cloneConsent} onChange={e=>setCloneConsent(e.target.checked)}/> I confirm this is my own voice recording and I authorize its use to generate speech in my voice.</label>
         <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={!accessUnlocked||cloneBusy||cloneProfileLoading||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneFile?"Add new clone & generate narration":"Generate in selected voice"}</button>
-        {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadClone}><Download size={15}/> Save / Share narration</button></div>}
+        {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview · Original</strong><audio controls src={cloneAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadClone}><Download size={15}/> Save / Share narration</button></div>}
+        {cloneAudioUrl&&<div className="form-panel voice-effects-panel">
+          <div className="voice-section-title"><Sparkles size={17}/><strong>Character effects for your cloned voice</strong></div>
+          <label className="field-label">USE THE SELECTED CHARACTER SOUND</label>
+          <select className="text-input" value={effectPreset} onChange={e=>setEffectPreset(e.target.value)}>
+            <option value="clean">Natural / Clean</option><option value="deep">Deep powerful male</option><option value="child">Child / High pitch</option><option value="sage">Elderly sage</option><option value="demon">Rakshasa / Demon</option><option value="divine">Divine echo</option>
+          </select>
+          <button className="secondary-btn" type="button" onClick={applyCloneEffect} disabled={cloneEffectBusy}>{cloneEffectBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {cloneEffectBusy?"Applying locally…":"Apply effect locally"}</button>
+          {cloneEffectError&&<div className="notice">{cloneEffectError}</div>}
+          {cloneEffectAudioUrl&&<div className="audio-result"><strong>Processed cloned voice · {effectPreset}</strong><audio controls src={cloneEffectAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadCloneEffect}><Download size={15}/> Download effected WAV</button></div>}
+        </div>}
         {cloneMessage&&<div className="notice">{cloneMessage}</div>}{cloneError&&<div className="notice">{cloneError}</div>}
       </div>
       <div className="note-card"><ShieldCheck size={17}/><div><strong>Privacy & consent</strong><p>Only use your own voice or a voice you have explicit permission to clone. Samples are processed in memory by this API bridge and are not written to the Studio database.</p></div></div>
