@@ -1132,6 +1132,89 @@ async def list_nvidia_magpie_voices() -> dict:
     )
 
 
+class NvidiaVoiceoverRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    language: Literal["Hindi", "English", "Hinglish"] = "Hindi"
+    voice: str = Field(min_length=1, max_length=160)
+
+
+@app.post("/api/voiceover/nvidia")
+async def generate_nvidia_magpie_voiceover(payload: NvidiaVoiceoverRequest) -> dict:
+    """Generate speech with NVIDIA Magpie using a real catalog voice ID, not pitch/effect simulation."""
+    keys = _nvidia_nim_api_keys()
+    if not keys:
+        raise HTTPException(status_code=503, detail="No NVIDIA NIM key is configured in Render.")
+    language_code = {"Hindi": "hi-IN", "English": "en-US", "Hinglish": "hi-IN"}[payload.language]
+    text_value = prepare_voiceclone_text(payload.text)
+    if not text_value:
+        raise HTTPException(status_code=400, detail="Narration text is empty.")
+    failures = []
+    async with httpx.AsyncClient(timeout=180.0) as client:
+        for index, key in enumerate(keys, start=1):
+            try:
+                catalog_response = await client.get(
+                    f"{NVIDIA_MAGPIE_TTS_URL}/v1/audio/list_voices",
+                    headers={"Authorization": f"Bearer {key}"},
+                )
+                if catalog_response.status_code != 200:
+                    failures.append(f"key slot {index}: catalog HTTP {catalog_response.status_code}")
+                    if catalog_response.status_code in (401, 403, 429):
+                        continue
+                    break
+                catalog = catalog_response.json()
+                available = {
+                    voice_name
+                    for locale_data in catalog.values()
+                    if isinstance(locale_data, dict)
+                    for voice_name in locale_data.get("voices", [])
+                }
+                if payload.voice not in available:
+                    raise HTTPException(status_code=400, detail="Selected NVIDIA voice is not present in the live Magpie voice catalog. Refresh the voice list and select an available voice.")
+                response = await client.post(
+                    f"{NVIDIA_MAGPIE_TTS_URL}/v1/audio/synthesize",
+                    headers={"Authorization": f"Bearer {key}"},
+                    data={
+                        "text": text_value,
+                        "language": language_code,
+                        "voice": payload.voice,
+                        "encoding": "LINEAR_PCM",
+                        "sample_rate_hz": "44100",
+                    },
+                )
+                if response.status_code >= 400:
+                    detail = "NVIDIA Magpie speech synthesis failed."
+                    try:
+                        detail = response.json().get("detail") or response.json().get("error", {}).get("message") or detail
+                    except Exception:
+                        pass
+                    if response.status_code in (401, 403, 429):
+                        failures.append(f"key slot {index}: synthesis HTTP {response.status_code}")
+                        continue
+                    raise HTTPException(status_code=502, detail=f"NVIDIA Magpie returned HTTP {response.status_code}: {str(detail)[:240]}")
+                audio_bytes = response.content
+                try:
+                    with wave.open(io.BytesIO(audio_bytes), "rb") as generated:
+                        if generated.getcomptype() != "NONE" or generated.getnframes() == 0:
+                            raise ValueError("empty or compressed WAV")
+                        duration = generated.getnframes() / generated.getframerate()
+                except (wave.Error, EOFError, ValueError) as exc:
+                    raise HTTPException(status_code=502, detail="NVIDIA Magpie returned an invalid WAV file.") from exc
+                return {
+                    "audio_data": base64.b64encode(audio_bytes).decode("ascii"),
+                    "mime_type": "audio/wav",
+                    "provider": "NVIDIA Magpie TTS",
+                    "voice": payload.voice,
+                    "language_code": language_code,
+                    "audio_duration_seconds": round(duration, 2),
+                    "fallback_used": False,
+                }
+            except HTTPException:
+                raise
+            except httpx.HTTPError as exc:
+                failures.append(f"key slot {index}: {type(exc).__name__}")
+    raise HTTPException(status_code=502, detail="NVIDIA Magpie TTS is unavailable for the configured keys (" + "; ".join(failures) + ").")
+
+
 @app.post("/api/voiceover/gemini")
 async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dict:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
