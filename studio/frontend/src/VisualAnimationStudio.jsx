@@ -5,6 +5,7 @@ import {
   IMAGE_MODEL_CHOICES,
   IMAGE_STYLE_PRESETS,
   VIDEO_ENGINE_CHOICES,
+  formatApiError,
   resizeImageDataUrl,
   studioFetch,
   submitAndPollAnimationJob,
@@ -177,12 +178,12 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || "Could not enhance prompt.");
+      if (!res.ok) throw new Error(formatApiError(data, "Could not enhance prompt."));
       if (data.enhanced_prompt) setPrompt(data.enhanced_prompt);
       if (data.negative_prompt && !negativePrompt.trim()) setNegativePrompt(data.negative_prompt);
       setEnhanceInfo(data);
     } catch (err) {
-      setImageError(err.message || "Prompt enhancement failed.");
+      setImageError(formatApiError(err?.message || err, "Prompt enhancement failed."));
     } finally {
       setEnhanceBusy(false);
     }
@@ -212,7 +213,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || "Image generation failed.");
+      if (!res.ok) throw new Error(formatApiError(data, "Image generation failed."));
       const dataUrl = `data:${data.mime_type || "image/png"};base64,${data.image_data}`;
       const record = {
         id: `img-${Date.now()}`,
@@ -233,7 +234,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
       await persistGalleryItem(record);
       setGallery(curr => [record, ...curr].slice(0, 24));
     } catch (err) {
-      setImageError(err.message || "Could not generate image.");
+      setImageError(formatApiError(err?.message || err, "Could not generate image."));
     } finally {
       setImageBusy(false);
     }
@@ -250,7 +251,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         body: JSON.stringify({ image_data: activeImage.dataUrl, scale }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || "Upscale failed.");
+      if (!res.ok) throw new Error(formatApiError(data, "Upscale failed."));
       const dataUrl = `data:${data.mime_type || "image/png"};base64,${data.image_data}`;
       const updated = {
         ...activeImage,
@@ -329,7 +330,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
       const videoUrl = `data:${result.mime_type || "video/mp4"};base64,${result.video_data}`;
       setAnimResult({ ...result, videoUrl });
     } catch (err) {
-      setAnimError(err.message || "AI animation failed.");
+      setAnimError(formatApiError(err?.message || err, "AI animation failed."));
     } finally {
       setAnimBusy(false);
     }

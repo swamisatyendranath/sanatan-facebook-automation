@@ -583,11 +583,15 @@ class MediaStudioUnitTests(unittest.TestCase):
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
 class MediaStudioFastAPITests(unittest.TestCase):
     def test_media_status_and_standalone_endpoints(self):
-        from app.main import media_status
+        from app.main import SceneImageRequest, media_status
 
         info = media_status()
         self.assertTrue(info["ai_video_async_jobs"])
         self.assertIn("9:16", info["aspect_ratios"])
+
+        for legacy_choice in ("qwen_image_2512", "flux_2_dev", "flux_1_dev", "flux_1_schnell"):
+            req = SceneImageRequest(prompt="Devotional sunrise diya", model_choice=legacy_choice)
+            self.assertEqual(req.model_choice, "auto_best")
 
 
 if __name__ == "__main__":

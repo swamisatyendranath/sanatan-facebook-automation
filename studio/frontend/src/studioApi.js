@@ -36,13 +36,45 @@ export async function studioFetch(input, options = {}) {
   return fetch(input, { ...options, headers });
 }
 
+export function formatApiError(value, fallback = "Request failed.") {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed && trimmed !== "[object Object]" ? trimmed : fallback;
+  }
+  if (Array.isArray(value)) {
+    const joined = value
+      .map(item => formatApiError(item, ""))
+      .filter(Boolean)
+      .join("; ");
+    return joined || fallback;
+  }
+  if (value && typeof value === "object") {
+    if (value.detail !== undefined && value.detail !== value) {
+      return formatApiError(value.detail, fallback);
+    }
+    if (typeof value.msg === "string") {
+      const loc = Array.isArray(value.loc) ? value.loc.filter(part => part !== "body").join(".") : "";
+      return loc ? `${loc}: ${value.msg}` : value.msg;
+    }
+    if (typeof value.message === "string") return formatApiError(value.message, fallback);
+    if (value.error !== undefined && value.error !== value) return formatApiError(value.error, fallback);
+    try {
+      const serialized = JSON.stringify(value);
+      return serialized && serialized !== "{}" ? serialized : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
 export async function studioFetchBlobUrl(input, options = {}) {
   const response = await studioFetch(input, options);
   if (!response.ok) {
     let detail = `Could not download audio (HTTP ${response.status}).`;
     try {
       const data = await response.json();
-      if (data?.detail) detail = data.detail;
+      detail = formatApiError(data, detail);
     } catch {
       // Ignore non-JSON error responses.
     }
@@ -116,7 +148,7 @@ export async function submitAndPollAnimationJob(endpointUrl, payload, apiBaseUrl
   });
   const submitData = await submitRes.json().catch(() => ({}));
   if (!submitRes.ok) {
-    throw new Error(submitData.detail || `Could not queue AI animation (HTTP ${submitRes.status}).`);
+    throw new Error(formatApiError(submitData, `Could not queue AI animation (HTTP ${submitRes.status}).`));
   }
 
   // Support synchronous fallback payload if an older server responds directly with video_data
@@ -137,7 +169,7 @@ export async function submitAndPollAnimationJob(endpointUrl, payload, apiBaseUrl
     const pollRes = await studioFetch(pollUrl);
     const job = await pollRes.json().catch(() => ({}));
     if (!pollRes.ok) {
-      throw new Error(job.detail || `Could not check animation status (HTTP ${pollRes.status}).`);
+      throw new Error(formatApiError(job, `Could not check animation status (HTTP ${pollRes.status}).`));
     }
     if (onStatus) onStatus(job);
     if (job.status === "succeeded") {

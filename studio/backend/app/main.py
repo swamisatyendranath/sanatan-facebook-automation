@@ -397,6 +397,16 @@ class SceneImageRequest(BaseModel):
     reference_labels: list[str] = Field(default_factory=list, max_length=4)
     reference_weight: float = Field(default=0.75, ge=0.0, le=1.0)
 
+    @field_validator("model_choice", mode="before")
+    @classmethod
+    def normalize_model_choice(cls, value: object) -> str:
+        cleaned = str(value or "auto_best").strip()
+        if cleaned in ("", "qwen_image_2512", "flux_2_dev", "flux_1_dev", "flux_1_schnell"):
+            return "auto_best"
+        if cleaned not in ("auto_best", "gemini_imagen", "pollinations_flux", "cloudflare_flux"):
+            return "auto_best"
+        return cleaned
+
     @field_validator("reference_images")
     @classmethod
     def validate_reference_images(cls, images: list[str]) -> list[str]:
