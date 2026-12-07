@@ -1257,12 +1257,13 @@ def _call_hf_image_model(
         if qwen_inf:
             stages.append(("Qwen Image Inference", _try_hf_inference_image, {**common, "models": qwen_inf}))
     elif model_choice == "flux_2_dev":
-        # FLUX is used only when the user explicitly selects it.
-        if other_hd_spaces:
-            stages.append(("HF FLUX ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": other_hd_spaces}))
+        # FLUX is used only when explicitly selected. Try the direct inference
+        # endpoint first so a successful primary route is not mislabeled as fallback.
         flux_inf = [m for m in all_inf_models if "flux" in m.lower()]
         if flux_inf:
             stages.append(("HF FLUX Inference", _try_hf_inference_image, {**common, "models": flux_inf}))
+        if other_hd_spaces:
+            stages.append(("HF FLUX ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": other_hd_spaces}))
     else:
         # Auto prioritizes Qwen-Image-2512 ZeroGPU and Qwen inference.
         # It does not silently fall back to portrait-prone FLUX or unsupported SD 3.5 Router models.
