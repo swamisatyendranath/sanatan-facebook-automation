@@ -440,7 +440,7 @@ export default function VoiceoverStudio() {
         <option value="rakshas">Rakshas · deep, rough, powerful, intelligible</option>
         <option value="friendly_adult">Friendly adult · relaxed conversational</option>
       </select>
-      <p className="voice-hint"><strong>AI voice artists:</strong> Baby Girl, Baby Boy, Elderly Man and Rakshas must each use their own designed voice ID. They will never be silently replaced with Gacrux or Charon. Until a dedicated ID is configured, generation will show a clear setup message. Natural adult voices continue to use the selected Gemini artist above.</p>
+      <p className="voice-hint"><strong>Character voice modes:</strong> Baby Girl, Baby Boy, Elderly Man and Rakshas use a dedicated designed voice when configured. Until then, Gemini will attempt an experimental prompt-directed performance using the selected speaker; this is not a separate stored voice and may not fully change vocal identity. Natural voices remain unchanged. No paid voice creation is triggered.</p>
       <div className="voice-character-library">
         <div className="voice-section-title"><Sparkles size={16}/><strong>VOICE CHARACTER LIBRARY</strong></div>
         <p className="voice-hint">Save a complete character setup on this device and reuse it in future stories. This stores voice settings, not an audio recording or a cloned person's voice.</p>
