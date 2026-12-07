@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import os
 import re
 import subprocess
@@ -32,6 +33,8 @@ from .songs_studio import (
     hf_tokens_list,
 )
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_CLOUDFLARE_IMAGE_MODELS = (
     "@cf/black-forest-labs/flux-2-dev",
     "@cf/leonardo/lucid-origin",
@@ -53,15 +56,11 @@ DEFAULT_POLLINATIONS_IMAGE_MODELS = (
     "gptimage",
     "flux",
 )
-DEFAULT_NVIDIA_IMAGE_MODELS = (
-    "black-forest-labs/flux.1-dev",
-    "stabilityai/stable-diffusion-3-medium",
-)
+DEFAULT_NVIDIA_IMAGE_MODELS = ("black-forest-labs/flux.1-dev",)
 DEFAULT_HF_HIGH_DETAIL_MODELS = (
     "black-forest-labs/FLUX.1-dev",
     "Qwen/Qwen-Image",
     "stabilityai/stable-diffusion-3.5-large",
-    "stabilityai/stable-diffusion-xl-base-1.0",
 )
 DEFAULT_HF_IMAGE_MODELS = DEFAULT_HF_HIGH_DETAIL_MODELS
 DEFAULT_HF_HIGH_DETAIL_SPACES = (
@@ -71,11 +70,11 @@ DEFAULT_HF_HIGH_DETAIL_SPACES = (
 )
 DEFAULT_HF_IMAGE_SPACES = DEFAULT_HF_HIGH_DETAIL_SPACES
 IMAGE_MODEL_CHOICES: dict[str, str] = {
-    "auto_best": "Auto Best (NVIDIA NIM -> HF Router -> Gemini/Pollinations -> Cloudflare FLUX.2)",
-    "nvidia_nim": "NVIDIA NIM (FLUX.1-dev / SD 3 Medium)",
+    "auto": "Auto Best (NVIDIA NIM FLUX.1-dev -> Cloudflare FLUX.2-dev -> Pollinations)",
+    "nvidia": "NVIDIA NIM • FLUX.1-dev",
+    "cloudflare": "Cloudflare • FLUX.2-dev",
+    "pollinations": "Pollinations AI • GPTImage / FLUX",
     "gemini_imagen": "Google Gemini 2.5 Flash / Imagen 4",
-    "pollinations_flux": "Pollinations AI (GPTImage / FLUX)",
-    "cloudflare_flux": "Cloudflare @cf/black-forest-labs/flux-2-dev",
 }
 DEFAULT_HF_UPSCALE_SPACES = (
     "ai-forever/Real-ESRGAN",
@@ -305,16 +304,12 @@ def get_studio_media_status() -> dict[str, Any]:
     primary_provider = (
         "NVIDIA NIM"
         if nvidia_configured
-        else (
-            "Hugging Face Inference"
-            if tokens
-            else ("Google Gemini / Imagen" if gemini_configured else ("Cloudflare Workers AI" if cf_configured else "Pollinations AI"))
-        )
+        else ("Cloudflare Workers AI" if cf_configured else "Pollinations AI")
     )
     primary_model = (
         DEFAULT_NVIDIA_IMAGE_MODELS[0]
         if nvidia_configured
-        else (DEFAULT_HF_IMAGE_MODELS[0] if tokens else (DEFAULT_GEMINI_IMAGE_MODELS[0] if gemini_configured else cf_model))
+        else (cf_model if cf_configured else f"pollinations/{DEFAULT_POLLINATIONS_IMAGE_MODELS[0]}")
     )
     return {
         "image_generation_configured": True,
@@ -340,8 +335,8 @@ def get_studio_media_status() -> dict[str, Any]:
         "reference_image_model": cf_model if cf_configured else "gemini-2.5-flash-image",
         "provider": primary_provider,
         "model": primary_model,
-        "image_model_quality": "NVIDIA NIM FLUX.1-dev -> HF Router FLUX.1-dev / Qwen-Image -> Gemini / Pollinations -> Cloudflare flux-2-dev",
-        "image_model_billing_note": "Rotates NVIDIA_API_KEYS, HF_TOKENS, and GEMINI_API_KEYS before Cloudflare fallback.",
+        "image_model_quality": "NVIDIA NIM FLUX.1-dev (30 steps) -> Cloudflare FLUX.2-dev (28 steps) -> Pollinations GPTImage/FLUX",
+        "image_model_billing_note": "Fast direct REST pipeline rotating NVIDIA_API_KEYS -> Cloudflare Workers AI -> zero-quota Pollinations.",
         "free_daily_neuron_allocation": 10000,
         "style_presets": [{"id": k, "label": v["label"]} for k, v in IMAGE_STYLE_PRESETS.items()],
         "aspect_ratios": list(ASPECT_RATIO_DIMENSIONS.keys()),
@@ -497,7 +492,7 @@ def _try_cloudflare_image(
         resp = None
         for idx, spec in enumerate(req_specs):
             try:
-                resp = httpx.post(url, headers=headers, timeout=240.0, **spec)
+                resp = httpx.post(url, headers=headers, timeout=20.0, **spec)
             except Exception as exc:
                 errors.append(f"{model}: {type(exc).__name__}: {str(exc)[:140]}")
                 resp = None
@@ -591,21 +586,21 @@ def _try_hf_inference_image(
                     endpoint,
                     headers=headers,
                     json={"inputs": full_prompt, "parameters": params},
-                    timeout=180.0,
+                    timeout=20.0,
                 )
                 if resp.status_code in (400, 422) and ("negative_prompt" in params or "seed" in params):
                     resp = httpx.post(
                         endpoint,
                         headers=headers,
                         json={"inputs": full_prompt, "parameters": {"width": hf_w, "height": hf_h}},
-                        timeout=180.0,
+                        timeout=20.0,
                     )
                 if resp.status_code in (400, 422):
                     resp = httpx.post(
                         endpoint,
                         headers=headers,
                         json={"inputs": full_prompt},
-                        timeout=180.0,
+                        timeout=20.0,
                     )
                 if resp.status_code in (429, 503) or _is_quota_or_rate_limit_error(resp.text):
                     last_error = f"{hf_model} quota/busy ({resp.status_code}): {resp.text[:220]}"
@@ -1068,7 +1063,7 @@ def _try_pollinations_image(
     errors: list[str] = []
     for model_label, host_label, url in targets:
         try:
-            resp = httpx.get(url, headers=headers, timeout=45.0, follow_redirects=True)
+            resp = httpx.get(url, headers=headers, timeout=12.0, follow_redirects=True)
             if resp.status_code >= 400:
                 reason = " ".join((resp.text or "").split())[:180]
                 errors.append(
@@ -1187,13 +1182,18 @@ def _try_nvidia_image(
     seed: int | None,
     fallback_used: bool = False,
 ) -> dict[str, Any]:
-    """Generate image via NVIDIA NIM GenAI API (flux.1-dev -> sd-3-medium), rotating NVIDIA_API_KEYS on 429/quota."""
+    """Generate image via NVIDIA NIM GenAI API (black-forest-labs/flux.1-dev), rotating NVIDIA_API_KEYS with 25s timeout."""
     keys = nvidia_api_keys_list()
     if not keys:
         raise RuntimeError("NVIDIA_API_KEYS / NVIDIA_API_KEY is not configured.")
 
-    nim_w = max(512, min(1440, (int(width) // 16) * 16))
-    nim_h = max(512, min(1440, (int(height) // 16) * 16))
+    nim_dims = {
+        "1:1": (1024, 1024),
+        "9:16": (832, 1216),
+        "4:5": (832, 1216),
+        "16:9": (1216, 832),
+    }
+    nim_w, nim_h = nim_dims.get(aspect_ratio, (832, 1216))
     nim_ratio = {"9:16": "9:16", "16:9": "16:9", "1:1": "1:1", "4:5": "3:4"}.get(aspect_ratio, "9:16")
     eff_seed = int(seed) if seed is not None else 108
 
@@ -1205,48 +1205,62 @@ def _try_nvidia_image(
         if is_flux:
             full_payload: dict[str, Any] = {
                 "prompt": full_prompt,
+                "mode": "base",
+                "cfg_scale": 3.5,
                 "width": nim_w,
                 "height": nim_h,
-                "cfg_scale": round(float(guidance), 2),
-                "steps": 28,
                 "seed": eff_seed,
+                "steps": 30,
             }
-            min_payload: dict[str, Any] = {"prompt": full_prompt, "width": nim_w, "height": nim_h, "steps": 28}
+            min_payload: dict[str, Any] = {
+                "prompt": full_prompt,
+                "width": nim_w,
+                "height": nim_h,
+                "steps": 30,
+            }
         else:
             full_payload = {
                 "prompt": full_prompt,
-                "cfg_scale": round(float(guidance), 2),
+                "cfg_scale": 3.5,
                 "aspect_ratio": nim_ratio,
-                "steps": 28,
+                "steps": 30,
                 "seed": eff_seed,
             }
             if merged_negative:
                 full_payload["negative_prompt"] = merged_negative[:500]
-            min_payload = {"prompt": full_prompt, "aspect_ratio": nim_ratio, "steps": 28}
+            min_payload = {"prompt": full_prompt, "aspect_ratio": nim_ratio, "steps": 30}
 
         ordered_keys = [k for k in keys if k not in rate_limited_keys] + [k for k in keys if k in rate_limited_keys]
-        for api_key in ordered_keys:
+        for key_idx, api_key in enumerate(ordered_keys):
             headers = {
                 "Authorization": f"Bearer {api_key}",
                 "Accept": "application/json",
                 "Content-Type": "application/json",
             }
             try:
-                resp = httpx.post(url, headers=headers, json=full_payload, timeout=120.0)
+                resp = httpx.post(url, headers=headers, json=full_payload, timeout=25.0)
                 if resp.status_code in (400, 422):
-                    resp = httpx.post(url, headers=headers, json=min_payload, timeout=120.0)
+                    resp = httpx.post(url, headers=headers, json=min_payload, timeout=25.0)
                 if resp.status_code in (402, 429):
                     rate_limited_keys.add(api_key)
-                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:160]}")
+                    err_msg = f"{model_name} HTTP {resp.status_code}: {' '.join((resp.text or '').split())[:180]}"
+                    logger.warning("NVIDIA NIM %s key #%d rate-limited: %s", model_name, key_idx + 1, err_msg)
+                    errors.append(err_msg)
                     continue
                 if resp.status_code in (401, 403):
-                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:160]}")
+                    err_msg = f"{model_name} HTTP {resp.status_code}: {' '.join((resp.text or '').split())[:180]}"
+                    logger.warning("NVIDIA NIM %s key #%d auth failed: %s", model_name, key_idx + 1, err_msg)
+                    errors.append(err_msg)
                     continue
                 if resp.status_code == 404:
-                    errors.append(f"{model_name} HTTP 404: {resp.text[:160]}")
+                    err_msg = f"{model_name} HTTP 404: {' '.join((resp.text or '').split())[:180]}"
+                    logger.warning("NVIDIA NIM %s unavailable: %s", model_name, err_msg)
+                    errors.append(err_msg)
                     break
                 if resp.status_code >= 400:
-                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:160]}")
+                    err_msg = f"{model_name} HTTP {resp.status_code}: {' '.join((resp.text or '').split())[:180]}"
+                    logger.warning("NVIDIA NIM %s key #%d HTTP error: %s", model_name, key_idx + 1, err_msg)
+                    errors.append(err_msg)
                     continue
 
                 data = resp.json()
@@ -1274,7 +1288,9 @@ def _try_nvidia_image(
                 errors.append(f"{model_name}: empty image payload from NVIDIA NIM")
                 break
             except Exception as exc:
-                errors.append(f"{model_name}: {type(exc).__name__}: {str(exc)[:160]}")
+                err_msg = f"{model_name}: {type(exc).__name__}: {str(exc)[:180]}"
+                logger.warning("NVIDIA NIM %s key #%d exception: %s", model_name, key_idx + 1, err_msg)
+                errors.append(err_msg)
                 continue
 
     raise RuntimeError("; ".join(errors) or "NVIDIA NIM image generation failed.")
@@ -1358,15 +1374,23 @@ def generate_studio_image(
     reference_images: list[str] | None = None,
     reference_labels: list[str] | None = None,
     reference_weight: float = 0.75,
-    model_choice: str = "auto_best",
+    model_choice: str = "auto",
 ) -> dict[str, Any]:
-    """Generate high-detail images: NVIDIA NIM (#1) -> HF Router (#2) -> Gemini/Pollinations -> Cloudflare flux-2-dev."""
+    """Generate high-detail images: NVIDIA NIM (FLUX.1-dev) -> Cloudflare (flux-2-dev) -> Pollinations (gptimage/flux)."""
     refs = reference_images or []
     labels = reference_labels or []
-    choice = (model_choice or "auto_best").strip()
+    raw_choice = (model_choice or "auto").strip()
+    choice_aliases = {
+        "auto_best": "auto",
+        "best": "auto",
+        "nvidia_nim": "nvidia",
+        "cloudflare_flux": "cloudflare",
+        "pollinations_flux": "pollinations",
+    }
+    choice = choice_aliases.get(raw_choice, raw_choice)
     valid_choices = set(IMAGE_MODEL_CHOICES) | {"qwen_image_2512", "flux_2_dev", "flux_1_schnell"}
     if choice not in valid_choices:
-        choice = "auto_best"
+        choice = "auto"
     width, height = ASPECT_RATIO_DIMENSIONS.get(aspect_ratio, (768, 1365))
     directed_prompt = (
         _cinematic_art_director_prompt(prompt=prompt, style_preset=style_preset, aspect_ratio=aspect_ratio)
@@ -1426,7 +1450,7 @@ def generate_studio_image(
             aspect_ratio=aspect_ratio,
             guidance=guidance,
             seed=seed,
-            model_choice=choice,
+            model_choice=raw_choice,
             fallback_used=is_fb,
         )
 
@@ -1447,61 +1471,47 @@ def generate_studio_image(
 
     nvidia_ready = bool(nvidia_api_keys_list()) and not refs
     gemini_ready = bool(gemini_api_keys_list())
-    hf_ready = bool(hf_tokens_list())
+    cf_ready = bool(os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.getenv("CLOUDFLARE_API_TOKEN", "").strip())
 
-    if choice == "nvidia_nim":
+    if choice == "nvidia":
         pipeline: list[tuple[str, Any]] = [("NVIDIA NIM", _run_nvidia)]
-        if hf_ready:
-            pipeline.append(("Hugging Face", _run_hf))
-        if gemini_ready:
-            pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        if cf_ready:
+            pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
         pipeline.append(("Pollinations AI", _run_pollinations))
-        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
     elif choice == "gemini_imagen":
         pipeline = [("Google Gemini / Imagen", _run_gemini)]
         if nvidia_ready:
             pipeline.append(("NVIDIA NIM", _run_nvidia))
-        if hf_ready:
-            pipeline.append(("Hugging Face", _run_hf))
+        if cf_ready:
+            pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
         pipeline.append(("Pollinations AI", _run_pollinations))
-        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
-    elif choice == "pollinations_flux":
+    elif choice == "pollinations":
         pipeline = [("Pollinations AI", _run_pollinations)]
         if nvidia_ready:
             pipeline.append(("NVIDIA NIM", _run_nvidia))
-        if hf_ready:
-            pipeline.append(("Hugging Face", _run_hf))
-        if gemini_ready:
-            pipeline.append(("Google Gemini / Imagen", _run_gemini))
-        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
-    elif choice == "cloudflare_flux" or (choice == "auto_best" and refs):
+        if cf_ready:
+            pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
+    elif choice == "cloudflare" or (choice == "auto" and refs):
         pipeline = [("Cloudflare Workers AI", _run_cloudflare)]
         if nvidia_ready:
             pipeline.append(("NVIDIA NIM", _run_nvidia))
-        if hf_ready:
-            pipeline.append(("Hugging Face", _run_hf))
+        pipeline.append(("Pollinations AI", _run_pollinations))
         if gemini_ready:
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
-        pipeline.append(("Pollinations AI", _run_pollinations))
     elif choice in ("qwen_image_2512", "flux_2_dev", "flux_1_schnell"):
         pipeline = [("Hugging Face", _run_hf)]
         if nvidia_ready:
             pipeline.append(("NVIDIA NIM", _run_nvidia))
-        if gemini_ready:
-            pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        if cf_ready:
+            pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
         pipeline.append(("Pollinations AI", _run_pollinations))
-        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
     else:
-        # auto_best: #1 NVIDIA NIM -> #2 HF Router Serverless (+ZeroGPU) -> Gemini -> Pollinations -> Cloudflare flux-2-dev
+        # auto: #1 NVIDIA NIM (FLUX.1-dev) -> #2 Cloudflare (@cf/black-forest-labs/flux-2-dev) -> #3 Pollinations (gptimage/flux)
         pipeline = []
         if nvidia_ready:
             pipeline.append(("NVIDIA NIM", _run_nvidia))
-        if hf_ready:
-            pipeline.append(("Hugging Face", _run_hf))
-        if gemini_ready:
-            pipeline.append(("Google Gemini / Imagen", _run_gemini))
-        pipeline.append(("Pollinations AI", _run_pollinations))
         pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
+        pipeline.append(("Pollinations AI", _run_pollinations))
 
     errors: list[str] = []
     for idx, (label, runner) in enumerate(pipeline):
