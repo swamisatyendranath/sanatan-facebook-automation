@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-07",
+  "slot": "panchang",
+  "title": "सोमवार का पंचांग और आध्यात्मिक चेतना | 7 दिसंबर 2026",
+  "model": "gemini-2.5-flash-preview-tts",
+  "voice": "Charon",
+  "audio": "generated/2026-12-07-panchang-voice.wav",
+  "duration_seconds": 59.65
+}
