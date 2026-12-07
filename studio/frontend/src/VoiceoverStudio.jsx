@@ -199,17 +199,6 @@ export default function VoiceoverStudio() {
   },[voiceProvider]);
 
   useEffect(()=>{
-    if(voiceProvider!=="nvidia"||!nvidiaVoices.length)return;
-    const locale=language==="English"?"en-us":"hi-in";
-    const choices=nvidiaVoices.filter(item=>item.locale===locale);
-    if(!choices.length)return;
-    if(!choices.some(item=>item.name===voice)){
-      setVoice(choices[0].name);
-      setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");
-    }
-  },[voiceProvider,language,nvidiaVoices]);
-
-  useEffect(()=>{
     try {
       const saved=JSON.parse(localStorage.getItem("sanatan_voice_character_profiles")||"[]");
       if(Array.isArray(saved))setSavedCharacterProfiles(saved.filter(item=>item&&typeof item.name==="string"&&item.settings));
@@ -462,10 +451,10 @@ export default function VoiceoverStudio() {
         <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>{setLanguage(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");setMessage("");}}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
         <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);if(g==="Male")setVoice("Charon");else if(g==="Female")setVoice("Gacrux");}}><option value="None">Auto / None — don't filter by gender</option><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
       </div>
-      {voiceProvider==="nvidia"&&<p className="voice-hint">{nvidiaVoiceStatus||"NVIDIA voice catalog has not loaded yet."} These are real provider voice IDs, not pitch-shifted effects.</p>}
+      {voiceProvider==="nvidia"&&<p className="voice-hint">{nvidiaVoiceStatus||"NVIDIA voice catalog has not loaded yet."} Full provider catalog is shown below; each option includes its language code. Choose a voice matching your narration language for the best result.</p>}
       <label className="field-label">{voiceProvider==="nvidia"?"NVIDIA MAGPIE VOICE ID":"VOICE CHARACTER ("+(gender==="None"?"ALL SPEAKERS":gender.toUpperCase()+"-SOUNDING OPTIONS")+")"}</label>
       <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
-        {voiceProvider==="nvidia"?nvidiaVoices.filter(item=>item.locale===(language==="English"?"en-us":"hi-in")).map(item=><option key={item.name} value={item.name}>{item.speaker} · {item.emotion} ({item.locale.toUpperCase()})</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
+        {voiceProvider==="nvidia"?nvidiaVoices.map(item=><option key={item.name} value={item.name}>{item.speaker} · {item.emotion} · {item.locale.toUpperCase()}</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
       {voiceProvider==="gemini"?<>
         <label className="field-label">VOICE PERSONA · NATURAL CHARACTER</label>
