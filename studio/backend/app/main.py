@@ -1077,7 +1077,7 @@ class VoiceoverRequest(BaseModel):
     text: str = Field(min_length=1, max_length=24000)
     language: Literal["Hindi", "English", "Hinglish"] = "Hindi"
     voice: str = Field(default="Gacrux", max_length=40)
-    voice_persona: Literal["natural", "baby_boy", "baby_girl", "child", "whisper", "rishi", "elder", "friendly_adult"] = "natural"
+    voice_persona: Literal["natural", "baby_boy", "baby_girl", "child", "whisper", "rishi", "elder", "rakshas", "friendly_adult"] = "natural"
     delivery_style: Literal["normal", "calm", "energetic", "documentary", "devotional", "storytelling", "cinematic", "conversational", "news", "explainer", "suspense", "soothing", "children", "trailer"] = "documentary"
     pace: Literal["slow", "measured", "conversational", "brisk"] = "measured"
     emotion: Literal["warm", "devotional", "serious", "joyful", "dramatic", "gentle", "neutral"] = "warm"
@@ -1091,6 +1091,24 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         raise HTTPException(status_code=503, detail="Gemini API key is not configured on the Studio backend.")
     model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
     voice = payload.voice.strip()
+    # Dedicated designed-voice IDs are configured server-side after they are
+    # created in the user's authorized Gemini Voice Design project. Never
+    # silently substitute an adult preset for a requested character.
+    designed_voice_env = {
+        "baby_girl": "GEMINI_VOICE_BABY_GIRL_ID",
+        "baby_boy": "GEMINI_VOICE_BABY_BOY_ID",
+        "elder": "GEMINI_VOICE_ELDER_MAN_ID",
+        "rakshas": "GEMINI_VOICE_RAKSHAS_ID",
+    }
+    required_voice_env = designed_voice_env.get(payload.voice_persona)
+    if required_voice_env:
+        designed_voice_id = os.getenv(required_voice_env, "").strip()
+        if not designed_voice_id:
+            raise HTTPException(
+                status_code=503,
+                detail=f"{payload.voice_persona.replace('_', ' ').title()} is not configured yet. Add its dedicated Gemini Voice Design ID as {required_voice_env}; no adult voice will be substituted."
+            )
+        voice = designed_voice_id
     personas = {
         "natural": "Use the selected voice's natural identity and timbre. Do not imitate another age or alter pitch.",
         "baby_boy": "A genuinely youthful young boy character, playful and curious, with natural childlike articulation and lively expression. Do not create this effect by mechanically raising pitch; no echo, reverb, chorus or robotic processing.",
@@ -1099,6 +1117,7 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         "whisper": "A real intimate whisper, very soft and close, gently articulated, still intelligible. No echo, reverb or artificial breath fragments.",
         "rishi": "A naturally mature Indian sage-like male narrator, calm, grounded, resonant and wise, with gentle gravitas. Keep the original vocal timbre; do not lower pitch mechanically. No echo or reverb.",
         "elder": "A naturally aged storyteller, warm and measured, with subtle age and calm phrasing. Do not simulate age by pitch shifting or adding echo.",
+        "rakshas": "A fictional mythological rakshasa character with a very deep, rough, powerful and ominous voice; every Hindi word must remain clearly articulated and intelligible. No unintelligible growling, distortion or excessive effects.",
         "friendly_adult": "A warm, friendly, natural adult conversational voice, relaxed and expressive."
     }
     styles = {
