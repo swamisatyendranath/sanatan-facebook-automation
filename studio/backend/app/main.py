@@ -376,6 +376,7 @@ from .media_studio import (
     submit_video_animation_job,
     upscale_studio_image,
 )
+from .songs_studio import get_hf_tokens_status as _get_shared_hf_tokens_status
 
 
 class SceneImageRequest(BaseModel):
@@ -463,6 +464,11 @@ class ImageUpscaleRequest(BaseModel):
 @app.get("/api/media/status")
 def media_status() -> dict:
     return get_studio_media_status()
+
+@app.get("/api/media/tokens-status")
+async def media_tokens_status() -> dict:
+    """Expose the same non-secret HF account rotation status used by Songs Studio."""
+    return await asyncio.to_thread(_get_shared_hf_tokens_status)
 
 
 def _scene_image_kwargs(payload: SceneImageRequest) -> dict:
