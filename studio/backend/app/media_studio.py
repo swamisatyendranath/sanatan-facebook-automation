@@ -1224,7 +1224,7 @@ def _call_hf_image_model(
     model_choice: str = "auto_best",
     fallback_used: bool = False,
 ) -> dict[str, Any]:
-    """Run high-detail HF models (Qwen-2512 / Qwen-Image / FLUX.1-dev / SD 3.5); FLUX.1-schnell stays disabled unless explicitly requested."""
+    """Route explicit Qwen/FLUX choices without silent downgrade; Schnell stays opt-in."""
     all_inf_models = hf_image_models(model_choice)
     high_detail_inf = [m for m in all_inf_models if m != "black-forest-labs/FLUX.1-schnell"]
     explicit_schnell_inf = [m for m in all_inf_models if m == "black-forest-labs/FLUX.1-schnell"]
