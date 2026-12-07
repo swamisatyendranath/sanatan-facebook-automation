@@ -1,4 +1,5 @@
 name: Deploy Sanatan Video Studio
+run-name: Deploy studio from premium-upgrade
 
 on:
   push:
