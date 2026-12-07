@@ -448,11 +448,25 @@ def _compose_styled_image_prompt(
 ) -> tuple[str, str]:
     preset_cfg = IMAGE_STYLE_PRESETS.get(style_preset) or IMAGE_STYLE_PRESETS["photorealistic_mythology"]
     ratio_hint = {
-        "9:16": "Vertical 9:16 portrait composition.",
-        "16:9": "Horizontal 16:9 widescreen film frame.",
-        "1:1": "Balanced 1:1 square sacred portrait composition.",
-        "4:5": "Vertical 4:5 editorial devotional framing.",
-    }.get(aspect_ratio, "Balanced framing.")
+        "9:16": (
+            "Vertical 9:16 FULL ENVIRONMENTAL CINEMATIC FRAME, not a portrait crop: "
+            "show the complete scene from foreground to distant background, full seated or standing body "
+            "when relevant, visible surroundings and sacred story elements; keep the main subject moderately "
+            "sized in the frame with generous environment around it."
+        ),
+        "16:9": (
+            "Horizontal 16:9 widescreen cinematic establishing frame with layered foreground, midground "
+            "and background; show the complete environment and all story-critical subjects."
+        ),
+        "1:1": (
+            "Square 1:1 environmental devotional composition, subject and meaningful surroundings both "
+            "clearly visible; avoid tight headshot framing."
+        ),
+        "4:5": (
+            "Vertical 4:5 environmental devotional composition with full scene context and visible surroundings, "
+            "not a headshot or cropped fashion portrait."
+        ),
+    }.get(aspect_ratio, "Environmental cinematic framing with visible surroundings.")
 
     ref_hint = ""
     if reference_images:
@@ -475,7 +489,18 @@ def _compose_styled_image_prompt(
             f"{user_clean}, modestly attired in traditional silk dhoti or sacred robes, angavastram drape, and rudraksha beads"
         )
     direction_suffix = f" Sacred visual direction: {deity_direction}." if deity_direction else ""
-    style_suffix = f" {ratio_hint} Style: {preset_cfg['suffix']}.{direction_suffix} No text, no watermark.{ref_hint}"
+    composition_lock = (
+        " COMPOSITION OVERRIDE (higher priority than style): depict a complete story scene, not a character "
+        "portrait. Keep the camera far enough back to show the location and all named supporting elements. "
+        "Use a wide/medium-wide establishing shot, layered foreground, midground and background, clear spatial "
+        "relationships, and substantial visible environment. The main character must not fill the frame. "
+        "No close-up, extreme close-up, headshot, bust shot, waist-up crop, studio portrait, centered passport "
+        "pose, or empty blurred backdrop."
+    )
+    style_suffix = (
+        f" {ratio_hint} Style: {preset_cfg['suffix']}.{direction_suffix}"
+        f"{composition_lock} No text, no watermark.{ref_hint}"
+    )
     budget = max(200, 3200 - len(style_suffix))
     full_prompt = user_clean[:budget].rstrip() + style_suffix
 
@@ -484,7 +509,12 @@ def _compose_styled_image_prompt(
         for p in (negative_prompt or "", deity_negative, _ATTIRE_NEGATIVE_GUARD, preset_cfg["negative"])
         if p and p.strip()
     ]
-    merged_neg = ", ".join(dict.fromkeys(neg_parts))[:1000]
+    neg_parts.extend([
+        "close-up portrait, extreme close-up, headshot, bust portrait, waist-up crop, fashion portrait, "
+        "passport photo composition, isolated subject, empty studio background, cropped environment, "
+        "missing requested supporting subjects, missing requested sacred objects"
+    ])
+    merged_neg = ", ".join(dict.fromkeys(neg_parts))[:1400]
     return full_prompt, merged_neg
 
 
@@ -1419,11 +1449,15 @@ def _cinematic_art_director_prompt(
     director_system = (
         "You are a Cinematic Art Director for authentic Indian devotional epic cinema.\n"
         f"Style: {preset_cfg['label']}. Aspect framing: {aspect_ratio}.\n"
-        "Expand the user's concise prompt into a vivid single-paragraph English visual prompt strictly preserving "
-        "the exact deity/character, masculine/feminine accuracy, and setting. Include: radiant luminous golden Om "
-        "mandala halo behind sacred deity figures when fitting, authentic sacred attributes & traditional attire, "
-        "dramatic volumetric god-rays, deep atmospheric shadows, rich filmic contrast, and ultra-sharp skin, fabric, "
-        "metal, and stone textures. Output only the expanded image prompt text (60-130 words, no quotes or markdown)."
+        "Expand the user's concise prompt into a vivid single-paragraph English visual prompt while STRICTLY "
+        "preserving every requested scene element, setting, supporting subject and object. Never replace a described "
+        "environmental scene with a generic deity portrait. For vertical 9:16, use a full environmental establishing "
+        "composition: camera pulled back, full scene context, visible foreground/midground/background, subject not "
+        "filling the frame. Explicitly retain named elements such as Nandi, Shiva lingam, diya, kalash, trishul and "
+        "Kailash whenever the user requests them. No close-up, headshot, bust shot or waist-up crop unless the user "
+        "explicitly asks for one. Include authentic sacred attributes & traditional attire, motivated cinematic light, "
+        "rich filmic contrast and detailed natural textures. Output only the expanded image prompt text (80-150 words, "
+        "no quotes or markdown)."
     )
 
     if keys:
