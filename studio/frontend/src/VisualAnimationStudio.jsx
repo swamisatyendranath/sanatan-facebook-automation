@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Browser } from "@capacitor/browser";
 import {
   CAMERA_MOTION_OPTIONS,
   IMAGE_ASPECT_RATIOS,
@@ -448,7 +449,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         </div>
         <p className="muted-copy">ChatGPT को इस workspace में खोलने का प्रयास करें। अगर browser सुरक्षा के कारण embedded login उपलब्ध न हो, तो Open ChatGPT दबाकर उसी account में login करें।</p>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0" }}>
-          <a className="primary-btn" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Open ChatGPT <span aria-hidden="true">↗</span></a>
+          <button className="primary-btn" type="button" onClick={async () => { try { await Browser.open({ url: "https://chatgpt.com/", presentationStyle: "popover" }); } catch { window.open("https://chatgpt.com/", "_blank", "noopener,noreferrer"); } }}>Open ChatGPT in Browser <span aria-hidden="true">↗</span></button>
           <label className="secondary-btn" style={{ cursor: "pointer" }}>
             <Upload size={14} /> IMPORT FROM CHATGPT
             <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={handleChatGPTImport} style={{ display: "none" }} />
