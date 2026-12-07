@@ -199,6 +199,17 @@ export default function VoiceoverStudio() {
   },[voiceProvider]);
 
   useEffect(()=>{
+    if(voiceProvider!=="nvidia"||!nvidiaVoices.length)return;
+    const locale=language==="English"?"en-us":"hi-in";
+    const choices=nvidiaVoices.filter(item=>item.locale===locale);
+    if(!choices.length)return;
+    if(!choices.some(item=>item.name===voice)){
+      setVoice(choices[0].name);
+      setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");
+    }
+  },[voiceProvider,language,nvidiaVoices]);
+
+  useEffect(()=>{
     try {
       const saved=JSON.parse(localStorage.getItem("sanatan_voice_character_profiles")||"[]");
       if(Array.isArray(saved))setSavedCharacterProfiles(saved.filter(item=>item&&typeof item.name==="string"&&item.settings));
@@ -211,7 +222,7 @@ export default function VoiceoverStudio() {
   function saveCharacterProfile(){
     const name=characterProfileName.trim();
     if(!name)return;
-    const profile={id:globalThis.crypto?.randomUUID?.()||String(Date.now()),name,settings:{gender,language,voice,voicePersona,delivery,pace,emotion,accent}};
+    const profile={id:globalThis.crypto?.randomUUID?.()||String(Date.now()),name,settings:{voiceProvider,gender,language,voice,voicePersona,delivery,pace,emotion,accent}};
     setSavedCharacterProfiles(current=>[...current.filter(item=>item.name.toLowerCase()!==name.toLowerCase()),profile].slice(-30));
     setSelectedCharacterProfile(profile.id);setMessage("Character profile saved on this device.");
   }
@@ -219,7 +230,7 @@ export default function VoiceoverStudio() {
     const profile=savedCharacterProfiles.find(item=>item.id===id);
     if(!profile)return;
     const p=profile.settings||{};
-    setGender(p.gender||"Male");setLanguage(p.language||"Hindi");setVoice(p.voice||"Charon");
+    setVoiceProvider(p.voiceProvider||"gemini");setGender(p.gender||"Male");setLanguage(p.language||"Hindi");setVoice(p.voice||"Charon");
     setVoicePersona(p.voicePersona||"natural");setDelivery(p.delivery||"documentary");
     setPace(p.pace||"measured");setEmotion(p.emotion||"warm");setAccent(p.accent||"Indian Hindi");
     setSelectedCharacterProfile(id);setVoicePreviewUrl("");setAudioUrl("");setEffectAudioUrl("");
@@ -441,14 +452,14 @@ export default function VoiceoverStudio() {
       <div className="voice-gender-picker">
         <label className="field-label">CHOOSE VOICE GENDER</label>
         <div className="voice-gender-buttons">
-          <button type="button" className={gender==="Male"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Male");setVoice("Charon");}}>♂ MALE</button>
-          <button type="button" className={gender==="Female"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Female");setVoice("Gacrux");}}>♀ FEMALE</button>
-          <button type="button" className={gender==="None"?"gender-choice active":"gender-choice"} onClick={()=>setGender("None")}>AUTO / NONE</button>
+          <button type="button" className={gender==="Male"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Male");if(voiceProvider==="gemini")setVoice("Charon");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>♂ MALE</button>
+          <button type="button" className={gender==="Female"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Female");if(voiceProvider==="gemini")setVoice("Gacrux");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>♀ FEMALE</button>
+          <button type="button" className={gender==="None"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("None");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>AUTO / NONE</button>
         </div>
       </div>
       <div className="two-fields">
         <div><label className="field-label">VOICE ENGINE</label><select className="text-input" value={voiceProvider} onChange={e=>{setVoiceProvider(e.target.value);setVoicePreviewUrl("");setAudioUrl("");setEffectAudioUrl("");}}><option value="gemini">Gemini TTS · current</option><option value="nvidia">NVIDIA Magpie TTS · live voice IDs</option></select></div>
-        <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>setLanguage(e.target.value)}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
+        <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>{setLanguage(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");setMessage("");}}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
         <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);if(g==="Male")setVoice("Charon");else if(g==="Female")setVoice("Gacrux");}}><option value="None">Auto / None — don't filter by gender</option><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
       </div>
       {voiceProvider==="nvidia"&&<p className="voice-hint">{nvidiaVoiceStatus||"NVIDIA voice catalog has not loaded yet."} These are real provider voice IDs, not pitch-shifted effects.</p>}
