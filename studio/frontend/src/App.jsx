@@ -914,7 +914,6 @@ function App() {
               {voiceoverUrl && <audio className="voiceover-player" controls preload="metadata" src={voiceoverUrl}/>}
               {voiceError && <div className="notice"><AlertCircle size={16}/>{voiceError}</div>}
             </div>
-            <SoundEffectsPanel effects={soundEffects} onChange={updateSoundEffects}/>
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
             <div className="visual-tools">
               <div>
