@@ -42,44 +42,57 @@ function encodePcmWav(buffer) {
   }
   return new Blob([out],{type:"audio/wav"});
 }
-async function renderVoiceEffect(dataUrl,preset) {
+async function renderVoiceEffect(dataUrl,preset,intensity=1) {
   const response=await fetch(dataUrl);
+  if(!response.ok)throw new Error("Could not read the source audio.");
   const sourceBytes=await response.arrayBuffer();
   const AudioCtx=window.AudioContext||window.webkitAudioContext;
-  if(!AudioCtx||!window.OfflineAudioContext)throw new Error("This browser does not support local audio effects. Please use Chrome.");
+  if(!AudioCtx||!window.OfflineAudioContext)throw new Error("Local audio effects need a recent version of Chrome.");
   const decoder=new AudioCtx();
   try {
     const decoded=await decoder.decodeAudioData(sourceBytes.slice(0));
-    const rate=decoded.sampleRate, frames=Math.ceil(decoded.duration*rate);
-    const offline=new OfflineAudioContext(Math.max(1,Math.min(2,decoded.numberOfChannels)),frames,rate);
-    const src=offline.createBufferSource();src.buffer=decoded;
-    const filter=offline.createBiquadFilter();filter.type="peaking";filter.frequency.value=180;filter.Q.value=0.8;
-    const gain=offline.createGain();gain.gain.value=1;
-    let last=src;
     const settings={
-      clean:{detune:0,filter:"peaking",freq:180,db:0,echo:0,distort:0},
-      deep:{detune:-260,filter:"lowshelf",freq:240,db:5,echo:0,distort:0},
-      child:{detune:260,filter:"highshelf",freq:2200,db:3,echo:0,distort:0},
-      sage:{detune:-90,filter:"peaking",freq:260,db:2,echo:0.12,distort:0},
-      demon:{detune:-420,filter:"lowshelf",freq:180,db:7,echo:0.22,distort:0.16},
-      divine:{detune:0,filter:"highshelf",freq:3600,db:2,echo:0.28,distort:0}
+      clean:{cents:0,filter:"peaking",freq:180,db:0,echo:0,reverb:0,drive:0},
+      deep:{cents:-420,filter:"lowshelf",freq:220,db:6,echo:0.02,reverb:0.02,drive:0},
+      child:{cents:520,filter:"highshelf",freq:2400,db:4,echo:0,reverb:0,drive:0},
+      sage:{cents:-170,filter:"peaking",freq:300,db:2,echo:0.13,reverb:0.16,drive:0},
+      demon:{cents:-650,filter:"lowshelf",freq:170,db:8,echo:0.26,reverb:0.22,drive:0.22},
+      divine:{cents:0,filter:"highshelf",freq:3800,db:2,echo:0.32,reverb:0.38,drive:0}
     };
-    const cfg=settings[preset]||settings.clean;
-    src.detune.value=cfg.detune;filter.type=cfg.filter;filter.frequency.value=cfg.freq;filter.gain.value=cfg.db;
-    src.connect(filter);filter.connect(gain);last=gain;
-    if(cfg.distort){
-      const shaper=offline.createWaveShaper();const curve=new Float32Array(44100);
-      for(let i=0;i<curve.length;i++){const x=i*2/(curve.length-1)-1;curve[i]=((1+cfg.distort)*x)/(1+cfg.distort*Math.abs(x));}
-      shaper.curve=curve;last.connect(shaper);last=shaper;
+    const cfg=settings[preset]||settings.clean, amount=Math.max(0,Math.min(1.5,Number(intensity)||1));
+    const playbackRate=Math.pow(2,(cfg.cents*amount)/1200);
+    const rate=decoded.sampleRate;
+    const tail=(cfg.echo+cfg.reverb)>0?2.0:0.15;
+    const outputFrames=Math.ceil((decoded.duration/playbackRate+tail)*rate);
+    const offline=new OfflineAudioContext(Math.max(1,Math.min(2,decoded.numberOfChannels)),outputFrames,rate);
+    const src=offline.createBufferSource();src.buffer=decoded;
+    const filter=offline.createBiquadFilter();filter.type=cfg.filter;filter.frequency.value=cfg.freq;filter.Q.value=0.85;filter.gain.value=cfg.db*amount;
+    const level=offline.createGain();level.gain.value=0.88;
+    src.detune.value=cfg.cents*amount;
+    src.connect(filter);filter.connect(level);
+    let last=level;
+    if(cfg.drive){
+      const shaper=offline.createWaveShaper(), curve=new Float32Array(65536), drive=cfg.drive*amount;
+      for(let i=0;i<curve.length;i++){const x=i*2/(curve.length-1)-1;curve[i]=Math.tanh(x*(1+drive*14))/Math.tanh(1+drive*14);}
+      shaper.curve=curve;shaper.oversample="2x";last.connect(shaper);last=shaper;
     }
+    last.connect(offline.destination);
     if(cfg.echo){
-      const delay=offline.createDelay(1);delay.delayTime.value=0.24;
-      const feedback=offline.createGain();feedback.gain.value=cfg.echo*0.55;
-      const wet=offline.createGain();wet.gain.value=cfg.echo;
+      const delay=offline.createDelay(1.2);delay.delayTime.value=0.27;
+      const feedback=offline.createGain();feedback.gain.value=Math.min(0.42,cfg.echo*0.75*amount);
+      const wet=offline.createGain();wet.gain.value=cfg.echo*amount;
       last.connect(delay);delay.connect(wet);wet.connect(offline.destination);
       delay.connect(feedback);feedback.connect(delay);
     }
-    last.connect(offline.destination);src.start(0);
+    if(cfg.reverb){
+      const length=Math.floor(rate*(preset==="demon"?1.8:2.4));
+      const impulse=offline.createBuffer(2,length,rate);
+      for(let ch=0;ch<2;ch++){const data=impulse.getChannelData(ch);for(let i=0;i<length;i++){const fade=Math.pow(1-i/length,preset==="divine"?2.4:3.5);data[i]=(Math.random()*2-1)*fade*(ch===0?1:0.92);}}
+      const convolver=offline.createConvolver();convolver.buffer=impulse;
+      const wet=offline.createGain();wet.gain.value=cfg.reverb*amount*0.48;
+      last.connect(convolver);convolver.connect(wet);wet.connect(offline.destination);
+    }
+    src.start(0);
     const rendered=await offline.startRendering();
     return URL.createObjectURL(encodePcmWav(rendered));
   } finally { await decoder.close(); }
@@ -96,6 +109,7 @@ export default function VoiceoverStudio() {
   const [accent,setAccent]=useState("Indian Hindi");
   const [audioUrl,setAudioUrl]=useState("");
   const [effectPreset,setEffectPreset]=useState("clean");
+  const [effectIntensity,setEffectIntensity]=useState("1");
   const [effectBusy,setEffectBusy]=useState(false);
   const [effectAudioUrl,setEffectAudioUrl]=useState("");
   const [effectError,setEffectError]=useState("");
@@ -263,7 +277,7 @@ export default function VoiceoverStudio() {
   async function applyCloneEffect(){
     if(!cloneAudioUrl||cloneEffectBusy)return;
     setCloneEffectBusy(true);setCloneEffectError("");
-    try{const next=await renderVoiceEffect(cloneAudioUrl,effectPreset);if(cloneEffectAudioUrl)URL.revokeObjectURL(cloneEffectAudioUrl);setCloneEffectAudioUrl(next);}
+    try{const next=await renderVoiceEffect(cloneAudioUrl,effectPreset,effectIntensity);if(cloneEffectAudioUrl)URL.revokeObjectURL(cloneEffectAudioUrl);setCloneEffectAudioUrl(next);}
     catch(e){setCloneEffectError(e.message||"Could not apply the character effect.");}
     finally{setCloneEffectBusy(false);}
   }
@@ -318,7 +332,7 @@ export default function VoiceoverStudio() {
   async function applyVoiceEffect(){
     if(!audioUrl||effectBusy)return;
     setEffectBusy(true);setEffectError("");
-    try{const next=await renderVoiceEffect(audioUrl,effectPreset);if(effectAudioUrl)URL.revokeObjectURL(effectAudioUrl);setEffectAudioUrl(next);}
+    try{const next=await renderVoiceEffect(audioUrl,effectPreset,effectIntensity);if(effectAudioUrl)URL.revokeObjectURL(effectAudioUrl);setEffectAudioUrl(next);}
     catch(e){setEffectError(e.message||"Could not apply the voice effect.");}
     finally{setEffectBusy(false);}
   }
@@ -379,6 +393,9 @@ export default function VoiceoverStudio() {
         <select className="text-input" value={effectPreset} onChange={e=>setEffectPreset(e.target.value)}>
           <option value="clean">Natural / Clean</option><option value="deep">Deep powerful male</option><option value="child">Child / High pitch</option><option value="sage">Elderly sage</option><option value="demon">Rakshasa / Demon</option><option value="divine">Divine echo</option>
         </select>
+        <label className="field-label">EFFECT STRENGTH · {effectIntensity==="1"?"Normal":effectIntensity==="0.65"?"Subtle":"Powerful"}</label>
+        <input className="text-input" type="range" min="0.65" max="1.35" step="0.05" value={effectIntensity} onChange={e=>setEffectIntensity(e.target.value)}/>
+        </select>
         <button className="secondary-btn" type="button" onClick={applyVoiceEffect} disabled={effectBusy}>{effectBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {effectBusy?"Applying effect locally…":"Apply voice effect"}</button>
         {effectError&&<div className="notice">{effectError}</div>}
         {effectAudioUrl&&<div className="audio-result"><strong>Processed character voice · {effectPreset}</strong><audio controls src={effectAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadEffect}><Download size={15}/> Download effected WAV</button></div>}
@@ -428,6 +445,9 @@ export default function VoiceoverStudio() {
           <label className="field-label">USE THE SELECTED CHARACTER SOUND</label>
           <select className="text-input" value={effectPreset} onChange={e=>setEffectPreset(e.target.value)}>
             <option value="clean">Natural / Clean</option><option value="deep">Deep powerful male</option><option value="child">Child / High pitch</option><option value="sage">Elderly sage</option><option value="demon">Rakshasa / Demon</option><option value="divine">Divine echo</option>
+        </select>
+        <label className="field-label">EFFECT STRENGTH · {effectIntensity==="1"?"Normal":effectIntensity==="0.65"?"Subtle":"Powerful"}</label>
+        <input className="text-input" type="range" min="0.65" max="1.35" step="0.05" value={effectIntensity} onChange={e=>setEffectIntensity(e.target.value)}/>
           </select>
           <button className="secondary-btn" type="button" onClick={applyCloneEffect} disabled={cloneEffectBusy}>{cloneEffectBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {cloneEffectBusy?"Applying locally…":"Apply effect locally"}</button>
           {cloneEffectError&&<div className="notice">{cloneEffectError}</div>}
