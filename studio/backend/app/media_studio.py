@@ -39,6 +39,10 @@ DEFAULT_GEMINI_IMAGE_MODELS = (
     "imagen-4.0-generate-001",
     "imagen-4.0-fast-generate-001",
 )
+DEFAULT_GEMINI_ENHANCE_MODELS = (
+    "gemini-3.5-flash",
+    "gemini-2.5-flash",
+)
 DEFAULT_POLLINATIONS_IMAGE_MODELS = (
     "flux",
     "gptimage",
@@ -231,10 +235,22 @@ def hf_video_spaces(video_engine: str = "auto_cinematic") -> list[str]:
     return out
 
 
+def gemini_api_keys_list() -> list[str]:
+    """Return ordered, deduplicated Gemini API keys from GEMINI_API_KEYS and GEMINI_API_KEY."""
+    out: list[str] = []
+    for raw in (os.getenv("GEMINI_API_KEYS", ""), os.getenv("GEMINI_API_KEY", "")):
+        for item in re.split(r"[,;\s]+", raw.strip()):
+            cleaned = item.strip()
+            if cleaned and cleaned not in out:
+                out.append(cleaned)
+    return out
+
+
 def get_studio_media_status() -> dict[str, Any]:
     """Return provider readiness, fallback models, presets, and active video/upscale options."""
     cf_configured = bool(os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.getenv("CLOUDFLARE_API_TOKEN", "").strip())
-    gemini_configured = bool(os.getenv("GEMINI_API_KEY", "").strip())
+    gemini_keys = gemini_api_keys_list()
+    gemini_configured = bool(gemini_keys)
     tokens = hf_tokens_list()
     cf_model = resolve_cloudflare_image_model()
     video_spaces = hf_video_spaces()
@@ -246,7 +262,9 @@ def get_studio_media_status() -> dict[str, Any]:
     return {
         "image_generation_configured": True,
         "gemini_image_configured": gemini_configured,
+        "gemini_keys_count": len(gemini_keys),
         "gemini_image_models": list(DEFAULT_GEMINI_IMAGE_MODELS),
+        "gemini_enhance_models": list(DEFAULT_GEMINI_ENHANCE_MODELS),
         "pollinations_configured": True,
         "pollinations_models": list(DEFAULT_POLLINATIONS_IMAGE_MODELS),
         "cloudflare_configured": cf_configured,
@@ -260,8 +278,8 @@ def get_studio_media_status() -> dict[str, Any]:
         "reference_image_model": cf_model if cf_configured else "gemini-2.5-flash-image",
         "provider": primary_provider,
         "model": DEFAULT_GEMINI_IMAGE_MODELS[0] if gemini_configured else f"pollinations/{DEFAULT_POLLINATIONS_IMAGE_MODELS[0]}",
-        "image_model_quality": "Google Gemini Imagen 3 / Gemini 2.5 Flash -> Pollinations FLUX / GPTImage -> HF High-Detail -> Cloudflare FLUX.2 Klein 9B (FLUX.1-schnell disabled)",
-        "image_model_billing_note": "Primary uses GEMINI_API_KEY, falling back to free no-quota Pollinations AI, HF High-Detail, and Cloudflare.",
+        "image_model_quality": "Google Gemini 2.5 Flash / Imagen 4 -> Pollinations FLUX / GPTImage -> HF High-Detail -> Cloudflare FLUX.2 Klein 9B (FLUX.1-schnell disabled)",
+        "image_model_billing_note": "Rotates across GEMINI_API_KEYS / GEMINI_API_KEY, falling back to free no-quota Pollinations AI, HF High-Detail, and Cloudflare.",
         "free_daily_neuron_allocation": 10000,
         "style_presets": [{"id": k, "label": v["label"]} for k, v in IMAGE_STYLE_PRESETS.items()],
         "aspect_ratios": list(ASPECT_RATIO_DIMENSIONS.keys()),
@@ -276,7 +294,7 @@ def get_studio_media_status() -> dict[str, Any]:
         "ai_video_model": video_spaces[0],
         "ai_video_spaces": video_spaces,
         "ai_video_requires_user_token": bool(tokens),
-        "voiceover_generation_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "voiceover_generation_configured": gemini_configured,
         "prompt_enhancer_configured": True,
         "voiceover_provider": "Gemini TTS",
     }
@@ -747,6 +765,36 @@ def _pollinations_image_models() -> list[str]:
     return list(DEFAULT_POLLINATIONS_IMAGE_MODELS)
 
 
+_MALE_DEITY_PATTERN = re.compile(
+    r"\b(?:shiva|mahadev|bholenath|shankar|rudra|rama?|shri\s+ram|krishna|kanha|govinda|"
+    r"hanuman|bajrangbali|ganesh|ganesha|ganpati|vishnu|narayan|brahma|kartikeya|murugan|surya|indra)\b",
+    re.IGNORECASE,
+)
+_FEMALE_DEITY_PATTERN = re.compile(
+    r"\b(?:durga|kali|lakshmi|saraswati|parvati|sita|radha|devi|goddess|maa)\b",
+    re.IGNORECASE,
+)
+
+
+def _apply_pollinations_deity_guardrails(full_prompt: str, merged_negative: str) -> tuple[str, str]:
+    """Append Indian deity iconography & anatomy guardrails for Pollinations without overriding female scenes."""
+    prompt_out = full_prompt
+    neg_items = [item.strip() for item in (merged_negative or "").split(",") if item.strip()]
+    if _MALE_DEITY_PATTERN.search(full_prompt or ""):
+        guard = "masculine Indian Hindu deity, traditional dhoti/tiger-skin attire, photorealistic Indian epic cinema, anatomically accurate"
+        if "masculine Indian Hindu deity" not in prompt_out:
+            prompt_out = f"{prompt_out}, {guard}"
+        male_neg = (
+            ["anime", "cartoon", "semi-realistic 3d doll", "deformed hands", "extra arms"]
+            if _FEMALE_DEITY_PATTERN.search(full_prompt or "")
+            else ["female", "woman", "girl", "anime", "cartoon", "semi-realistic 3d doll", "shirtless female", "deformed hands", "extra arms"]
+        )
+        for term in male_neg:
+            if term not in {x.lower() for x in neg_items}:
+                neg_items.append(term)
+    return prompt_out, ", ".join(neg_items)
+
+
 def _try_gemini_image(
     *,
     full_prompt: str,
@@ -757,18 +805,14 @@ def _try_gemini_image(
     reference_images: list[str] | None = None,
     fallback_used: bool = False,
 ) -> dict[str, Any]:
-    """Generate image via Google Gemini API (Imagen 3 predict -> Gemini 2.5/2.0 Flash Image)."""
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not configured.")
+    """Generate image via Google Gemini / Imagen 4, rotating across GEMINI_API_KEYS and GEMINI_API_KEY on 429."""
+    keys = gemini_api_keys_list()
+    if not keys:
+        raise RuntimeError("GEMINI_API_KEYS / GEMINI_API_KEY is not configured.")
 
     refs = reference_images or []
     imagen_ratio = {"9:16": "9:16", "16:9": "16:9", "1:1": "1:1", "4:5": "3:4"}.get(aspect_ratio, "9:16")
-    prompt_with_neg = (
-        f"{full_prompt}\nAvoid: {merged_negative}."
-        if merged_negative
-        else full_prompt
-    )
+    prompt_with_neg = f"{full_prompt}\nAvoid: {merged_negative}." if merged_negative else full_prompt
 
     ref_parts: list[dict[str, Any]] = []
     for ref in refs[:4]:
@@ -783,100 +827,112 @@ def _try_gemini_image(
         )
 
     errors: list[str] = []
+    rate_limited_keys: set[str] = set()
     for model_name in _gemini_image_models():
-        if model_name.startswith("imagen"):
-            if refs:
-                continue  # Imagen predict is text-to-image; use Gemini Flash Image when reference images exist.
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:predict"
-            params: dict[str, Any] = {
-                "sampleCount": 1,
-                "aspectRatio": imagen_ratio,
-                "personGeneration": "allow_adult",
-            }
-            if merged_negative:
-                params["negativePrompt"] = merged_negative[:500]
+        is_imagen = model_name.startswith("imagen")
+        if is_imagen and refs:
+            continue
+        ordered_keys = [k for k in keys if k not in rate_limited_keys] + [k for k in keys if k in rate_limited_keys]
+
+        for api_key in ordered_keys:
             try:
-                resp = httpx.post(
-                    url,
-                    params={"key": api_key},
-                    json={"instances": [{"prompt": full_prompt}], "parameters": params},
-                    timeout=90.0,
-                )
-                if resp.status_code in (400, 422) and ("negativePrompt" in params or "personGeneration" in params):
+                if is_imagen:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:predict"
+                    params: dict[str, Any] = {
+                        "sampleCount": 1,
+                        "aspectRatio": imagen_ratio,
+                        "personGeneration": "allow_adult",
+                    }
+                    if merged_negative:
+                        params["negativePrompt"] = merged_negative[:500]
+                    resp = httpx.post(
+                        url,
+                        params={"key": api_key},
+                        json={"instances": [{"prompt": full_prompt}], "parameters": params},
+                        timeout=90.0,
+                    )
+                    if resp.status_code == 400 and ("negativePrompt" in params or "personGeneration" in params):
+                        resp = httpx.post(
+                            url,
+                            params={"key": api_key},
+                            json={
+                                "instances": [{"prompt": full_prompt}],
+                                "parameters": {"sampleCount": 1, "aspectRatio": imagen_ratio},
+                            },
+                            timeout=90.0,
+                        )
+                else:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
                     resp = httpx.post(
                         url,
                         params={"key": api_key},
                         json={
-                            "instances": [{"prompt": full_prompt}],
-                            "parameters": {"sampleCount": 1, "aspectRatio": imagen_ratio},
+                            "contents": [{"role": "user", "parts": [*ref_parts, {"text": prompt_with_neg}]}],
+                            "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
                         },
                         timeout=90.0,
                     )
-                if resp.status_code >= 400:
-                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:180]}")
+
+                if resp.status_code == 429:
+                    rate_limited_keys.add(api_key)
+                    errors.append(f"{model_name} HTTP 429: {resp.text[:160]}")
                     continue
-                payload = resp.json()
-                preds = payload.get("predictions") if isinstance(payload, dict) else None
-                first = preds[0] if isinstance(preds, list) and preds else None
-                b64 = first.get("bytesBase64Encoded") if isinstance(first, dict) else None
-                if b64:
-                    raw = base64.b64decode(b64)
-                    if len(raw) > 256:
-                        mime_out = str(first.get("mimeType") or _detect_image_mime(raw, "image/png"))
-                        return {
-                            "mime_type": mime_out,
-                            "image_data": b64,
-                            "provider": "Google Gemini / Imagen",
-                            "model": model_name,
-                            "fallback_used": fallback_used,
-                            "reference_images_used": False,
-                            "image_size": f"{width}x{height}",
-                        }
-                errors.append(f"{model_name}: empty Imagen prediction payload")
+                if resp.status_code in (401, 403):
+                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:160]}")
+                    continue
+                if resp.status_code in (400, 404):
+                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:160]}")
+                    break  # Model ID or modality unsupported; move directly to next model.
+                if resp.status_code >= 400:
+                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:160]}")
+                    continue
+
+                data = resp.json()
+                if is_imagen:
+                    preds = data.get("predictions") if isinstance(data, dict) else None
+                    first = preds[0] if isinstance(preds, list) and preds else None
+                    b64 = first.get("bytesBase64Encoded") if isinstance(first, dict) else None
+                    if b64:
+                        raw = base64.b64decode(b64)
+                        if len(raw) > 256:
+                            mime_out = str(first.get("mimeType") or _detect_image_mime(raw, "image/png"))
+                            return {
+                                "mime_type": mime_out,
+                                "image_data": b64,
+                                "provider": "Google Gemini / Imagen",
+                                "model": model_name,
+                                "fallback_used": fallback_used,
+                                "reference_images_used": False,
+                                "image_size": f"{width}x{height}",
+                            }
+                    errors.append(f"{model_name}: empty Imagen prediction payload")
+                    break
+
+                candidates = data.get("candidates") if isinstance(data, dict) else None
+                c_parts = (candidates[0].get("content") or {}).get("parts") if isinstance(candidates, list) and candidates else None
+                for part in c_parts or []:
+                    if not isinstance(part, dict):
+                        continue
+                    inline = part.get("inlineData") or part.get("inline_data")
+                    if isinstance(inline, dict) and inline.get("data"):
+                        b64 = str(inline["data"])
+                        raw = base64.b64decode(b64)
+                        if len(raw) > 256:
+                            mime_out = str(inline.get("mimeType") or inline.get("mime_type") or _detect_image_mime(raw, "image/png"))
+                            return {
+                                "mime_type": mime_out,
+                                "image_data": b64,
+                                "provider": "Google Gemini / Imagen",
+                                "model": model_name,
+                                "fallback_used": fallback_used,
+                                "reference_images_used": bool(refs),
+                                "image_size": f"{width}x{height}",
+                            }
+                errors.append(f"{model_name}: no inline image returned")
+                break
             except Exception as exc:
                 errors.append(f"{model_name}: {type(exc).__name__}: {str(exc)[:160]}")
-            continue
-
-        # Gemini multimodal native image generation (generateContent with responseModalities: ["IMAGE", "TEXT"])
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-        parts_payload: list[dict[str, Any]] = [*ref_parts, {"text": prompt_with_neg}]
-        try:
-            resp = httpx.post(
-                url,
-                params={"key": api_key},
-                json={
-                    "contents": [{"role": "user", "parts": parts_payload}],
-                    "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
-                },
-                timeout=90.0,
-            )
-            if resp.status_code in (400, 404) or resp.status_code >= 400:
-                errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:180]}")
                 continue
-            data = resp.json()
-            candidates = data.get("candidates") if isinstance(data, dict) else None
-            c_parts = (candidates[0].get("content") or {}).get("parts") if isinstance(candidates, list) and candidates else None
-            for part in c_parts or []:
-                if not isinstance(part, dict):
-                    continue
-                inline = part.get("inlineData") or part.get("inline_data")
-                if isinstance(inline, dict) and inline.get("data"):
-                    b64 = str(inline["data"])
-                    raw = base64.b64decode(b64)
-                    if len(raw) > 256:
-                        mime_out = str(inline.get("mimeType") or inline.get("mime_type") or _detect_image_mime(raw, "image/png"))
-                        return {
-                            "mime_type": mime_out,
-                            "image_data": b64,
-                            "provider": "Google Gemini / Imagen",
-                            "model": model_name,
-                            "fallback_used": fallback_used,
-                            "reference_images_used": bool(refs),
-                            "image_size": f"{width}x{height}",
-                        }
-            errors.append(f"{model_name}: no inline image returned")
-        except Exception as exc:
-            errors.append(f"{model_name}: {type(exc).__name__}: {str(exc)[:160]}")
 
     raise RuntimeError("; ".join(errors) or "Google Gemini / Imagen generation failed.")
 
@@ -884,16 +940,20 @@ def _try_gemini_image(
 def _try_pollinations_image(
     *,
     full_prompt: str,
+    merged_negative: str = "",
     width: int,
     height: int,
     seed: int | None,
     fallback_used: bool = True,
 ) -> dict[str, Any]:
-    """Generate image via zero-quota Pollinations AI (gen.pollinations.ai -> image.pollinations.ai)."""
+    """Generate image via zero-quota Pollinations AI with enhance=false, negative_prompt, and iconography guardrails."""
     pol_w = max(512, (int(width) // 8) * 8)
     pol_h = max(512, (int(height) // 8) * 8)
     eff_seed = int(seed) if seed is not None else 108
-    encoded_prompt = quote(full_prompt[:950], safe="")
+    guarded_prompt, guarded_neg = _apply_pollinations_deity_guardrails(full_prompt, merged_negative)
+    encoded_prompt = quote(guarded_prompt[:950], safe="")
+    encoded_neg = quote(guarded_neg[:300], safe="")
+    neg_qs = f"&negative_prompt={encoded_neg}" if encoded_neg else ""
     headers = {
         "Accept": "image/*",
         "User-Agent": (
@@ -908,14 +968,14 @@ def _try_pollinations_image(
             (
                 f"pollinations/{pol_model}",
                 f"https://gen.pollinations.ai/image/{encoded_prompt}"
-                f"?model={pol_model}&width={pol_w}&height={pol_h}&seed={eff_seed}&nologo=true&enhance=true",
+                f"?model={pol_model}&width={pol_w}&height={pol_h}&seed={eff_seed}&nologo=true&enhance=false{neg_qs}",
             )
         )
         targets.append(
             (
                 f"pollinations/{pol_model}",
                 f"https://image.pollinations.ai/prompt/{encoded_prompt}"
-                f"?width={pol_w}&height={pol_h}&seed={eff_seed}&model={pol_model}&nologo=true",
+                f"?width={pol_w}&height={pol_h}&seed={eff_seed}&model={pol_model}&nologo=true&enhance=false{neg_qs}",
             )
         )
 
@@ -1057,6 +1117,7 @@ def generate_studio_image(
     def _run_pollinations(is_fb: bool) -> dict[str, Any]:
         return _try_pollinations_image(
             full_prompt=full_prompt,
+            merged_negative=merged_neg,
             width=width,
             height=height,
             seed=seed,
@@ -1093,7 +1154,7 @@ def generate_studio_image(
         res["fallback_used"] = is_fb
         return res
 
-    gemini_ready = bool(os.getenv("GEMINI_API_KEY", "").strip())
+    gemini_ready = bool(gemini_api_keys_list())
     hf_ready = bool(hf_tokens_list())
 
     if choice == "gemini_imagen":
@@ -1147,60 +1208,73 @@ def generate_studio_image(
     raise RuntimeError(f"All image providers failed: {'; '.join(errors)[:500]}")
 
 
-def enhance_image_prompt(
+def enhance_visual_prompt(
     *,
     prompt: str,
     style_preset: str = "photorealistic_mythology",
     aspect_ratio: str = "9:16",
     language: str = "Hindi",
 ) -> dict[str, Any]:
-    """Expand short Hindi/English ideas into cinematic lighting, lens, and iconography prompts via Gemini."""
+    """Expand short Hindi/English ideas using gemini-3.5-flash -> gemini-2.5-flash across GEMINI_API_KEYS."""
     cleaned = " ".join((prompt or "").strip().split())
     preset_cfg = IMAGE_STYLE_PRESETS.get(style_preset) or IMAGE_STYLE_PRESETS["photorealistic_mythology"]
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+    keys = gemini_api_keys_list()
 
-    if api_key:
+    if keys:
         system_prompt = (
             "Expand the user's short sacred/cinematic scene idea (Hindi, Hinglish, or English) into a vivid, rich "
-            "image generation prompt in clear English while strictly preserving the user's exact subject, deity/character, "
-            "setting, and mood without replacing or overriding intent.\n"
+            "image generation prompt in clear English while strictly preserving the user's core subject, deity/character, "
+            "setting, and mood without altering or replacing them.\n"
             f"Target visual style: {preset_cfg['label']} ({preset_cfg['suffix']}).\n"
             f"Aspect ratio framing: {aspect_ratio}. Source language nuance: {language}.\n"
-            "Include specific camera framing/lens or brush medium, motivated devotional lighting (diyas, dawn, volumetric rays), "
-            "authentic Indian temple architecture/nature textures, and reverent Hindu iconography details where applicable.\n"
-            "Return strict JSON only with keys: enhanced_prompt (string, 60-150 words), negative_prompt (string), "
+            "Strictly enforce authentic Hindu deity iconography (e.g. trishula, damaru, crescent moon, jata, vibhuti, rudraksha, "
+            "bansuri, peacock feather, bow, gada, lotus as appropriate), strict masculine/feminine physical and attire accuracy "
+            "(traditional dhoti, tiger-skin wrap, angavastram, sacred thread, or traditional silk saree & temple jewelry without gender swaps), "
+            "natural human proportions with five-fingered hands, and dramatic motivated cinematic lighting (flickering brass diyas, "
+            "Himalayan or temple courtyard dawn, volumetric light shafts, 50mm/85mm cinema lens depth).\n"
+            "Return strict JSON only with keys: enhanced_prompt (string, 65-160 words), negative_prompt (string), "
             "camera_hint (string), lighting_notes (string)."
         )
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        try:
-            resp = httpx.post(
-                url,
-                params={"key": api_key},
-                json={
-                    "contents": [{"role": "user", "parts": [{"text": f"{system_prompt}\n\nUSER IDEA: {cleaned}"}]}],
-                    "generationConfig": {"temperature": 0.65, "responseMimeType": "application/json"},
-                },
-                timeout=35.0,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
-            raw_text = "".join(p.get("text", "") for p in parts).strip()
-            parsed = json.loads(raw_text)
-            if isinstance(parsed, dict) and str(parsed.get("enhanced_prompt", "")).strip():
-                return {
-                    "original_prompt": cleaned,
-                    "enhanced_prompt": str(parsed["enhanced_prompt"]).strip(),
-                    "negative_prompt": str(parsed.get("negative_prompt") or preset_cfg["negative"]).strip(),
-                    "camera_hint": str(parsed.get("camera_hint") or f"{aspect_ratio} devotional cinema framing").strip(),
-                    "lighting_notes": str(parsed.get("lighting_notes") or "Warm golden diya glow with subtle volumetric rim light").strip(),
-                    "style_preset": style_preset,
-                    "provider": "Gemini",
-                    "model": model,
-                }
-        except Exception:
-            pass
+        rate_limited_keys: set[str] = set()
+        for model in DEFAULT_GEMINI_ENHANCE_MODELS:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            ordered_keys = [k for k in keys if k not in rate_limited_keys] + [k for k in keys if k in rate_limited_keys]
+            for api_key in ordered_keys:
+                try:
+                    resp = httpx.post(
+                        url,
+                        params={"key": api_key},
+                        json={
+                            "contents": [{"role": "user", "parts": [{"text": f"{system_prompt}\n\nUSER IDEA: {cleaned}"}]}],
+                            "generationConfig": {"temperature": 0.65, "responseMimeType": "application/json"},
+                        },
+                        timeout=35.0,
+                    )
+                    if resp.status_code == 429:
+                        rate_limited_keys.add(api_key)
+                        continue
+                    if resp.status_code in (400, 404):
+                        break  # Try next Gemini model (e.g., gemini-2.5-flash).
+                    if resp.status_code in (401, 403):
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+                    parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+                    raw_text = "".join(p.get("text", "") for p in parts).strip()
+                    parsed = json.loads(raw_text)
+                    if isinstance(parsed, dict) and str(parsed.get("enhanced_prompt", "")).strip():
+                        return {
+                            "original_prompt": cleaned,
+                            "enhanced_prompt": str(parsed["enhanced_prompt"]).strip(),
+                            "negative_prompt": str(parsed.get("negative_prompt") or preset_cfg["negative"]).strip(),
+                            "camera_hint": str(parsed.get("camera_hint") or f"{aspect_ratio} devotional cinema framing").strip(),
+                            "lighting_notes": str(parsed.get("lighting_notes") or "Warm golden diya glow with subtle volumetric rim light").strip(),
+                            "style_preset": style_preset,
+                            "provider": "Gemini",
+                            "model": model,
+                        }
+                except Exception:
+                    continue
 
     # Deterministic structured enhancer fallback when Gemini key is absent or busy
     ratio_desc = "vertical 9:16 portrait framing" if aspect_ratio in ("9:16", "4:5") else "wide 16:9 cinema composition"
@@ -1219,6 +1293,9 @@ def enhance_image_prompt(
         "provider": "Builtin Prompt Enhancer",
         "model": "sanatan-template-enhancer",
     }
+
+
+enhance_image_prompt = enhance_visual_prompt
 
 
 def _try_hf_realesrgan_upscale(raw_bytes: bytes, mime_type: str, scale: int, tmp_dir: Path) -> tuple[bytes, str, str] | None:

@@ -235,7 +235,36 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(len(imagen4_calls), 4)
         self.assertEqual(imagen4_calls[3][1]["parameters"]["aspectRatio"], "3:4")
 
-        # 5. If Gemini fails, Pollinations tries gen.pollinations.ai then image.pollinations.ai with 45s timeout and Chrome User-Agent
+        # 5. GEMINI_API_KEYS rotates on HTTP 429 instead of failing immediately
+        rot_keys = []
+
+        def fake_gem_429_rotate(url, params=None, json=None, timeout=None, headers=None):
+            key = (params or {}).get("key", "")
+            rot_keys.append((url, key))
+            if key == "gem_k1":
+                return _FakeHttpxResponse(status_code=429, text="Resource exhausted")
+            return _FakeHttpxResponse(
+                status_code=200,
+                json_data={
+                    "candidates": [
+                        {"content": {"parts": [{"inlineData": {"mimeType": "image/png", "data": base64.b64encode(fake_png).decode("ascii")}}]}}
+                    ]
+                },
+            )
+
+        with patch.dict(os.environ, {"GEMINI_API_KEYS": "gem_k1,gem_k2\ngem_k3", "GEMINI_API_KEY": ""}, clear=False):
+            with patch("app.media_studio.httpx.post", side_effect=fake_gem_429_rotate):
+                res_rot = media_studio.generate_studio_image(
+                    prompt="Hanuman lifting Dronagiri mountain",
+                    aspect_ratio="9:16",
+                    model_choice="gemini_imagen",
+                )
+        self.assertEqual(res_rot["provider"], "Google Gemini / Imagen")
+        self.assertEqual(res_rot["model"], "gemini-2.5-flash-image")
+        self.assertEqual(rot_keys[0][1], "gem_k1")
+        self.assertEqual(rot_keys[1][1], "gem_k2")
+
+        # 6. If Gemini fails, Pollinations uses enhance=false, negative_prompt, and male deity iconography guardrails
         pol_calls = []
         fake_large_jpeg = b"\xff\xd8\xff\xe0" + b"\x11" * 2048
 
@@ -249,11 +278,11 @@ class MediaStudioUnitTests(unittest.TestCase):
                 headers={"content-type": "image/jpeg"},
             )
 
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
+        with patch.dict(os.environ, {"GEMINI_API_KEYS": "", "GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
             with patch("app.media_studio.httpx.post", return_value=_FakeHttpxResponse(status_code=429, text="Gemini limit")):
                 with patch("app.media_studio.httpx.get", side_effect=fake_pol_get):
                     res_pol = media_studio.generate_studio_image(
-                        prompt="Surya Dev rising over Ganga",
+                        prompt="Lord Shiva meditating at Mount Kailash",
                         aspect_ratio="9:16",
                         seed=555,
                         model_choice="auto_best",
@@ -263,15 +292,27 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(res_pol["model"], "pollinations/flux")
         self.assertTrue(res_pol["fallback_used"])
         self.assertTrue(pol_calls[0][0].startswith("https://gen.pollinations.ai/image/"))
-        self.assertIn("seed=555&nologo=true&enhance=true", pol_calls[0][0])
+        self.assertIn("seed=555&nologo=true&enhance=false", pol_calls[0][0])
+        self.assertNotIn("enhance=true", pol_calls[0][0])
+        self.assertIn("negative_prompt=", pol_calls[0][0])
+        self.assertIn("masculine%20Indian%20Hindu%20deity", pol_calls[0][0])
+        self.assertIn("shirtless%20female", pol_calls[0][0])
         self.assertTrue(pol_calls[1][0].startswith("https://image.pollinations.ai/prompt/"))
-        self.assertIn("seed=555&model=flux&nologo=true", pol_calls[1][0])
+        self.assertIn("seed=555&model=flux&nologo=true&enhance=false", pol_calls[1][0])
         self.assertEqual(pol_calls[1][2], 45.0)
         self.assertIn("Mozilla/5.0", pol_calls[1][1]["User-Agent"])
 
     def test_prompt_enhancer_uses_gemini_or_template_fallback(self):
-        # 1. Gemini API path
+        # 1. Gemini API path: tries gemini-3.5-flash across GEMINI_API_KEYS -> falls back to gemini-2.5-flash on 404/429
+        enh_calls = []
+
         def fake_gemini_post(url, params=None, json=None, timeout=None):
+            key = (params or {}).get("key", "")
+            enh_calls.append((url, key))
+            if "gemini-3.5-flash:generateContent" in url:
+                return _FakeHttpxResponse(status_code=404, text="gemini-3.5-flash unavailable")
+            if key == "gem_e1":
+                return _FakeHttpxResponse(status_code=429, text="Rate limit")
             return _FakeHttpxResponse(
                 status_code=200,
                 json_data={
@@ -289,18 +330,22 @@ class MediaStudioUnitTests(unittest.TestCase):
                 },
             )
 
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_test", "GEMINI_MODEL": "gemini-3.5-flash-lite"}, clear=False):
+        with patch.dict(os.environ, {"GEMINI_API_KEYS": "gem_e1,gem_e2", "GEMINI_API_KEY": ""}, clear=False):
             with patch("app.media_studio.httpx.post", side_effect=fake_gemini_post):
-                res_gem = media_studio.enhance_image_prompt(
+                res_gem = media_studio.enhance_visual_prompt(
                     prompt="Hanumanji in Himalayas",
                     style_preset="photorealistic_mythology",
                     aspect_ratio="9:16",
                 )
         self.assertEqual(res_gem["provider"], "Gemini")
+        self.assertEqual(res_gem["model"], "gemini-2.5-flash")
         self.assertIn("Hanuman", res_gem["enhanced_prompt"])
+        self.assertIn("gemini-3.5-flash", enh_calls[0][0])
+        self.assertEqual(enh_calls[1][1], "gem_e1")
+        self.assertEqual(enh_calls[2][1], "gem_e2")
 
         # 2. Local fallback when Gemini key is absent
-        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+        with patch.dict(os.environ, {"GEMINI_API_KEYS": "", "GEMINI_API_KEY": ""}, clear=False):
             res_local = media_studio.enhance_image_prompt(
                 prompt="Ganga Aarti at Dashashwamedh Ghat",
                 style_preset="cinematic_documentary",
