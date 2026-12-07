@@ -359,8 +359,8 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         <div className="eyebrow"><span /> STANDALONE VISUAL &amp; MOTION ENGINE</div>
         <h1>Visual &amp; <em>Animation Studio.</em></h1>
         <p>
-          Create 4K devotional imagery across six sacred styles with Cloudflare FLUX.2 &amp; Hugging Face fallback,
-          upscale fine details, and animate scenes asynchronously with camera motion and 24 FPS smoothing.
+          Create 4K devotional imagery across six sacred styles with Google Gemini Imagen 3 primary, Pollinations FLUX
+          fallback, and Cloudflare / HF resilience, upscale fine details, and animate scenes asynchronously at 24 FPS.
         </p>
       </div>
 
@@ -370,7 +370,8 @@ export default function VisualAnimationStudio({ mediaStatus }) {
             <Sparkles size={18} />
             <div>
               <strong>
-                {mediaStatus.cloudflare_configured ? "Cloudflare FLUX.2 Klein 9B Primary" : "Hugging Face Inference Primary"}
+                {mediaStatus.gemini_image_configured ? "Google Gemini / Imagen Primary" : "Pollinations AI Primary"}
+                {mediaStatus.cloudflare_configured ? " · Cloudflare Backup" : ""}
                 {mediaStatus.hf_tokens_count ? ` · ${mediaStatus.hf_tokens_count} HF Token Pool Ready` : ""}
               </strong>
               <span>
