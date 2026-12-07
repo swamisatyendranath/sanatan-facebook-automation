@@ -493,13 +493,14 @@ export default function VoiceoverStudio() {
         <input className="text-input" type="file" accept=".wav,audio/wav" onChange={e=>setNvidiaReferenceFile(e.target.files?.[0]||null)}/>
         {nvidiaReferenceFile&&<p className="voice-hint">Selected: {nvidiaReferenceFile.name} · {(nvidiaReferenceFile.size/1024).toFixed(0)} KB. The backend trims the first 5 seconds and converts it to NVIDIA's required format.</p>}
       </div>}
+      {voiceProvider!=="nvidia_zeroshot"&&<>
       <label className="field-label">{voiceProvider==="nvidia"?"NVIDIA MAGPIE VOICE ID":"VOICE CHARACTER ("+(gender==="None"?"ALL SPEAKERS":gender.toUpperCase()+"-SOUNDING OPTIONS")+")"}</label>
       <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
         {voiceProvider==="nvidia"?(gender==="None"||!nvidiaVoices.some(item=>nvidiaVoiceGender(item.name)!=="Unknown")?nvidiaVoices:nvidiaVoices.filter(item=>nvidiaVoiceGender(item.name)===gender)).map(item=><option key={item.name} value={item.name}>{item.speaker} · {item.emotion} · {item.locale.toUpperCase()}{nvidiaVoiceGender(item.name)==="Unknown"?" · gender not specified":""}</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
       <>
-        <label className="field-label">VOICE PERSONA · CHARACTER STYLE {voiceProvider==="nvidia"?"(GEMINI ONLY)":""}</label>
-        <select className="text-input" value={voicePersona} disabled={voiceProvider==="nvidia"} onChange={e=>{setVoicePersona(e.target.value);setGender("None");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>
+        <label className="field-label">VOICE PERSONA · CHARACTER STYLE {voiceProvider!=="gemini"?"(GEMINI ONLY)":""}</label>
+        <select className="text-input" value={voicePersona} disabled={voiceProvider!=="gemini"} onChange={e=>{setVoicePersona(e.target.value);setGender("None");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>
           <option value="natural">Natural voice · no character processing</option>
           <option value="baby_boy">Baby boy · young, playful, naturally spoken</option>
           <option value="baby_girl">Baby girl · sweet, lively, naturally spoken</option>
@@ -511,6 +512,7 @@ export default function VoiceoverStudio() {
           <option value="friendly_adult">Friendly adult · relaxed conversational</option>
         </select>
         {voiceProvider==="gemini"?<p className="voice-hint"><strong>Gemini character modes:</strong> Baby Girl, Baby Boy, Elderly Man and Rakshas use a dedicated designed voice when configured. Otherwise Gemini attempts an experimental prompt-directed performance; this is not a guaranteed separate voice identity.</p>:<p className="voice-hint"><strong>NVIDIA limitation:</strong> All character choices remain visible, but this selector is disabled because Magpie only uses its selected provider voice ID. Baby Girl/Boy and other character personas do not change NVIDIA output.</p>}
+      </>}
       </>}
       <div className="voice-character-library">
         <div className="voice-section-title"><Sparkles size={16}/><strong>VOICE CHARACTER LIBRARY</strong></div>
