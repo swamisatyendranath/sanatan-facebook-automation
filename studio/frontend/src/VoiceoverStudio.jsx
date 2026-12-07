@@ -136,6 +136,9 @@ export default function VoiceoverStudio() {
   const [voiceProvider,setVoiceProvider]=useState("gemini");
   const [nvidiaVoices,setNvidiaVoices]=useState([]);
   const [nvidiaVoiceStatus,setNvidiaVoiceStatus]=useState("");
+  const [nvidiaReferenceFile,setNvidiaReferenceFile]=useState(null);
+  const [nvidiaReferenceProfile,setNvidiaReferenceProfile]=useState("Baby Girl");
+  const [nvidiaZeroShotStatus,setNvidiaZeroShotStatus]=useState("Checking NVIDIA ZeroShot configuration…");
   const [voicePersona,setVoicePersona]=useState("natural");
   const [savedCharacterProfiles,setSavedCharacterProfiles]=useState([]);
   const [characterProfileName,setCharacterProfileName]=useState("");
@@ -182,6 +185,16 @@ export default function VoiceoverStudio() {
   const [accessInput,setAccessInput]=useState("");
   const [accessUnlocked,setAccessUnlocked]=useState(false);
   const [accessStorageReady,setAccessStorageReady]=useState(false);
+
+  useEffect(()=>{
+    if(voiceProvider!=="nvidia_zeroshot")return;
+    let active=true;
+    studioFetch(API+"/api/voiceover/nvidia/zeroshot/status").then(async response=>{
+      const data=await response.json();if(!response.ok)throw new Error(data.detail||"Could not check NVIDIA ZeroShot.");
+      if(active)setNvidiaZeroShotStatus(data.configured?"Endpoint and NVIDIA keys configured. Access will be checked on first synthesis.":"Not configured yet: NVIDIA ZeroShot access approval and endpoint URL are required.");
+    }).catch(error=>{if(active)setNvidiaZeroShotStatus(error.message||"Could not check NVIDIA ZeroShot configuration.");});
+    return ()=>{active=false;};
+  },[voiceProvider]);
 
   useEffect(()=>{
     if(voiceProvider!=="nvidia")return;
@@ -411,13 +424,22 @@ export default function VoiceoverStudio() {
   }
   async function generate(){
     if(!textValue.trim()) return;
+    if(voiceProvider==="nvidia_zeroshot"&&!nvidiaReferenceFile){setError("Upload the Baby Girl or Baby Boy reference WAV first.");return;}
     setBusy(true);setError("");setMessage("");setAudioUrl("");setEffectError("");if(effectAudioUrl)URL.revokeObjectURL(effectAudioUrl);setEffectAudioUrl("");
     try{
-      const response=await studioFetch(API+(voiceProvider==="nvidia"?"/api/voiceover/nvidia":"/api/voiceover/gemini"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(voiceProvider==="nvidia"?{text:textValue,language,voice}:{text:textValue,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
+      let response;
+      if(voiceProvider==="nvidia_zeroshot"){
+        const form=new FormData();
+        form.append("text",textValue);form.append("language",language);form.append("profile_name",nvidiaReferenceProfile);
+        form.append("audio_prompt",nvidiaReferenceFile,nvidiaReferenceFile.name||"reference.wav");
+        response=await studioFetch(API+"/api/voiceover/nvidia/zeroshot",{method:"POST",body:form});
+      }else{
+        response=await studioFetch(API+(voiceProvider==="nvidia"?"/api/voiceover/nvidia":"/api/voiceover/gemini"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(voiceProvider==="nvidia"?{text:textValue,language,voice}:{text:textValue,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
+      }
       const data=await response.json();
       if(!response.ok) throw new Error(data.detail||"Voice generation failed.");
       setAudioUrl("data:"+data.mime_type+";base64,"+data.audio_data);
-      setMessage("Voice-over ready. Provider: "+(data.provider||(voiceProvider==="nvidia"?"NVIDIA Magpie TTS":"Gemini TTS"))+".");
+      setMessage("Voice-over ready. Provider: "+(data.provider||(voiceProvider==="nvidia"?"NVIDIA Magpie TTS":"Gemini TTS"))+(data.working_key_slot?" · NVIDIA key slot "+data.working_key_slot:"")+".");
     }catch(e){setError(e.message||"Could not generate audio.");}
     finally{setBusy(false);}
   }
@@ -454,11 +476,23 @@ export default function VoiceoverStudio() {
         </div>
       </div>
       <div className="two-fields">
-        <div><label className="field-label">VOICE ENGINE</label><select className="text-input" value={voiceProvider} onChange={e=>{setVoiceProvider(e.target.value);setVoicePreviewUrl("");setAudioUrl("");setEffectAudioUrl("");}}><option value="gemini">Gemini TTS · current</option><option value="nvidia">NVIDIA Magpie TTS · live voice IDs</option></select></div>
+        <div><label className="field-label">VOICE ENGINE</label><select className="text-input" value={voiceProvider} onChange={e=>{setVoiceProvider(e.target.value);setVoicePreviewUrl("");setAudioUrl("");setEffectAudioUrl("");}}><option value="gemini">Gemini TTS · current</option><option value="nvidia">NVIDIA Magpie TTS · built-in voices</option><option value="nvidia_zeroshot">NVIDIA Magpie ZeroShot · reference voice</option></select></div>
         <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>{setLanguage(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");setMessage("");}}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
         <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);if(g==="Male")setVoice("Charon");else if(g==="Female")setVoice("Gacrux");}}><option value="None">Auto / None — don't filter by gender</option><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
       </div>
       {voiceProvider==="nvidia"&&<p className="voice-hint">{nvidiaVoiceStatus||"NVIDIA voice catalog has not loaded yet."} Male/Female filters apply only when NVIDIA explicitly labels a voice gender; otherwise all voices remain visible rather than guessing.</p>}
+      {voiceProvider==="nvidia_zeroshot"&&<div className="form-panel" style={{marginTop:12}}>
+        <div className="voice-section-title"><Mic2 size={17}/><strong>NVIDIA ZeroShot · Reference voice</strong></div>
+        <p className="voice-hint">Use a clean 3–5 second WAV reference. The service conditions each generation on this sample; it does not create a permanent NVIDIA speaker ID.</p>
+        <p className="voice-hint">{nvidiaZeroShotStatus}</p>
+        <label className="field-label">REFERENCE PROFILE</label>
+        <select className="text-input" value={nvidiaReferenceProfile} onChange={e=>setNvidiaReferenceProfile(e.target.value)}>
+          <option>Baby Girl</option><option>Baby Boy</option><option>Custom reference</option>
+        </select>
+        <label className="field-label">UPLOAD REFERENCE WAV</label>
+        <input className="text-input" type="file" accept=".wav,audio/wav" onChange={e=>setNvidiaReferenceFile(e.target.files?.[0]||null)}/>
+        {nvidiaReferenceFile&&<p className="voice-hint">Selected: {nvidiaReferenceFile.name} · {(nvidiaReferenceFile.size/1024).toFixed(0)} KB. The backend trims the first 5 seconds and converts it to NVIDIA's required format.</p>}
+      </div>}
       <label className="field-label">{voiceProvider==="nvidia"?"NVIDIA MAGPIE VOICE ID":"VOICE CHARACTER ("+(gender==="None"?"ALL SPEAKERS":gender.toUpperCase()+"-SOUNDING OPTIONS")+")"}</label>
       <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
         {voiceProvider==="nvidia"?(gender==="None"||!nvidiaVoices.some(item=>nvidiaVoiceGender(item.name)!=="Unknown")?nvidiaVoices:nvidiaVoices.filter(item=>nvidiaVoiceGender(item.name)===gender)).map(item=><option key={item.name} value={item.name}>{item.speaker} · {item.emotion} · {item.locale.toUpperCase()}{nvidiaVoiceGender(item.name)==="Unknown"?" · gender not specified":""}</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
