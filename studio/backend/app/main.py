@@ -389,6 +389,7 @@ class SceneImageRequest(BaseModel):
         "spiritual_3d_unreal",
         "divine_watercolor",
     ] = "photorealistic_mythology"
+    model_choice: Literal["auto_best", "qwen_image_2512", "flux_2_dev", "cloudflare_flux"] = "auto_best"
     guidance: float = Field(default=4.5, ge=1.0, le=20.0)
     negative_prompt: str = Field(default="", max_length=1500)
     seed: int | None = Field(default=None, ge=0, le=2147483647)
@@ -431,6 +432,21 @@ def media_status() -> dict:
     return get_studio_media_status()
 
 
+def _scene_image_kwargs(payload: SceneImageRequest) -> dict:
+    return {
+        "prompt": payload.prompt,
+        "aspect_ratio": payload.aspect_ratio,
+        "style_preset": payload.style_preset,
+        "guidance": payload.guidance,
+        "negative_prompt": payload.negative_prompt,
+        "seed": payload.seed,
+        "reference_images": payload.reference_images,
+        "reference_labels": payload.reference_labels,
+        "reference_weight": payload.reference_weight,
+        "model_choice": payload.model_choice,
+    }
+
+
 @app.post("/api/projects/{project_id}/scenes/{scene_number}/image")
 async def generate_scene_image(project_id: str, scene_number: int, payload: SceneImageRequest) -> dict:
     with engine.connect() as connection:
@@ -442,18 +458,7 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         raise HTTPException(status_code=404, detail="Project not found")
 
     try:
-        result = await asyncio.to_thread(
-            generate_studio_image,
-            prompt=payload.prompt,
-            aspect_ratio=payload.aspect_ratio,
-            style_preset=payload.style_preset,
-            guidance=payload.guidance,
-            negative_prompt=payload.negative_prompt,
-            seed=payload.seed,
-            reference_images=payload.reference_images,
-            reference_labels=payload.reference_labels,
-            reference_weight=payload.reference_weight,
-        )
+        result = await asyncio.to_thread(generate_studio_image, **_scene_image_kwargs(payload))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)[:800]) from exc
 
@@ -467,18 +472,7 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
 @app.post("/api/studio/images/generate")
 async def generate_standalone_image(payload: SceneImageRequest) -> dict:
     try:
-        return await asyncio.to_thread(
-            generate_studio_image,
-            prompt=payload.prompt,
-            aspect_ratio=payload.aspect_ratio,
-            style_preset=payload.style_preset,
-            guidance=payload.guidance,
-            negative_prompt=payload.negative_prompt,
-            seed=payload.seed,
-            reference_images=payload.reference_images,
-            reference_labels=payload.reference_labels,
-            reference_weight=payload.reference_weight,
-        )
+        return await asyncio.to_thread(generate_studio_image, **_scene_image_kwargs(payload))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)[:800]) from exc
 
@@ -514,6 +508,7 @@ class SceneAnimationRequest(BaseModel):
         "crane_tilt_up",
         "gentle_breathing_ambient",
     ] = "dolly_push_in"
+    video_engine: Literal["auto_cinematic", "ltx_2_5_motion", "wan_2_2_realism"] = "auto_cinematic"
     duration_seconds: float = Field(default=3.5, ge=2.0, le=6.0)
     fps: Literal[16, 24] = 16
     motion_strength: float = Field(default=0.65, ge=0.1, le=1.0)
@@ -522,7 +517,7 @@ class SceneAnimationRequest(BaseModel):
 
 @app.post("/api/projects/{project_id}/scenes/{scene_number}/animate", status_code=202)
 async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimationRequest) -> dict:
-    """Queue an async I2V job across Wan 2.2 Spaces and the HF_TOKENS pool."""
+    """Queue an async I2V job across LTX-2 / Wan 2.2 Spaces and the HF_TOKENS pool."""
     with engine.connect() as connection:
         project_row = connection.execute(
             text("SELECT id FROM projects WHERE id = :project_id"),
@@ -542,6 +537,7 @@ async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimat
             fps=payload.fps,
             motion_strength=payload.motion_strength,
             seed=payload.seed,
+            video_engine=payload.video_engine,
             project_id=project_id,
             scene_number=scene_number,
         )
@@ -566,6 +562,7 @@ async def animate_standalone_studio(payload: SceneAnimationRequest) -> dict:
             fps=payload.fps,
             motion_strength=payload.motion_strength,
             seed=payload.seed,
+            video_engine=payload.video_engine,
         )
     except ValueError as exc:
         msg = str(exc)

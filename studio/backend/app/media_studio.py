@@ -24,6 +24,7 @@ from .songs_studio import (
     _inspect_live_client_api_info,
     _is_quota_or_rate_limit_error,
     _ordered_indexed_tokens,
+    _param_default_value,
     _record_token_event,
     create_gradio_client,
     fetch_gradio_api_info,
@@ -32,18 +33,37 @@ from .songs_studio import (
 
 DEFAULT_CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-9b"
 DEFAULT_HF_IMAGE_MODELS = (
+    "Qwen/Qwen-Image-2512",
+    "black-forest-labs/FLUX.2-dev",
     "black-forest-labs/FLUX.1-dev",
-    "stabilityai/stable-diffusion-xl-base-1.0",
+    "HiDream-ai/HiDream-I1-Full",
+    "stabilityai/stable-diffusion-3.5-large",
 )
+IMAGE_MODEL_CHOICES: dict[str, str] = {
+    "auto_best": "Auto Best (Cloudflare FLUX.2 -> Qwen-2512 -> FLUX.2-dev)",
+    "qwen_image_2512": "Qwen/Qwen-Image-2512 (2026 Flagship)",
+    "flux_2_dev": "black-forest-labs/FLUX.2-dev",
+    "cloudflare_flux": "Cloudflare @cf/black-forest-labs/flux-2-klein-9b",
+}
 DEFAULT_HF_UPSCALE_SPACES = (
     "ai-forever/Real-ESRGAN",
     "doevent/Face-Real-ESRGAN",
 )
-DEFAULT_HF_VIDEO_SPACES = (
+LTX_VIDEO_SPACES = (
+    "Lightricks/LTX-2",
+    "Lightricks/ltx-video-distilled",
+)
+WAN_VIDEO_SPACES = (
     "zerogpu-aoti/wan2-2-fp8da-aoti-faster",
     "Wan-AI/Wan2.2-I2V-A14B",
     "multimodalart/Wan2-1-I2V-14B",
 )
+DEFAULT_HF_VIDEO_SPACES = (*LTX_VIDEO_SPACES, *WAN_VIDEO_SPACES)
+VIDEO_ENGINE_CHOICES: dict[str, str] = {
+    "auto_cinematic": "Auto Cinematic (LTX-2.5 -> Wan 2.2)",
+    "ltx_2_5_motion": "LTX-2.5 / LTX-2 Motion",
+    "wan_2_2_realism": "Wan 2.2 I2V 14B Realism",
+}
 
 ASPECT_RATIO_DIMENSIONS: dict[str, tuple[int, int]] = {
     "9:16": (768, 1365),
@@ -124,13 +144,20 @@ def resolve_cloudflare_image_model() -> str:
     return DEFAULT_CLOUDFLARE_IMAGE_MODEL
 
 
-def hf_image_models() -> list[str]:
+def hf_image_models(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_MODELS", "").strip()
-    if override:
-        models = [m.strip() for m in override.split(",") if m.strip()]
-        if models:
-            return models
-    return list(DEFAULT_HF_IMAGE_MODELS)
+    base = [m.strip() for m in override.split(",") if m.strip()] if override else list(DEFAULT_HF_IMAGE_MODELS)
+    if model_choice == "qwen_image_2512":
+        preferred = ["Qwen/Qwen-Image-2512"]
+    elif model_choice == "flux_2_dev":
+        preferred = ["black-forest-labs/FLUX.2-dev", "black-forest-labs/FLUX.1-dev"]
+    else:
+        preferred = []
+    out: list[str] = []
+    for item in [*preferred, *base]:
+        if item and item not in out:
+            out.append(item)
+    return out
 
 
 def hf_upscale_spaces() -> list[str]:
@@ -142,7 +169,7 @@ def hf_upscale_spaces() -> list[str]:
     return list(DEFAULT_HF_UPSCALE_SPACES)
 
 
-def hf_video_spaces() -> list[str]:
+def hf_video_spaces(video_engine: str = "auto_cinematic") -> list[str]:
     out: list[str] = []
     primary = os.getenv("HF_VIDEO_SPACE", "").strip()
     if primary:
@@ -152,9 +179,15 @@ def hf_video_spaces() -> list[str]:
         cleaned = part.strip()
         if cleaned and cleaned not in out:
             out.append(cleaned)
-    for default_sp in DEFAULT_HF_VIDEO_SPACES:
-        if default_sp not in out:
-            out.append(default_sp)
+
+    if video_engine == "wan_2_2_realism":
+        engine_order = [*WAN_VIDEO_SPACES, *LTX_VIDEO_SPACES]
+    else:
+        engine_order = [*LTX_VIDEO_SPACES, *WAN_VIDEO_SPACES]
+
+    for sp in engine_order:
+        if sp not in out:
+            out.append(sp)
     return out
 
 
@@ -170,17 +203,19 @@ def get_studio_media_status() -> dict[str, Any]:
         "hf_fallback_configured": bool(tokens),
         "hf_tokens_count": len(tokens),
         "hf_image_models": hf_image_models(),
+        "image_model_choices": [{"id": k, "label": v} for k, v in IMAGE_MODEL_CHOICES.items()],
         "reference_image_generation_configured": cf_configured,
         "reference_image_model": cf_model,
         "provider": "Cloudflare Workers AI" if cf_configured else "Hugging Face Inference",
         "model": cf_model,
-        "image_model_quality": "FLUX.2 Klein 9B primary with automatic Hugging Face FLUX.1-dev / SDXL token-pool fallback",
-        "image_model_billing_note": "Uses Cloudflare daily free neurons first, automatically failing over to HF_TOKENS if quota/429 hits.",
+        "image_model_quality": "2026 Flagship: Cloudflare FLUX.2 Klein 9B + Qwen-Image-2512 + FLUX.2-dev + HiDream-I1-Full",
+        "image_model_billing_note": "Uses Cloudflare daily free neurons or HF_TOKENS across Qwen-2512 / FLUX.2-dev / HiDream / SD 3.5.",
         "free_daily_neuron_allocation": 10000,
         "style_presets": [{"id": k, "label": v["label"]} for k, v in IMAGE_STYLE_PRESETS.items()],
         "aspect_ratios": list(ASPECT_RATIO_DIMENSIONS.keys()),
         "upscale_scales": [2, 4],
         "camera_motions": list(CAMERA_MOTION_PROMPTS.keys()),
+        "video_engine_choices": [{"id": k, "label": v} for k, v in VIDEO_ENGINE_CHOICES.items()],
         "video_rendering": "browser_webm_draft",
         "ai_video_provider_integrated": True,
         "ai_video_async_jobs": True,
@@ -357,14 +392,16 @@ def _try_hf_inference_image(
     height: int,
     guidance: float,
     seed: int | None,
+    model_choice: str = "auto_best",
+    fallback_used: bool = True,
 ) -> dict[str, Any]:
     tokens = hf_tokens_list()
     if not tokens:
-        raise RuntimeError("No HF_TOKENS configured for Hugging Face image fallback.")
+        raise RuntimeError("No HF_TOKENS configured for Hugging Face image inference.")
 
     hf_w = max(512, (int(width) // 16) * 16)
     hf_h = max(512, (int(height) // 16) * 16)
-    models = hf_image_models()
+    models = hf_image_models(model_choice)
     last_error = "Hugging Face image inference failed across all tokens/models."
 
     for hf_model in models:
@@ -433,7 +470,7 @@ def _try_hf_inference_image(
                     "image_data": b64,
                     "provider": "Hugging Face Inference",
                     "model": hf_model,
-                    "fallback_used": True,
+                    "fallback_used": fallback_used,
                     "reference_images_used": False,
                     "image_size": f"{hf_w}x{hf_h}",
                 }
@@ -456,10 +493,14 @@ def generate_studio_image(
     reference_images: list[str] | None = None,
     reference_labels: list[str] | None = None,
     reference_weight: float = 0.75,
+    model_choice: str = "auto_best",
 ) -> dict[str, Any]:
-    """Generate an image via primary Cloudflare FLUX.2 with automatic multi-token HF Inference fallback."""
+    """Generate an image via selectable Cloudflare FLUX.2 or 2026 HF models (Qwen-2512/FLUX.2-dev/HiDream)."""
     refs = reference_images or []
     labels = reference_labels or []
+    choice = (model_choice or "auto_best").strip()
+    if choice not in IMAGE_MODEL_CHOICES:
+        choice = "auto_best"
     width, height = ASPECT_RATIO_DIMENSIONS.get(aspect_ratio, (768, 1365))
     full_prompt, merged_neg = _compose_styled_image_prompt(
         prompt=prompt,
@@ -470,6 +511,47 @@ def generate_studio_image(
         reference_labels=labels,
         reference_weight=reference_weight,
     )
+
+    if choice in ("qwen_image_2512", "flux_2_dev"):
+        hf_err: str | None = None
+        try:
+            hf_result = _try_hf_inference_image(
+                full_prompt=full_prompt,
+                merged_negative=merged_neg,
+                width=width,
+                height=height,
+                guidance=guidance,
+                seed=seed,
+                model_choice=choice,
+                fallback_used=False,
+            )
+            hf_result["style_preset"] = style_preset
+            hf_result["seed"] = seed
+            hf_result["model_choice"] = choice
+            return hf_result
+        except Exception as exc:
+            hf_err = f"{type(exc).__name__}: {str(exc)[:260]}"
+        try:
+            cf_result = _try_cloudflare_image(
+                full_prompt=full_prompt,
+                merged_negative=merged_neg,
+                width=width,
+                height=height,
+                guidance=guidance,
+                seed=seed,
+                reference_images=refs,
+            )
+            if cf_result is not None:
+                cf_result["fallback_used"] = True
+                cf_result["style_preset"] = style_preset
+                cf_result["seed"] = seed
+                cf_result["model_choice"] = choice
+                if hf_err:
+                    cf_result["primary_error"] = hf_err
+                return cf_result
+        except Exception as cf_exc:
+            raise RuntimeError(f"HF {choice} failed ({hf_err}) and Cloudflare fallback failed ({str(cf_exc)[:220]}).") from cf_exc
+        raise RuntimeError(f"HF {choice} failed ({hf_err}) and Cloudflare credentials are not configured.")
 
     cf_error: str | None = None
     try:
@@ -485,6 +567,7 @@ def generate_studio_image(
         if cf_result is not None:
             cf_result["style_preset"] = style_preset
             cf_result["seed"] = seed
+            cf_result["model_choice"] = choice
             return cf_result
         cf_error = "Cloudflare Workers AI credentials are not configured."
     except Exception as exc:
@@ -498,9 +581,12 @@ def generate_studio_image(
             height=height,
             guidance=guidance,
             seed=seed,
+            model_choice=choice,
+            fallback_used=True,
         )
         hf_result["style_preset"] = style_preset
         hf_result["seed"] = seed
+        hf_result["model_choice"] = choice
         if cf_error:
             hf_result["primary_error"] = cf_error
         return hf_result
@@ -892,6 +978,162 @@ def _run_wan_space_once(
         return video_bytes
 
 
+def _video_model_display_name(space_id: str) -> str:
+    low = (space_id or "").lower()
+    if "ltx" in low:
+        return "LTX-2.5 / LTX-2 I2V"
+    return "Wan 2.2 I2V 14B"
+
+
+def _run_ltx_or_dynamic_space_once(
+    *,
+    space_id: str,
+    hf_token: str | None,
+    image_bytes: bytes,
+    mime_type: str,
+    full_motion_prompt: str,
+    negative_prompt: str,
+    duration_seconds: float,
+    infer_steps: int,
+    guidance_scale: float,
+    seed: int,
+) -> bytes:
+    """Invoke Lightricks LTX-2 / LTX-Video or dynamic I2V Space via view_api schema inspection."""
+    with tempfile.TemporaryDirectory(prefix="sanatan-ltx-") as tmp:
+        ext = "png" if "png" in mime_type else "jpg"
+        img_path = Path(tmp) / f"i2v-input.{ext}"
+        img_path.write_bytes(image_bytes)
+        try:
+            from gradio_client import handle_file  # type: ignore
+
+            img_arg: Any = handle_file(str(img_path))
+        except Exception:
+            img_arg = str(img_path)
+
+        client = create_gradio_client(space_id=space_id, hf_token=hf_token)
+        try:
+            api_info = _inspect_live_client_api_info(client, None) or fetch_gradio_api_info(
+                space_id=space_id, hf_token=hf_token, timeout=10.0
+            )
+            named = (api_info or {}).get("named_endpoints") if isinstance(api_info, dict) else {}
+            ep_name: str | None = None
+            ep_details: dict[str, Any] | None = None
+            if isinstance(named, dict):
+                for cand in ("/image_to_video", "/generate_video", "/generate", "/ltx_video", "/predict"):
+                    info = named.get(cand)
+                    if isinstance(info, dict) and isinstance(info.get("parameters"), list):
+                        ep_name = cand
+                        ep_details = info
+                        break
+            if not ep_name or not ep_details:
+                return _run_wan_space_once(
+                    space_id=space_id,
+                    hf_token=hf_token,
+                    image_bytes=image_bytes,
+                    mime_type=mime_type,
+                    full_motion_prompt=full_motion_prompt,
+                    negative_prompt=negative_prompt,
+                    duration_seconds=duration_seconds,
+                    infer_steps=infer_steps,
+                    guidance_scale=guidance_scale,
+                    seed=seed,
+                )
+
+            args: list[Any] = []
+            for param in ep_details["parameters"]:
+                if not isinstance(param, dict):
+                    continue
+                pname = (param.get("parameter_name") or "").strip().lower()
+                label = (param.get("label") or "").strip().lower()
+                comp = (param.get("component") or "").strip().lower()
+                val = _param_default_value(param)
+                if comp == "image" or "image" in pname or "first_frame" in pname or "image" in label:
+                    val = img_arg
+                elif "negative" in pname or "negative" in label:
+                    val = negative_prompt
+                elif "prompt" in pname or "prompt" in label or "caption" in pname:
+                    val = full_motion_prompt
+                elif "duration" in pname or "seconds" in pname or "duration" in label:
+                    val = round(float(duration_seconds), 2)
+                elif "num_frames" in pname or "frames" in pname:
+                    val = max(25, min(161, int(round(float(duration_seconds) * 24))))
+                elif "step" in pname:
+                    val = max(infer_steps, 8)
+                elif "guidance" in pname or "cfg" in pname:
+                    val = round(float(guidance_scale), 2)
+                elif "seed" in pname:
+                    val = int(seed)
+                elif pname in ("mode", "task") or "mode" in label:
+                    choices = [str(c).lower() for c in ((param.get("type") or {}).get("enum") or [])]
+                    match = next((c for c in choices if "image" in c or "i2v" in c), None)
+                    if match:
+                        val = match
+                args.append(val)
+
+            deadline = time.monotonic() + 300.0
+            job = client.submit(*args, api_name=ep_name)
+            while not job.done():
+                if time.monotonic() >= deadline:
+                    try:
+                        job.cancel()
+                    except Exception:
+                        pass
+                    raise TimeoutError(f"{space_id} timed out.")
+                time.sleep(0.5)
+            result = job.result(timeout=0)
+            item = result[0] if isinstance(result, (list, tuple)) and result else result
+            out_path = _extract_filepath_from_item(item)
+            if not out_path or not Path(out_path).is_file():
+                raise ValueError(f"{space_id} completed without returning a local MP4 file.")
+            video_bytes = Path(out_path).read_bytes()
+            if not video_bytes or video_bytes[4:8] != b"ftyp":
+                raise ValueError(f"{space_id} returned a non-MP4 file.")
+            return video_bytes
+        finally:
+            _close_client_safely(client)
+
+
+def _run_video_space_once(
+    *,
+    space_id: str,
+    hf_token: str | None,
+    image_bytes: bytes,
+    mime_type: str,
+    full_motion_prompt: str,
+    negative_prompt: str,
+    duration_seconds: float,
+    infer_steps: int,
+    guidance_scale: float,
+    seed: int,
+) -> bytes:
+    """Dispatch LTX-2 / LTX-2.5 via Gradio schema inspection or Wan 2.2 via fast REST SSE."""
+    if "ltx" in (space_id or "").lower():
+        return _run_ltx_or_dynamic_space_once(
+            space_id=space_id,
+            hf_token=hf_token,
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            full_motion_prompt=full_motion_prompt,
+            negative_prompt=negative_prompt,
+            duration_seconds=duration_seconds,
+            infer_steps=infer_steps,
+            guidance_scale=guidance_scale,
+            seed=seed,
+        )
+    return _run_wan_space_once(
+        space_id=space_id,
+        hf_token=hf_token,
+        image_bytes=image_bytes,
+        mime_type=mime_type,
+        full_motion_prompt=full_motion_prompt,
+        negative_prompt=negative_prompt,
+        duration_seconds=duration_seconds,
+        infer_steps=infer_steps,
+        guidance_scale=guidance_scale,
+        seed=seed,
+    )
+
+
 def _prune_studio_jobs_locked(now: float) -> None:
     if len(_STUDIO_JOBS) < _MAX_STUDIO_JOBS:
         return
@@ -919,6 +1161,7 @@ def _animation_job_worker(
     fps: int,
     motion_strength: float,
     seed: int,
+    video_engine: str = "auto_cinematic",
 ) -> None:
     cam_desc = CAMERA_MOTION_PROMPTS.get(camera_motion, CAMERA_MOTION_PROMPTS["dolly_push_in"])
     strength = max(0.1, min(1.0, float(motion_strength)))
@@ -931,21 +1174,23 @@ def _animation_job_worker(
     infer_steps = max(4, min(8, int(round(4 + strength * 2))))
     guidance_scale = max(1.0, min(3.0, 1.0 + strength))
 
-    spaces = hf_video_spaces()
+    spaces = hf_video_spaces(video_engine)
     tokens = hf_tokens_list()
     ordered_toks = _ordered_indexed_tokens(tokens) if tokens else [(None, None)]
     last_err = "All ZeroGPU video Spaces and HF_TOKENS failed or were busy."
 
     for space_id in spaces:
+        model_label = _video_model_display_name(space_id)
         for tok_idx, tok in ordered_toks:
             _update_studio_job(
                 job_id,
                 status="running",
                 space_id=space_id,
-                progress_message=f"Submitting image-to-video to {space_id}...",
+                model=model_label,
+                progress_message=f"Submitting image-to-video to {space_id} ({model_label})...",
             )
             try:
-                raw_mp4 = _run_wan_space_once(
+                raw_mp4 = _run_video_space_once(
                     space_id=space_id,
                     hf_token=tok,
                     image_bytes=image_bytes,
@@ -962,7 +1207,7 @@ def _animation_job_worker(
 
                 out_mp4 = raw_mp4
                 actual_fps = 16
-                res_note = "Max 832px long edge at 16 FPS."
+                res_note = f"{model_label} source at 16 FPS."
                 if int(fps) >= 24:
                     _update_studio_job(job_id, progress_message="Smoothing clip to 24 FPS via ffmpeg optical flow...")
                     with tempfile.TemporaryDirectory(prefix="sanatan-fps-") as tmp:
@@ -974,7 +1219,8 @@ def _animation_job_worker(
                     progress_message="AI animation clip completed.",
                     error="",
                     provider="Hugging Face ZeroGPU",
-                    model="Wan 2.2 I2V 14B",
+                    model=model_label,
+                    video_engine=video_engine,
                     space_id=space_id,
                     fps=actual_fps,
                     duration_seconds=duration_seconds,
@@ -1016,14 +1262,19 @@ def submit_video_animation_job(
     fps: int = 16,
     motion_strength: float = 0.65,
     seed: int = 42,
+    video_engine: str = "auto_cinematic",
     project_id: str | None = None,
     scene_number: int | None = None,
 ) -> dict[str, Any]:
-    """Queue an asynchronous I2V animation job across Wan 2.2 Spaces and the HF_TOKENS pool."""
+    """Queue an asynchronous I2V animation job across LTX-2 / Wan 2.2 Spaces and HF_TOKENS."""
     raw_bytes, mime_type = _decode_base64_image_data_url(image_data, max_bytes=8_000_000)
+    engine = (video_engine or "auto_cinematic").strip()
+    if engine not in VIDEO_ENGINE_CHOICES:
+        engine = "auto_cinematic"
     job_id = f"anim-{uuid.uuid4().hex}"
     now = time.time()
-    spaces = hf_video_spaces()
+    spaces = hf_video_spaces(engine)
+    model_label = _video_model_display_name(spaces[0])
     with _STUDIO_JOBS_LOCK:
         _prune_studio_jobs_locked(now)
         _STUDIO_JOBS[job_id] = {
@@ -1035,7 +1286,8 @@ def submit_video_animation_job(
             "progress_message": "Queued for ZeroGPU image-to-video animation...",
             "error": "",
             "provider": "Hugging Face ZeroGPU",
-            "model": "Wan 2.2 I2V 14B",
+            "model": model_label,
+            "video_engine": engine,
             "space_id": spaces[0],
             "camera_motion": camera_motion,
             "duration_seconds": float(duration_seconds),
@@ -1061,6 +1313,7 @@ def submit_video_animation_job(
             "fps": int(fps),
             "motion_strength": float(motion_strength),
             "seed": int(seed),
+            "video_engine": engine,
         },
         daemon=True,
     )
@@ -1070,7 +1323,8 @@ def submit_video_animation_job(
         "status": "queued",
         "poll_url": f"/api/studio/jobs/{job_id}",
         "provider": "Hugging Face ZeroGPU",
-        "model": "Wan 2.2 I2V 14B",
+        "model": model_label,
+        "video_engine": engine,
         "space_id": spaces[0],
         "camera_motion": camera_motion,
         "duration_seconds": float(duration_seconds),

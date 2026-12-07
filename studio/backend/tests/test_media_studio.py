@@ -300,6 +300,117 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertTrue(status["ai_video_async_jobs"])
         self.assertEqual(len(status["style_presets"]), 6)
         self.assertEqual(status["aspect_ratios"], ["9:16", "16:9", "1:1", "4:5"])
+        self.assertEqual(len(status["image_model_choices"]), 4)
+        self.assertEqual(len(status["video_engine_choices"]), 3)
+
+    def test_flagship_2026_image_model_choices_and_ltx2_video_engine(self):
+        fake_png = b"\x89PNG\r\n\x1a\n" + b"\x22" * 512
+        fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\xcc" * 2048
+        img_b64 = "data:image/png;base64," + base64.b64encode(fake_png).decode("ascii")
+
+        # 1. Verify default 2026 HF image model pool and model_choice priority routing
+        with patch.dict(os.environ, {"HF_IMAGE_MODELS": "", "HF_TOKENS": "hf_a,hf_b"}, clear=False):
+            default_chain = media_studio.hf_image_models()
+            self.assertEqual(
+                default_chain,
+                [
+                    "Qwen/Qwen-Image-2512",
+                    "black-forest-labs/FLUX.2-dev",
+                    "black-forest-labs/FLUX.1-dev",
+                    "HiDream-ai/HiDream-I1-Full",
+                    "stabilityai/stable-diffusion-3.5-large",
+                ],
+            )
+            self.assertEqual(media_studio.hf_image_models("qwen_image_2512")[0], "Qwen/Qwen-Image-2512")
+            self.assertEqual(media_studio.hf_image_models("flux_2_dev")[:2], ["black-forest-labs/FLUX.2-dev", "black-forest-labs/FLUX.1-dev"])
+
+            called_urls = []
+
+            def fake_hf_direct(url, headers=None, json=None, timeout=None, data=None, files=None):
+                called_urls.append(url)
+                return _FakeHttpxResponse(status_code=200, content=fake_png, headers={"content-type": "image/png"})
+
+            with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "cf_acc", "CLOUDFLARE_API_TOKEN": "cf_tok"}, clear=False):
+                with patch("app.media_studio.httpx.post", side_effect=fake_hf_direct):
+                    res_qwen = media_studio.generate_studio_image(
+                        prompt="Ganesha writing Mahabharata",
+                        model_choice="qwen_image_2512",
+                    )
+                    res_flux2 = media_studio.generate_studio_image(
+                        prompt="Kailash dawn",
+                        model_choice="flux_2_dev",
+                    )
+        self.assertEqual(res_qwen["model"], "Qwen/Qwen-Image-2512")
+        self.assertFalse(res_qwen["fallback_used"])
+        self.assertEqual(res_flux2["model"], "black-forest-labs/FLUX.2-dev")
+        self.assertFalse(res_flux2["fallback_used"])
+        self.assertIn("Qwen/Qwen-Image-2512", called_urls[0])
+        self.assertIn("black-forest-labs/FLUX.2-dev", called_urls[1])
+
+        # 2. Verify LTX-2.5 / LTX-2 vs Wan 2.2 engine ordering & schema-inspected execution
+        with patch.dict(os.environ, {"HF_VIDEO_SPACE": "", "HF_VIDEO_SPACES": "", "HF_TOKENS": "hf_v1,hf_v2"}, clear=False):
+            ltx_order = media_studio.hf_video_spaces("ltx_2_5_motion")
+            wan_order = media_studio.hf_video_spaces("wan_2_2_realism")
+            self.assertEqual(ltx_order[0], "Lightricks/LTX-2")
+            self.assertEqual(wan_order[0], "zerogpu-aoti/wan2-2-fp8da-aoti-faster")
+
+            ltx_schema = {
+                "named_endpoints": {
+                    "/image_to_video": {
+                        "parameters": [
+                            {"parameter_name": "input_image", "component": "Image"},
+                            {"parameter_name": "prompt", "component": "Textbox"},
+                            {"parameter_name": "duration", "component": "Slider"},
+                            {"parameter_name": "seed", "component": "Number"},
+                        ]
+                    }
+                }
+            }
+            submits = []
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as tmp:
+                out_vid = Path(tmp) / "ltx_out.mp4"
+                out_vid.write_bytes(fake_mp4)
+
+                class FakeLtxClient:
+                    def __init__(self, space_id="", token=None):
+                        self.space_id = space_id
+
+                    def view_api(self, return_format="dict"):
+                        return ltx_schema
+
+                    def submit(self, *args, api_name=None):
+                        submits.append((self.space_id, api_name, args))
+                        return SimpleNamespace(done=lambda: True, result=lambda timeout=None: str(out_vid))
+
+                    def close(self):
+                        pass
+
+                with patch("app.media_studio.create_gradio_client", side_effect=lambda space_id, hf_token=None: FakeLtxClient(space_id, hf_token)):
+                    sub = media_studio.submit_video_animation_job(
+                        image_data=img_b64,
+                        motion_prompt="Diyas flicker softly around temple idol",
+                        camera_motion="crane_tilt_up",
+                        video_engine="ltx_2_5_motion",
+                        duration_seconds=4.5,
+                        fps=16,
+                        seed=77,
+                    )
+                    final = None
+                    for _ in range(80):
+                        final = media_studio.poll_studio_job(sub["job_id"])
+                        if final and final["status"] in ("succeeded", "failed"):
+                            break
+                        time.sleep(0.02)
+
+        self.assertIsNotNone(final)
+        self.assertEqual(final["status"], "succeeded")
+        self.assertEqual(final["model"], "LTX-2.5 / LTX-2 I2V")
+        self.assertEqual(final["video_engine"], "ltx_2_5_motion")
+        self.assertEqual(submits[0][0], "Lightricks/LTX-2")
+        self.assertEqual(submits[0][1], "/image_to_video")
+        self.assertIn("crane tilt upward", submits[0][2][1])
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")

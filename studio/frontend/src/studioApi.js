@@ -77,6 +77,19 @@ export const CAMERA_MOTION_OPTIONS = [
   { id: "gentle_breathing_ambient", label: "Gentle Breathing Ambient" },
 ];
 
+export const IMAGE_MODEL_CHOICES = [
+  { id: "auto_best", label: "Auto Best (Cloudflare -> Qwen-2512 -> FLUX.2-dev)" },
+  { id: "qwen_image_2512", label: "Qwen-Image-2512 (2026 Flagship)" },
+  { id: "flux_2_dev", label: "FLUX.2-dev / FLUX.1-dev" },
+  { id: "cloudflare_flux", label: "Cloudflare FLUX.2 Klein 9B" },
+];
+
+export const VIDEO_ENGINE_CHOICES = [
+  { id: "auto_cinematic", label: "Auto Cinematic (LTX-2.5 -> Wan 2.2)" },
+  { id: "ltx_2_5_motion", label: "LTX-2.5 / LTX-2 (Kling-Class Motion)" },
+  { id: "wan_2_2_realism", label: "Wan 2.2 14B (Photoreal Realism)" },
+];
+
 export async function resizeImageDataUrl(imageUrl, maxEdge = 512, quality = 0.86) {
   const image = await new Promise((resolve, reject) => {
     const el = new window.Image();

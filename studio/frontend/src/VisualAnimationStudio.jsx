@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   CAMERA_MOTION_OPTIONS,
   IMAGE_ASPECT_RATIOS,
+  IMAGE_MODEL_CHOICES,
   IMAGE_STYLE_PRESETS,
+  VIDEO_ENGINE_CHOICES,
   resizeImageDataUrl,
   studioFetch,
   submitAndPollAnimationJob,
@@ -98,6 +100,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     "Lord Shiva seated calmly in deep meditation on snow-clad Mount Kailash at dawn, golden diya rays illuminating crescent moon and trishula beside him"
   );
   const [stylePreset, setStylePreset] = useState("photorealistic_mythology");
+  const [modelChoice, setModelChoice] = useState("auto_best");
   const [aspectRatio, setAspectRatio] = useState("9:16");
   const [guidance, setGuidance] = useState(4.5);
   const [negativePrompt, setNegativePrompt] = useState("");
@@ -119,6 +122,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   const [motionPrompt, setMotionPrompt] = useState(
     "Gentle breeze lifts sacred saffron robe while golden brass diya flames flicker softly"
   );
+  const [videoEngine, setVideoEngine] = useState("auto_cinematic");
   const [cameraMotion, setCameraMotion] = useState("dolly_push_in");
   const [animDuration, setAnimDuration] = useState(3.5);
   const [animFps, setAnimFps] = useState(24);
@@ -198,6 +202,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
           prompt: prompt.trim(),
           aspect_ratio: aspectRatio,
           style_preset: stylePreset,
+          model_choice: modelChoice,
           guidance: Number(guidance),
           negative_prompt: negativePrompt.trim(),
           seed: activeSeed,
@@ -310,6 +315,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
           image_data: srcImage,
           motion_prompt: motionPrompt.trim() || "gentle devotional lighting motion",
           camera_motion: cameraMotion,
+          video_engine: videoEngine,
           duration_seconds: Number(animDuration),
           fps: Number(animFps),
           motion_strength: Number(motionStrength),
@@ -396,6 +402,17 @@ export default function VisualAnimationStudio({ mediaStatus }) {
               </button>
             ))}
           </div>
+
+          <label className="field-label">AI IMAGE MODEL (2026 FLAGSHIP POOL)</label>
+          <select
+            className="text-input"
+            value={modelChoice}
+            onChange={e => setModelChoice(e.target.value)}
+          >
+            {IMAGE_MODEL_CHOICES.map(mc => (
+              <option key={mc.id} value={mc.id}>{mc.label}</option>
+            ))}
+          </select>
 
           <label className="field-label">ASPECT RATIO</label>
           <div className="ratio-pill-row">
@@ -653,6 +670,20 @@ export default function VisualAnimationStudio({ mediaStatus }) {
           </div>
 
           <div className="vs-anim-controls-col">
+            <label className="field-label">VIDEO ENGINE (KLING-CLASS MOTION)</label>
+            <div className="ratio-pill-row">
+              {VIDEO_ENGINE_CHOICES.map(ve => (
+                <button
+                  type="button"
+                  key={ve.id}
+                  className={`song-preset-btn secondary-btn ${videoEngine === ve.id ? "active" : ""}`}
+                  onClick={() => setVideoEngine(ve.id)}
+                >
+                  {ve.label}
+                </button>
+              ))}
+            </div>
+
             <label className="field-label">CAMERA MOTION PRESET</label>
             <div className="ratio-pill-row">
               {CAMERA_MOTION_OPTIONS.map(opt => (
