@@ -372,7 +372,7 @@ def hf_tokens_list(hf_token: str | None = None) -> list[str]:
         return [cleaned] if cleaned else []
 
     raw_multi = os.getenv("HF_TOKENS", "")
-    tokens = [part.strip() for part in raw_multi.split(",") if part.strip()]
+    tokens = [part.strip() for part in re.split(r"[,;\s]+", raw_multi) if part.strip()]
     single = os.getenv("HF_TOKEN", "").strip()
     if single and single not in tokens:
         tokens.append(single)

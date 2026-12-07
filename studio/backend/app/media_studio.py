@@ -33,16 +33,21 @@ from .songs_studio import (
 
 DEFAULT_CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-9b"
 DEFAULT_HF_IMAGE_MODELS = (
-    "Qwen/Qwen-Image-2512",
-    "black-forest-labs/FLUX.2-dev",
     "black-forest-labs/FLUX.1-dev",
-    "HiDream-ai/HiDream-I1-Full",
+    "black-forest-labs/FLUX.1-schnell",
     "stabilityai/stable-diffusion-3.5-large",
+    "stabilityai/stable-diffusion-xl-base-1.0",
+)
+DEFAULT_HF_IMAGE_SPACES = (
+    "Qwen/Qwen-Image-2512",
+    "Qwen/Qwen-Image",
+    "black-forest-labs/FLUX.1-dev",
+    "black-forest-labs/FLUX.1-schnell",
 )
 IMAGE_MODEL_CHOICES: dict[str, str] = {
-    "auto_best": "Auto Best (Cloudflare FLUX.2 -> Qwen-2512 -> FLUX.2-dev)",
-    "qwen_image_2512": "Qwen/Qwen-Image-2512 (2026 Flagship)",
-    "flux_2_dev": "black-forest-labs/FLUX.2-dev",
+    "auto_best": "Auto Best (HF FLUX.1-dev / Qwen ZeroGPU -> Cloudflare)",
+    "qwen_image_2512": "Qwen/Qwen-Image-2512 & Qwen-Image (ZeroGPU + HF)",
+    "flux_2_dev": "black-forest-labs/FLUX.1-dev / FLUX.1-schnell",
     "cloudflare_flux": "Cloudflare @cf/black-forest-labs/flux-2-klein-9b",
 }
 DEFAULT_HF_UPSCALE_SPACES = (
@@ -146,17 +151,33 @@ def resolve_cloudflare_image_model() -> str:
 
 def hf_image_models(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_MODELS", "").strip()
-    base = [m.strip() for m in override.split(",") if m.strip()] if override else list(DEFAULT_HF_IMAGE_MODELS)
-    if model_choice == "qwen_image_2512":
-        preferred = ["Qwen/Qwen-Image-2512"]
-    elif model_choice == "flux_2_dev":
-        preferred = ["black-forest-labs/FLUX.2-dev", "black-forest-labs/FLUX.1-dev"]
+    base = [m.strip() for m in re.split(r"[,;\s]+", override) if m.strip()] if override else list(DEFAULT_HF_IMAGE_MODELS)
+    if model_choice == "flux_2_dev":
+        preferred = ["black-forest-labs/FLUX.1-dev", "black-forest-labs/FLUX.1-schnell"]
+    elif model_choice == "qwen_image_2512":
+        preferred = ["black-forest-labs/FLUX.1-dev", "stabilityai/stable-diffusion-3.5-large"]
     else:
         preferred = []
     out: list[str] = []
     for item in [*preferred, *base]:
         if item and item not in out:
             out.append(item)
+    return out
+
+
+def hf_image_spaces(model_choice: str = "auto_best") -> list[str]:
+    override = os.getenv("HF_IMAGE_SPACES", "").strip()
+    base = [s.strip() for s in re.split(r"[,;\s]+", override) if s.strip()] if override else list(DEFAULT_HF_IMAGE_SPACES)
+    if model_choice == "qwen_image_2512":
+        preferred = ["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]
+    elif model_choice == "flux_2_dev":
+        preferred = ["black-forest-labs/FLUX.1-dev", "black-forest-labs/FLUX.1-schnell"]
+    else:
+        preferred = []
+    out: list[str] = []
+    for sp in [*preferred, *base]:
+        if sp and sp not in out:
+            out.append(sp)
     return out
 
 
@@ -200,15 +221,17 @@ def get_studio_media_status() -> dict[str, Any]:
     return {
         "image_generation_configured": bool(cf_configured or tokens),
         "cloudflare_configured": cf_configured,
+        "hf_tokens_configured": bool(tokens),
         "hf_fallback_configured": bool(tokens),
         "hf_tokens_count": len(tokens),
         "hf_image_models": hf_image_models(),
+        "hf_image_spaces": hf_image_spaces(),
         "image_model_choices": [{"id": k, "label": v} for k, v in IMAGE_MODEL_CHOICES.items()],
         "reference_image_generation_configured": cf_configured,
         "reference_image_model": cf_model,
-        "provider": "Cloudflare Workers AI" if cf_configured else "Hugging Face Inference",
+        "provider": "Hugging Face Inference" if tokens else ("Cloudflare Workers AI" if cf_configured else "Unconfigured"),
         "model": cf_model,
-        "image_model_quality": "2026 Flagship: Cloudflare FLUX.2 Klein 9B + Qwen-Image-2512 + FLUX.2-dev + HiDream-I1-Full",
+        "image_model_quality": "Free HF FLUX.1-dev / FLUX.1-schnell / SD 3.5 + Qwen-Image ZeroGPU + Cloudflare FLUX.2 Klein 9B",
         "image_model_billing_note": "Uses Cloudflare daily free neurons or HF_TOKENS across Qwen-2512 / FLUX.2-dev / HiDream / SD 3.5.",
         "free_daily_neuron_allocation": 10000,
         "style_presets": [{"id": k, "label": v["label"]} for k, v in IMAGE_STYLE_PRESETS.items()],
@@ -402,7 +425,7 @@ def _try_hf_inference_image(
     hf_w = max(512, (int(width) // 16) * 16)
     hf_h = max(512, (int(height) // 16) * 16)
     models = hf_image_models(model_choice)
-    last_error = "Hugging Face image inference failed across all tokens/models."
+    last_error = "Hugging Face serverless image inference failed across all tokens/models."
 
     for hf_model in models:
         endpoint = f"https://router.huggingface.co/hf-inference/models/{hf_model}"
@@ -417,19 +440,30 @@ def _try_hf_inference_image(
             params["seed"] = int(seed)
 
         for _, tok in _ordered_indexed_tokens(tokens):
+            headers = {
+                "Authorization": f"Bearer {tok}",
+                "Accept": "image/png",
+                "x-use-cache": "false",
+            }
             try:
                 resp = httpx.post(
                     endpoint,
-                    headers={"Authorization": f"Bearer {tok}"},
+                    headers=headers,
                     json={"inputs": full_prompt, "parameters": params},
                     timeout=180.0,
                 )
-                if resp.status_code == 400 and ("negative_prompt" in params or "seed" in params):
-                    minimal_params = {"width": hf_w, "height": hf_h}
+                if resp.status_code in (400, 422) and ("negative_prompt" in params or "seed" in params):
                     resp = httpx.post(
                         endpoint,
-                        headers={"Authorization": f"Bearer {tok}"},
-                        json={"inputs": full_prompt, "parameters": minimal_params},
+                        headers=headers,
+                        json={"inputs": full_prompt, "parameters": {"width": hf_w, "height": hf_h}},
+                        timeout=180.0,
+                    )
+                if resp.status_code in (400, 422):
+                    resp = httpx.post(
+                        endpoint,
+                        headers=headers,
+                        json={"inputs": full_prompt},
                         timeout=180.0,
                     )
                 if resp.status_code in (429, 503) or _is_quota_or_rate_limit_error(resp.text):
@@ -438,7 +472,7 @@ def _try_hf_inference_image(
                     continue
                 if resp.status_code >= 400:
                     last_error = f"{hf_model} HTTP {resp.status_code}: {resp.text[:220]}"
-                    if resp.status_code in (401, 403):
+                    if resp.status_code in (401, 402, 403):
                         _record_token_event(tok, quota_error=last_error, space_id=hf_model)
                         continue
                     break
@@ -482,6 +516,194 @@ def _try_hf_inference_image(
     raise RuntimeError(last_error)
 
 
+def _try_hf_space_image(
+    *,
+    full_prompt: str,
+    merged_negative: str,
+    width: int,
+    height: int,
+    aspect_ratio: str,
+    guidance: float,
+    seed: int | None,
+    model_choice: str = "auto_best",
+    fallback_used: bool = True,
+) -> dict[str, Any]:
+    """Secondary HF ZeroGPU Gradio Space fallback (Qwen-Image / FLUX) across HF_TOKENS before Cloudflare."""
+    tokens = hf_tokens_list()
+    ordered_toks = _ordered_indexed_tokens(tokens) if tokens else [(None, None)]
+    hf_w = max(512, (int(width) // 16) * 16)
+    hf_h = max(512, (int(height) // 16) * 16)
+    deadline = time.monotonic() + 34.0
+    last_error = "Hugging Face ZeroGPU image Spaces failed or timed out."
+
+    for space_id in hf_image_spaces(model_choice):
+        if time.monotonic() >= deadline:
+            break
+        for _, tok in ordered_toks:
+            if time.monotonic() >= deadline:
+                break
+            client = None
+            try:
+                client = create_gradio_client(space_id=space_id, hf_token=tok)
+                api_info = _inspect_live_client_api_info(client, None) or fetch_gradio_api_info(
+                    space_id=space_id, hf_token=tok, timeout=6.0
+                )
+                named = (api_info or {}).get("named_endpoints") if isinstance(api_info, dict) else {}
+                ep_name: str | None = None
+                ep_details: dict[str, Any] | None = None
+                if isinstance(named, dict):
+                    for cand in ("/infer", "/generate", "/text_to_image", "/generate_image", "/predict"):
+                        info = named.get(cand)
+                        if isinstance(info, dict) and isinstance(info.get("parameters"), list):
+                            ep_name = cand
+                            ep_details = info
+                            break
+                if not ep_name or not ep_details:
+                    last_error = f"{space_id}: no compatible image endpoint found in Gradio schema."
+                    break
+
+                args: list[Any] = []
+                for param in ep_details["parameters"]:
+                    if not isinstance(param, dict):
+                        continue
+                    pname = (param.get("parameter_name") or "").strip().lower()
+                    label = (param.get("label") or "").strip().lower()
+                    val = _param_default_value(param)
+                    if "negative" in pname or "negative" in label:
+                        val = merged_negative
+                    elif "prompt" in pname or "prompt" in label:
+                        val = full_prompt
+                    elif pname == "width" or label == "width":
+                        val = hf_w
+                    elif pname == "height" or label == "height":
+                        val = hf_h
+                    elif "aspect" in pname or "ratio" in label:
+                        choices = [str(c) for c in ((param.get("type") or {}).get("enum") or [])]
+                        match = next((c for c in choices if aspect_ratio in c), None)
+                        if match:
+                            val = match
+                    elif "randomize" in pname:
+                        val = seed is None
+                    elif "seed" in pname and seed is not None:
+                        val = int(seed)
+                    elif "guidance" in pname or "cfg" in pname:
+                        val = round(float(guidance), 2)
+                    args.append(val)
+
+                job = client.submit(*args, api_name=ep_name)
+                while not job.done():
+                    if time.monotonic() >= deadline:
+                        try:
+                            job.cancel()
+                        except Exception:
+                            pass
+                        raise TimeoutError(f"{space_id} timed out.")
+                    time.sleep(0.4)
+                res = job.result(timeout=0)
+                item = res[0] if isinstance(res, (list, tuple)) and res else res
+                out_file = _extract_filepath_from_item(item)
+                if out_file and Path(out_file).is_file() and Path(out_file).stat().st_size > 256:
+                    raw = Path(out_file).read_bytes()
+                    if tok:
+                        _record_token_event(tok, ok=True, space_id=space_id)
+                    return {
+                        "mime_type": _detect_image_mime(raw, "image/png"),
+                        "image_data": base64.b64encode(raw).decode("ascii"),
+                        "provider": "Hugging Face ZeroGPU Space",
+                        "model": space_id,
+                        "fallback_used": fallback_used,
+                        "reference_images_used": False,
+                        "image_size": f"{hf_w}x{hf_h}",
+                    }
+                last_error = f"{space_id} returned empty image file."
+                break
+            except Exception as exc:
+                last_error = f"{space_id}: {type(exc).__name__}: {str(exc)[:180]}"
+                if tok and _is_quota_or_rate_limit_error(last_error):
+                    _record_token_event(tok, quota_error=last_error, space_id=space_id)
+                    continue
+                break
+            finally:
+                _close_client_safely(client)
+    raise RuntimeError(last_error)
+
+
+def _call_hf_image_model(
+    *,
+    full_prompt: str,
+    merged_negative: str,
+    width: int,
+    height: int,
+    aspect_ratio: str,
+    guidance: float,
+    seed: int | None,
+    model_choice: str = "auto_best",
+    fallback_used: bool = False,
+) -> dict[str, Any]:
+    """Run free serverless HF Inference + HF ZeroGPU Space fallback across HF_TOKENS."""
+    serverless_err: str | None = None
+    space_err: str | None = None
+
+    if model_choice == "qwen_image_2512":
+        try:
+            return _try_hf_space_image(
+                full_prompt=full_prompt,
+                merged_negative=merged_negative,
+                width=width,
+                height=height,
+                aspect_ratio=aspect_ratio,
+                guidance=guidance,
+                seed=seed,
+                model_choice=model_choice,
+                fallback_used=fallback_used,
+            )
+        except Exception as exc:
+            space_err = f"{type(exc).__name__}: {str(exc)[:220]}"
+        return _try_hf_inference_image(
+            full_prompt=full_prompt,
+            merged_negative=merged_negative,
+            width=width,
+            height=height,
+            guidance=guidance,
+            seed=seed,
+            model_choice=model_choice,
+            fallback_used=True,
+        )
+
+    try:
+        return _try_hf_inference_image(
+            full_prompt=full_prompt,
+            merged_negative=merged_negative,
+            width=width,
+            height=height,
+            guidance=guidance,
+            seed=seed,
+            model_choice=model_choice,
+            fallback_used=fallback_used,
+        )
+    except Exception as exc:
+        serverless_err = f"{type(exc).__name__}: {str(exc)[:220]}"
+
+    try:
+        res = _try_hf_space_image(
+            full_prompt=full_prompt,
+            merged_negative=merged_negative,
+            width=width,
+            height=height,
+            aspect_ratio=aspect_ratio,
+            guidance=guidance,
+            seed=seed,
+            model_choice=model_choice,
+            fallback_used=True,
+        )
+        if serverless_err:
+            res["primary_error"] = serverless_err
+        return res
+    except Exception as sp_exc:
+        space_err = f"{type(sp_exc).__name__}: {str(sp_exc)[:220]}"
+        raise RuntimeError(f"HF Inference ({serverless_err}); HF ZeroGPU Space ({space_err})") from sp_exc
+
+
 def generate_studio_image(
     *,
     prompt: str,
@@ -495,7 +717,7 @@ def generate_studio_image(
     reference_weight: float = 0.75,
     model_choice: str = "auto_best",
 ) -> dict[str, Any]:
-    """Generate an image via selectable Cloudflare FLUX.2 or 2026 HF models (Qwen-2512/FLUX.2-dev/HiDream)."""
+    """Generate image via free HF Inference -> HF ZeroGPU Spaces -> Cloudflare FLUX.2 fallback."""
     refs = reference_images or []
     labels = reference_labels or []
     choice = (model_choice or "auto_best").strip()
@@ -512,25 +734,9 @@ def generate_studio_image(
         reference_weight=reference_weight,
     )
 
-    if choice in ("qwen_image_2512", "flux_2_dev"):
-        hf_err: str | None = None
-        try:
-            hf_result = _try_hf_inference_image(
-                full_prompt=full_prompt,
-                merged_negative=merged_neg,
-                width=width,
-                height=height,
-                guidance=guidance,
-                seed=seed,
-                model_choice=choice,
-                fallback_used=False,
-            )
-            hf_result["style_preset"] = style_preset
-            hf_result["seed"] = seed
-            hf_result["model_choice"] = choice
-            return hf_result
-        except Exception as exc:
-            hf_err = f"{type(exc).__name__}: {str(exc)[:260]}"
+    prefer_cloudflare = choice == "cloudflare_flux" or bool(refs) or not hf_tokens_list()
+    if prefer_cloudflare:
+        cf_error: str | None = None
         try:
             cf_result = _try_cloudflare_image(
                 full_prompt=full_prompt,
@@ -542,18 +748,58 @@ def generate_studio_image(
                 reference_images=refs,
             )
             if cf_result is not None:
-                cf_result["fallback_used"] = True
                 cf_result["style_preset"] = style_preset
                 cf_result["seed"] = seed
                 cf_result["model_choice"] = choice
-                if hf_err:
-                    cf_result["primary_error"] = hf_err
                 return cf_result
-        except Exception as cf_exc:
-            raise RuntimeError(f"HF {choice} failed ({hf_err}) and Cloudflare fallback failed ({str(cf_exc)[:220]}).") from cf_exc
-        raise RuntimeError(f"HF {choice} failed ({hf_err}) and Cloudflare credentials are not configured.")
+            cf_error = "Cloudflare Workers AI credentials are not configured."
+        except Exception as exc:
+            cf_error = f"{type(exc).__name__}: {str(exc)[:300]}"
 
-    cf_error: str | None = None
+        try:
+            hf_result = _call_hf_image_model(
+                full_prompt=full_prompt,
+                merged_negative=merged_neg,
+                width=width,
+                height=height,
+                aspect_ratio=aspect_ratio,
+                guidance=guidance,
+                seed=seed,
+                model_choice=choice,
+                fallback_used=True,
+            )
+            hf_result["style_preset"] = style_preset
+            hf_result["seed"] = seed
+            hf_result["model_choice"] = choice
+            if cf_error:
+                hf_result["primary_error"] = cf_error
+            return hf_result
+        except Exception as hf_exc:
+            raise RuntimeError(
+                f"Image generation failed on primary ({cf_error}) and Hugging Face fallback ({str(hf_exc)[:260]})."
+            ) from hf_exc
+
+    # Primary HF path: Free Serverless HF Inference -> HF ZeroGPU Spaces -> Cloudflare fallback
+    hf_err: str | None = None
+    try:
+        hf_result = _call_hf_image_model(
+            full_prompt=full_prompt,
+            merged_negative=merged_neg,
+            width=width,
+            height=height,
+            aspect_ratio=aspect_ratio,
+            guidance=guidance,
+            seed=seed,
+            model_choice=choice,
+            fallback_used=False,
+        )
+        hf_result["style_preset"] = style_preset
+        hf_result["seed"] = seed
+        hf_result["model_choice"] = choice
+        return hf_result
+    except Exception as exc:
+        hf_err = f"{type(exc).__name__}: {str(exc)[:300]}"
+
     try:
         cf_result = _try_cloudflare_image(
             full_prompt=full_prompt,
@@ -565,35 +811,18 @@ def generate_studio_image(
             reference_images=refs,
         )
         if cf_result is not None:
+            cf_result["fallback_used"] = True
             cf_result["style_preset"] = style_preset
             cf_result["seed"] = seed
             cf_result["model_choice"] = choice
+            if hf_err:
+                cf_result["primary_error"] = hf_err
             return cf_result
-        cf_error = "Cloudflare Workers AI credentials are not configured."
-    except Exception as exc:
-        cf_error = f"{type(exc).__name__}: {str(exc)[:300]}"
-
-    try:
-        hf_result = _try_hf_inference_image(
-            full_prompt=full_prompt,
-            merged_negative=merged_neg,
-            width=width,
-            height=height,
-            guidance=guidance,
-            seed=seed,
-            model_choice=choice,
-            fallback_used=True,
-        )
-        hf_result["style_preset"] = style_preset
-        hf_result["seed"] = seed
-        hf_result["model_choice"] = choice
-        if cf_error:
-            hf_result["primary_error"] = cf_error
-        return hf_result
-    except Exception as hf_exc:
+    except Exception as cf_exc:
         raise RuntimeError(
-            f"Image generation failed on primary ({cf_error}) and Hugging Face fallback ({str(hf_exc)[:260]})."
-        ) from hf_exc
+            f"Hugging Face failed ({hf_err}) and Cloudflare fallback failed ({str(cf_exc)[:220]})."
+        ) from cf_exc
+    raise RuntimeError(f"Hugging Face failed ({hf_err}) and Cloudflare credentials are not configured.")
 
 
 def enhance_image_prompt(
