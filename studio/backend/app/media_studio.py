@@ -232,7 +232,8 @@ def hf_image_spaces(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_SPACES", "").strip()
     base = [s.strip() for s in re.split(r"[,;\s]+", override) if s.strip()] if override else list(DEFAULT_HF_IMAGE_SPACES)
     if model_choice == "qwen_image_2512":
-        preferred = ["Qwen/Qwen-Image-2512"]
+        # Do not append any other Space or legacy model for an explicit Qwen request.
+        return ["Qwen/Qwen-Image-2512"]
     elif model_choice == "flux_2_dev":
         preferred = ["black-forest-labs/FLUX.1-dev"]
     elif model_choice == "flux_1_schnell":
