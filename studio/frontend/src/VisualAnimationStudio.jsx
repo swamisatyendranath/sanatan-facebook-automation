@@ -27,6 +27,27 @@ const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 const GALLERY_DB = "sanatan-studio-visuals";
 const GALLERY_STORE = "gallery";
 
+const TEMP_TEST_PROMPTS = [
+  {
+    id: "shiva_portrait",
+    label: "Lord Shiva — Divine Portrait",
+    prompt: "An unmistakably male, authentic depiction of Lord Shiva (Mahadev), the supreme Hindu deity, shown as a powerful yet serene divine presence, mature masculine facial structure, calm compassionate eyes, natural realistic human skin with fine pores and subtle texture, clearly visible sacred white Tripundra with central third eye, deep blue Neelkanth throat, long dark matted jata adorned with a delicate crescent moon and a subtle stream of Ganga, sacred Rudraksha malas, Vasuki cobra resting naturally around the neck, traditional tiger-skin garment with dignified saffron cloth, seated in meditation on Mount Kailash, refined sacred atmosphere, photorealistic live-action Indian mythological feature-film still, physically believable anatomy, authentic traditional iconography, cinematic natural lighting, detailed but restrained divine aura, shot on a high-end cinema camera, lifelike proportions, premium color grading. Lord Shiva must read immediately as the male deity Mahadev, not as a human monk, sadhu, generic yogi, or woman.",
+    negative: "female, woman, goddess, feminine face, androgynous face, generic monk, sadhu, ordinary yogi, human ascetic, modern clothing, bald head, short hair, missing third eye, missing Tripundra, missing crescent moon, missing blue throat, plastic skin, wax figure, mannequin, CGI, video game render, cartoon, anime, illustration, oversmoothed face, artificial muscles, distorted anatomy, extra fingers, malformed hands, duplicate limbs, blurry, low detail, text, logo, watermark"
+  },
+  {
+    id: "shiva_cinema",
+    label: "Lord Shiva — Mythological Cinema",
+    prompt: "A grand live-action mythological cinema scene featuring Lord Shiva (Mahadev), unmistakably the male Hindu deity, standing majestically on the windswept heights of Mount Kailash beneath a vast dramatic Himalayan sky, mature masculine face and powerful natural human physique, serene but commanding divine expression, clearly visible Tripundra and third eye, blue Neelkanth throat, flowing dark matted jata with crescent moon and Ganga, Rudraksha ornaments, Vasuki cobra, traditional tiger-skin and sacred cloth, realistic fabric and hair movement, atmospheric mountain mist, authentic Indian sacred visual language, photographed as a frame from a premium big-budget Indian mythological feature film, practical cinematic lighting, realistic skin texture and pores, anatomically correct body and hands, physically grounded proportions, rich yet natural color grade, subtle volumetric light, detailed environment, lifelike photorealism. Preserve Shiva's unmistakable masculine deity identity; do not reinterpret him as a generic ascetic.",
+    negative: "female, woman, goddess, feminine body, androgynous face, generic monk, sadhu, ordinary yogi, modern guru, bald head, short hair, missing Shiva iconography, plastic skin, waxy face, rubber body, bodybuilder exaggeration, glossy CGI, 3D render, video game art, cartoon, anime, painting, illustration, fantasy armor, modern clothes, distorted anatomy, extra limbs, extra fingers, malformed hands, duplicate face, blur, low resolution, text, logo, watermark"
+  },
+  {
+    id: "durga_portrait",
+    label: "Maa Durga — Divine Portrait",
+    prompt: "An unmistakably female, majestic and compassionate depiction of Maa Durga, the Hindu Divine Mother, with a dignified mature feminine face, natural realistic skin texture and lifelike proportions, expressive serene eyes, traditional red and gold Banarasi silk sari, authentic gold temple jewellery, ornate traditional crown, subtle red bindi and sacred tilak, radiant yet gentle divine presence, seated regally on a powerful natural-looking lion, a balanced traditional depiction of her multiple arms holding sacred attributes with anatomically coherent hands, richly detailed Indian temple architecture softly visible behind her, premium live-action Indian mythological feature-film still, photorealistic human facial detail, realistic silk, metal and hair textures, cinematic warm key light, natural shadow, refined devotional atmosphere, restrained golden aura, elegant high-end color grading. She must be clearly recognizable as Maa Durga, the female Divine Mother, not a generic model or fantasy queen.",
+    negative: "male, man, masculine face, generic fashion model, generic queen, western fantasy armor, modern clothing, plastic skin, wax figure, mannequin, CGI, video game render, cartoon, anime, illustration, oversmoothed face, exaggerated beauty filter, malformed arms, incorrectly fused arms, extra fingers, missing fingers, duplicated hands, distorted lion, blurry face, low detail, text, logo, watermark"
+  }
+];
+
 function openGalleryDB() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(GALLERY_DB, 1);
@@ -100,6 +121,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   const [prompt, setPrompt] = useState(
     "Lord Shiva seated calmly in deep meditation on snow-clad Mount Kailash at dawn, golden diya rays illuminating crescent moon and trishula beside him"
   );
+  const [testPromptChoice, setTestPromptChoice] = useState("");
   const [stylePreset, setStylePreset] = useState("photorealistic_mythology");
   const [modelChoice, setModelChoice] = useState("auto");
   const [aspectRatio, setAspectRatio] = useState("9:16");
@@ -160,6 +182,16 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     } catch (err) {
       setImageError(err.message || "Could not prepare reference image.");
     }
+  }
+
+  function applyTestPrompt(value) {
+    setTestPromptChoice(value);
+    const preset = TEMP_TEST_PROMPTS.find(item => item.id === value);
+    if (!preset) return;
+    setPrompt(preset.prompt);
+    setNegativePrompt(preset.negative);
+    setEnhanceInfo(null);
+    setImageError("");
   }
 
   async function handleEnhancePrompt() {
@@ -449,6 +481,19 @@ export default function VisualAnimationStudio({ mediaStatus }) {
               </button>
             ))}
           </div>
+
+          <label className="field-label" htmlFor="vs-test-prompts">TEMP TEST PROMPTS <span>REMOVE AFTER IMAGE QUALITY TESTING</span></label>
+          <select
+            id="vs-test-prompts"
+            className="text-input"
+            value={testPromptChoice}
+            onChange={e => applyTestPrompt(e.target.value)}
+          >
+            <option value="">Choose a ready-made test prompt…</option>
+            {TEMP_TEST_PROMPTS.map(item => (
+              <option key={item.id} value={item.id}>{item.label}</option>
+            ))}
+          </select>
 
           <div className="song-label-row">
             <label htmlFor="vs-prompt">SCENE / ARTWORK PROMPT (HINDI OR ENGLISH)</label>
