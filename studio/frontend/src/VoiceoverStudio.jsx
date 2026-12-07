@@ -456,19 +456,21 @@ export default function VoiceoverStudio() {
       <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
         {voiceProvider==="nvidia"?nvidiaVoices.filter(item=>item.locale===(language==="English"?"en-us":"hi-in")).map(item=><option key={item.name} value={item.name}>{item.speaker} · {item.emotion} ({item.locale.toUpperCase()})</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
-      <label className="field-label">VOICE PERSONA · NATURAL CHARACTER</label>
-      <select className="text-input" value={voicePersona} onChange={e=>{setVoicePersona(e.target.value);setGender("None");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>
-        <option value="natural">Natural voice · no character processing</option>
-        <option value="baby_boy">Baby boy · young, playful, naturally spoken</option>
-        <option value="baby_girl">Baby girl · sweet, lively, naturally spoken</option>
-        <option value="child">Child narrator · curious, clear, expressive</option>
-        <option value="whisper">Whisper · very soft, close-mic, no echo</option>
-        <option value="rishi">Rishi / sage · mature, calm, resonant, natural</option>
-        <option value="elder">Elderly man · aged, warm, clear</option>
-        <option value="rakshas">Rakshas · deep, rough, powerful, intelligible</option>
-        <option value="friendly_adult">Friendly adult · relaxed conversational</option>
-      </select>
-      {voiceProvider==="gemini"&&<p className="voice-hint"><strong>Character voice modes:</strong> Baby Girl, Baby Boy, Elderly Man and Rakshas use a dedicated designed voice when configured. Until then, Gemini will attempt an experimental prompt-directed performance using the selected speaker; this is not a separate stored voice and may not fully change vocal identity. Natural voices remain unchanged. No paid voice creation is triggered.</p>}
+      {voiceProvider==="gemini"?<>
+        <label className="field-label">VOICE PERSONA · NATURAL CHARACTER</label>
+        <select className="text-input" value={voicePersona} onChange={e=>{setVoicePersona(e.target.value);setGender("None");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>
+          <option value="natural">Natural voice · no character processing</option>
+          <option value="baby_boy">Baby boy · young, playful, naturally spoken</option>
+          <option value="baby_girl">Baby girl · sweet, lively, naturally spoken</option>
+          <option value="child">Child narrator · curious, clear, expressive</option>
+          <option value="whisper">Whisper · very soft, close-mic, no echo</option>
+          <option value="rishi">Rishi / sage · mature, calm, resonant, natural</option>
+          <option value="elder">Elderly man · aged, warm, clear</option>
+          <option value="rakshas">Rakshas · deep, rough, powerful, intelligible</option>
+          <option value="friendly_adult">Friendly adult · relaxed conversational</option>
+        </select>
+        <p className="voice-hint"><strong>Gemini character modes:</strong> Baby Girl, Baby Boy, Elderly Man and Rakshas use a dedicated designed voice when configured. Otherwise Gemini attempts an experimental prompt-directed performance; this is not a guaranteed separate voice identity.</p>
+      </>:<div className="voice-hint"><strong>NVIDIA Magpie limitation:</strong> This engine uses its own built-in speaker IDs and does not accept the Baby Girl / Baby Boy persona setting. Choosing a female speaker changes speaker identity only; it does not create a child voice. This character selector is hidden here so it won't appear to do something it cannot do.</div>}
       <div className="voice-character-library">
         <div className="voice-section-title"><Sparkles size={16}/><strong>VOICE CHARACTER LIBRARY</strong></div>
         <p className="voice-hint">Save a complete character setup on this device and reuse it in future stories. This stores voice settings, not an audio recording or a cloned person's voice.</p>
