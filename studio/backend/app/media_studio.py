@@ -32,22 +32,26 @@ from .songs_studio import (
 )
 
 DEFAULT_CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-9b"
-DEFAULT_HF_IMAGE_MODELS = (
+DEFAULT_HF_HIGH_DETAIL_MODELS = (
     "black-forest-labs/FLUX.1-dev",
-    "black-forest-labs/FLUX.1-schnell",
     "stabilityai/stable-diffusion-3.5-large",
     "stabilityai/stable-diffusion-xl-base-1.0",
 )
-DEFAULT_HF_IMAGE_SPACES = (
+DEFAULT_HF_LAST_RESORT_MODELS = ("black-forest-labs/FLUX.1-schnell",)
+DEFAULT_HF_IMAGE_MODELS = (*DEFAULT_HF_HIGH_DETAIL_MODELS, *DEFAULT_HF_LAST_RESORT_MODELS)
+DEFAULT_HF_HIGH_DETAIL_SPACES = (
     "Qwen/Qwen-Image-2512",
     "Qwen/Qwen-Image",
     "black-forest-labs/FLUX.1-dev",
+)
+DEFAULT_HF_IMAGE_SPACES = (
+    *DEFAULT_HF_HIGH_DETAIL_SPACES,
     "black-forest-labs/FLUX.1-schnell",
 )
 IMAGE_MODEL_CHOICES: dict[str, str] = {
-    "auto_best": "Auto Best (HF FLUX.1-dev / Qwen ZeroGPU -> Cloudflare)",
-    "qwen_image_2512": "Qwen/Qwen-Image-2512 & Qwen-Image (ZeroGPU + HF)",
-    "flux_2_dev": "black-forest-labs/FLUX.1-dev / FLUX.1-schnell",
+    "auto_best": "Auto Best (Qwen-2512 -> Qwen-Image -> FLUX.1-dev -> SD 3.5 -> Schnell/Cloudflare)",
+    "qwen_image_2512": "Qwen/Qwen-Image-2512 & Qwen-Image (ZeroGPU Photorealism)",
+    "flux_2_dev": "black-forest-labs/FLUX.1-dev & SD 3.5 Large",
     "cloudflare_flux": "Cloudflare @cf/black-forest-labs/flux-2-klein-9b",
 }
 DEFAULT_HF_UPSCALE_SPACES = (
@@ -152,9 +156,7 @@ def resolve_cloudflare_image_model() -> str:
 def hf_image_models(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_MODELS", "").strip()
     base = [m.strip() for m in re.split(r"[,;\s]+", override) if m.strip()] if override else list(DEFAULT_HF_IMAGE_MODELS)
-    if model_choice == "flux_2_dev":
-        preferred = ["black-forest-labs/FLUX.1-dev", "black-forest-labs/FLUX.1-schnell"]
-    elif model_choice == "qwen_image_2512":
+    if model_choice in ("flux_2_dev", "qwen_image_2512"):
         preferred = ["black-forest-labs/FLUX.1-dev", "stabilityai/stable-diffusion-3.5-large"]
     else:
         preferred = []
@@ -162,22 +164,25 @@ def hf_image_models(model_choice: str = "auto_best") -> list[str]:
     for item in [*preferred, *base]:
         if item and item not in out:
             out.append(item)
+    # Keep FLUX.1-schnell strictly as last resort unless explicitly prioritized in env override.
+    if not override and "black-forest-labs/FLUX.1-schnell" in out:
+        out = [m for m in out if m != "black-forest-labs/FLUX.1-schnell"] + ["black-forest-labs/FLUX.1-schnell"]
     return out
 
 
 def hf_image_spaces(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_SPACES", "").strip()
     base = [s.strip() for s in re.split(r"[,;\s]+", override) if s.strip()] if override else list(DEFAULT_HF_IMAGE_SPACES)
-    if model_choice == "qwen_image_2512":
-        preferred = ["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]
-    elif model_choice == "flux_2_dev":
-        preferred = ["black-forest-labs/FLUX.1-dev", "black-forest-labs/FLUX.1-schnell"]
+    if model_choice == "flux_2_dev":
+        preferred = ["black-forest-labs/FLUX.1-dev", "Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]
     else:
-        preferred = []
+        preferred = ["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]
     out: list[str] = []
     for sp in [*preferred, *base]:
         if sp and sp not in out:
             out.append(sp)
+    if not override and "black-forest-labs/FLUX.1-schnell" in out:
+        out = [s for s in out if s != "black-forest-labs/FLUX.1-schnell"] + ["black-forest-labs/FLUX.1-schnell"]
     return out
 
 
@@ -231,8 +236,8 @@ def get_studio_media_status() -> dict[str, Any]:
         "reference_image_model": cf_model,
         "provider": "Hugging Face Inference" if tokens else ("Cloudflare Workers AI" if cf_configured else "Unconfigured"),
         "model": cf_model,
-        "image_model_quality": "Free HF FLUX.1-dev / FLUX.1-schnell / SD 3.5 + Qwen-Image ZeroGPU + Cloudflare FLUX.2 Klein 9B",
-        "image_model_billing_note": "Uses Cloudflare daily free neurons or HF_TOKENS across Qwen-2512 / FLUX.2-dev / HiDream / SD 3.5.",
+        "image_model_quality": "High-Detail HF Qwen-2512 / Qwen-Image / FLUX.1-dev / SD 3.5 -> Last-Resort FLUX.1-schnell -> Cloudflare FLUX.2 Klein 9B",
+        "image_model_billing_note": "Prioritizes genuine high-detail photorealism across HF_TOKENS before last-resort FLUX.1-schnell or Cloudflare daily neurons.",
         "free_daily_neuron_allocation": 10000,
         "style_presets": [{"id": k, "label": v["label"]} for k, v in IMAGE_STYLE_PRESETS.items()],
         "aspect_ratios": list(ASPECT_RATIO_DIMENSIONS.keys()),
@@ -417,6 +422,7 @@ def _try_hf_inference_image(
     seed: int | None,
     model_choice: str = "auto_best",
     fallback_used: bool = True,
+    models: list[str] | None = None,
 ) -> dict[str, Any]:
     tokens = hf_tokens_list()
     if not tokens:
@@ -424,10 +430,10 @@ def _try_hf_inference_image(
 
     hf_w = max(512, (int(width) // 16) * 16)
     hf_h = max(512, (int(height) // 16) * 16)
-    models = hf_image_models(model_choice)
+    model_list = list(models) if models is not None else hf_image_models(model_choice)
     last_error = "Hugging Face serverless image inference failed across all tokens/models."
 
-    for hf_model in models:
+    for hf_model in model_list:
         endpoint = f"https://router.huggingface.co/hf-inference/models/{hf_model}"
         params: dict[str, Any] = {
             "width": hf_w,
@@ -516,6 +522,73 @@ def _try_hf_inference_image(
     raise RuntimeError(last_error)
 
 
+def _build_hf_space_image_args(
+    parameters: list[dict[str, Any]],
+    *,
+    full_prompt: str,
+    merged_negative: str,
+    width: int,
+    height: int,
+    aspect_ratio: str,
+    guidance: float,
+    seed: int | None,
+) -> list[Any]:
+    """Map Gradio /infer schema parameters safely, keeping boolean flags (e.g. prompt_enhance) typed."""
+    args: list[Any] = []
+    alias_map = {
+        "4:5": ("4:5", "3:4", "2:3"),
+        "9:16": ("9:16", "2:3", "3:4"),
+        "16:9": ("16:9", "3:2", "4:3"),
+        "1:1": ("1:1",),
+    }
+    for param in parameters:
+        if not isinstance(param, dict):
+            continue
+        pname = (param.get("parameter_name") or "").strip().lower()
+        label = (param.get("label") or "").strip().lower()
+        component = (param.get("component") or "").strip().lower()
+        py_type = ((param.get("python_type") or {}).get("type") or "").strip().lower()
+        val = _param_default_value(param)
+
+        if "negative" in pname or "negative" in label:
+            val = merged_negative
+        elif "enhance" in pname or "enhance" in label or (component == "checkbox" and "prompt" in pname):
+            # Prompt is already styled locally; passing prompt text into Qwen's boolean prompt_enhance fails validation.
+            val = False
+        elif (
+            component not in ("checkbox", "slider", "number")
+            and py_type != "bool"
+            and (pname in ("prompt", "positive_prompt", "text", "caption") or "prompt" in pname or "prompt" in label)
+        ):
+            val = full_prompt
+        elif pname == "width" or label == "width":
+            val = width
+        elif pname == "height" or label == "height":
+            val = height
+        elif "aspect" in pname or "ratio" in label:
+            choices = [str(c) for c in ((param.get("type") or {}).get("enum") or [])]
+            match = next(
+                (c for cand in alias_map.get(aspect_ratio, (aspect_ratio,)) for c in choices if cand in c),
+                None,
+            )
+            if match:
+                val = match
+        elif "randomize" in pname:
+            val = seed is None
+        elif "seed" in pname and seed is not None:
+            val = int(seed)
+        elif "guidance" in pname or "cfg" in pname:
+            val = round(float(guidance), 2)
+        elif "inference_steps" in pname or pname in ("steps", "num_steps"):
+            try:
+                cur_steps = int(float(val)) if val is not None else 28
+            except (TypeError, ValueError):
+                cur_steps = 28
+            val = max(20, min(cur_steps, 28))
+        args.append(val)
+    return args
+
+
 def _try_hf_space_image(
     *,
     full_prompt: str,
@@ -527,26 +600,30 @@ def _try_hf_space_image(
     seed: int | None,
     model_choice: str = "auto_best",
     fallback_used: bool = True,
+    spaces: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Secondary HF ZeroGPU Gradio Space fallback (Qwen-Image / FLUX) across HF_TOKENS before Cloudflare."""
+    """Run HF ZeroGPU Gradio Spaces (Qwen-Image-2512 / Qwen-Image / FLUX) across HF_TOKENS."""
     tokens = hf_tokens_list()
     ordered_toks = _ordered_indexed_tokens(tokens) if tokens else [(None, None)]
     hf_w = max(512, (int(width) // 16) * 16)
     hf_h = max(512, (int(height) // 16) * 16)
-    deadline = time.monotonic() + 34.0
+    space_list = list(spaces) if spaces is not None else hf_image_spaces(model_choice)
+    overall_deadline = time.monotonic() + 75.0
     last_error = "Hugging Face ZeroGPU image Spaces failed or timed out."
 
-    for space_id in hf_image_spaces(model_choice):
-        if time.monotonic() >= deadline:
+    for space_id in space_list:
+        if time.monotonic() >= overall_deadline:
             break
+        timeout_failures = 0
+        other_failures = 0
         for _, tok in ordered_toks:
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= overall_deadline:
                 break
             client = None
             try:
                 client = create_gradio_client(space_id=space_id, hf_token=tok)
                 api_info = _inspect_live_client_api_info(client, None) or fetch_gradio_api_info(
-                    space_id=space_id, hf_token=tok, timeout=6.0
+                    space_id=space_id, hf_token=tok, timeout=8.0
                 )
                 named = (api_info or {}).get("named_endpoints") if isinstance(api_info, dict) else {}
                 ep_name: str | None = None
@@ -562,42 +639,26 @@ def _try_hf_space_image(
                     last_error = f"{space_id}: no compatible image endpoint found in Gradio schema."
                     break
 
-                args: list[Any] = []
-                for param in ep_details["parameters"]:
-                    if not isinstance(param, dict):
-                        continue
-                    pname = (param.get("parameter_name") or "").strip().lower()
-                    label = (param.get("label") or "").strip().lower()
-                    val = _param_default_value(param)
-                    if "negative" in pname or "negative" in label:
-                        val = merged_negative
-                    elif "prompt" in pname or "prompt" in label:
-                        val = full_prompt
-                    elif pname == "width" or label == "width":
-                        val = hf_w
-                    elif pname == "height" or label == "height":
-                        val = hf_h
-                    elif "aspect" in pname or "ratio" in label:
-                        choices = [str(c) for c in ((param.get("type") or {}).get("enum") or [])]
-                        match = next((c for c in choices if aspect_ratio in c), None)
-                        if match:
-                            val = match
-                    elif "randomize" in pname:
-                        val = seed is None
-                    elif "seed" in pname and seed is not None:
-                        val = int(seed)
-                    elif "guidance" in pname or "cfg" in pname:
-                        val = round(float(guidance), 2)
-                    args.append(val)
+                args = _build_hf_space_image_args(
+                    ep_details["parameters"],
+                    full_prompt=full_prompt,
+                    merged_negative=merged_negative,
+                    width=hf_w,
+                    height=hf_h,
+                    aspect_ratio=aspect_ratio,
+                    guidance=guidance,
+                    seed=seed,
+                )
 
+                attempt_deadline = min(overall_deadline, time.monotonic() + 38.0)
                 job = client.submit(*args, api_name=ep_name)
                 while not job.done():
-                    if time.monotonic() >= deadline:
+                    if time.monotonic() >= attempt_deadline:
                         try:
                             job.cancel()
                         except Exception:
                             pass
-                        raise TimeoutError(f"{space_id} timed out.")
+                        raise TimeoutError(f"{space_id} timed out after 38s.")
                     time.sleep(0.4)
                 res = job.result(timeout=0)
                 item = res[0] if isinstance(res, (list, tuple)) and res else res
@@ -609,7 +670,7 @@ def _try_hf_space_image(
                     return {
                         "mime_type": _detect_image_mime(raw, "image/png"),
                         "image_data": base64.b64encode(raw).decode("ascii"),
-                        "provider": "Hugging Face ZeroGPU Space",
+                        "provider": "Hugging Face ZeroGPU",
                         "model": space_id,
                         "fallback_used": fallback_used,
                         "reference_images_used": False,
@@ -618,9 +679,25 @@ def _try_hf_space_image(
                 last_error = f"{space_id} returned empty image file."
                 break
             except Exception as exc:
-                last_error = f"{space_id}: {type(exc).__name__}: {str(exc)[:180]}"
-                if tok and _is_quota_or_rate_limit_error(last_error):
+                last_error = f"{space_id}: {type(exc).__name__}: {str(exc)[:200]}"
+                lower_err = last_error.lower()
+                is_quota_or_auth = (
+                    _is_quota_or_rate_limit_error(last_error)
+                    or "401" in lower_err
+                    or "403" in lower_err
+                    or "no gpu" in lower_err
+                    or "queue" in lower_err
+                )
+                if tok and is_quota_or_auth:
                     _record_token_event(tok, quota_error=last_error, space_id=space_id)
+                    continue
+                if isinstance(exc, TimeoutError) or "timed out" in lower_err:
+                    timeout_failures += 1
+                    if timeout_failures < 2:
+                        continue
+                    break
+                other_failures += 1
+                if tok and other_failures < 2:
                     continue
                 break
             finally:
@@ -640,68 +717,62 @@ def _call_hf_image_model(
     model_choice: str = "auto_best",
     fallback_used: bool = False,
 ) -> dict[str, Any]:
-    """Run free serverless HF Inference + HF ZeroGPU Space fallback across HF_TOKENS."""
-    serverless_err: str | None = None
-    space_err: str | None = None
+    """Prioritize high-detail HF models (Qwen-2512 / Qwen-Image / FLUX.1-dev / SD 3.5) ahead of FLUX.1-schnell."""
+    all_inf_models = hf_image_models(model_choice)
+    high_detail_inf = [m for m in all_inf_models if m != "black-forest-labs/FLUX.1-schnell"]
+    last_resort_inf = [m for m in all_inf_models if m == "black-forest-labs/FLUX.1-schnell"]
 
-    if model_choice == "qwen_image_2512":
+    all_spaces = hf_image_spaces(model_choice)
+    qwen_spaces = [s for s in all_spaces if "qwen" in s.lower()]
+    other_hd_spaces = [s for s in all_spaces if s not in qwen_spaces and s != "black-forest-labs/FLUX.1-schnell"]
+    last_resort_spaces = [s for s in all_spaces if s == "black-forest-labs/FLUX.1-schnell"]
+
+    common = {
+        "full_prompt": full_prompt,
+        "merged_negative": merged_negative,
+        "width": width,
+        "height": height,
+        "guidance": guidance,
+        "seed": seed,
+        "model_choice": model_choice,
+    }
+    stages: list[tuple[str, Any, dict[str, Any]]] = []
+    if model_choice == "flux_2_dev":
+        if high_detail_inf:
+            stages.append(("HF High-Detail Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
+        if other_hd_spaces or qwen_spaces:
+            stages.append(("HF High-Detail ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": [*other_hd_spaces, *qwen_spaces]}))
+    elif model_choice == "cloudflare_flux":
+        if high_detail_inf:
+            stages.append(("HF High-Detail Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
+        if qwen_spaces or other_hd_spaces:
+            stages.append(("HF High-Detail ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": [*qwen_spaces, *other_hd_spaces]}))
+    else:
+        if qwen_spaces:
+            stages.append(("Qwen ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
+        if high_detail_inf:
+            stages.append(("HF High-Detail Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
+        if other_hd_spaces:
+            stages.append(("HF FLUX.1-dev ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": other_hd_spaces}))
+
+    # Keep FLUX.1-schnell strictly as last resort before Cloudflare.
+    if last_resort_inf:
+        stages.append(("HF Schnell Last Resort", _try_hf_inference_image, {**common, "models": last_resort_inf}))
+    if last_resort_spaces:
+        stages.append(("HF Schnell ZeroGPU Last Resort", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": last_resort_spaces}))
+
+    errors: list[str] = []
+    for idx, (stage_label, fn, kwargs) in enumerate(stages):
+        stage_fallback = bool(fallback_used or idx > 0)
         try:
-            return _try_hf_space_image(
-                full_prompt=full_prompt,
-                merged_negative=merged_negative,
-                width=width,
-                height=height,
-                aspect_ratio=aspect_ratio,
-                guidance=guidance,
-                seed=seed,
-                model_choice=model_choice,
-                fallback_used=fallback_used,
-            )
+            res = fn(**kwargs, fallback_used=stage_fallback)
+            if errors and not res.get("primary_error"):
+                res["primary_error"] = "; ".join(errors[:2])[:300]
+            return res
         except Exception as exc:
-            space_err = f"{type(exc).__name__}: {str(exc)[:220]}"
-        return _try_hf_inference_image(
-            full_prompt=full_prompt,
-            merged_negative=merged_negative,
-            width=width,
-            height=height,
-            guidance=guidance,
-            seed=seed,
-            model_choice=model_choice,
-            fallback_used=True,
-        )
+            errors.append(f"{stage_label} ({type(exc).__name__}: {str(exc)[:160]})")
 
-    try:
-        return _try_hf_inference_image(
-            full_prompt=full_prompt,
-            merged_negative=merged_negative,
-            width=width,
-            height=height,
-            guidance=guidance,
-            seed=seed,
-            model_choice=model_choice,
-            fallback_used=fallback_used,
-        )
-    except Exception as exc:
-        serverless_err = f"{type(exc).__name__}: {str(exc)[:220]}"
-
-    try:
-        res = _try_hf_space_image(
-            full_prompt=full_prompt,
-            merged_negative=merged_negative,
-            width=width,
-            height=height,
-            aspect_ratio=aspect_ratio,
-            guidance=guidance,
-            seed=seed,
-            model_choice=model_choice,
-            fallback_used=True,
-        )
-        if serverless_err:
-            res["primary_error"] = serverless_err
-        return res
-    except Exception as sp_exc:
-        space_err = f"{type(sp_exc).__name__}: {str(sp_exc)[:220]}"
-        raise RuntimeError(f"HF Inference ({serverless_err}); HF ZeroGPU Space ({space_err})") from sp_exc
+    raise RuntimeError("; ".join(errors) or "Hugging Face image generation failed across all models.")
 
 
 def generate_studio_image(
