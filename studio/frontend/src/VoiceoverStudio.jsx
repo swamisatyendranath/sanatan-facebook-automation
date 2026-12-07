@@ -447,7 +447,6 @@ export default function VoiceoverStudio() {
         </select>
         <label className="field-label">EFFECT STRENGTH · {effectIntensity==="1"?"Normal":effectIntensity==="0.65"?"Subtle":"Powerful"}</label>
         <input className="text-input" type="range" min="0.65" max="1.35" step="0.05" value={effectIntensity} onChange={e=>setEffectIntensity(e.target.value)}/>
-          </select>
           <button className="secondary-btn" type="button" onClick={applyCloneEffect} disabled={cloneEffectBusy}>{cloneEffectBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {cloneEffectBusy?"Applying locally…":"Apply effect locally"}</button>
           {cloneEffectError&&<div className="notice">{cloneEffectError}</div>}
           {cloneEffectAudioUrl&&<div className="audio-result"><strong>Processed cloned voice · {effectPreset}</strong><audio controls src={cloneEffectAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadCloneEffect}><Download size={15}/> Download effected WAV</button></div>}
