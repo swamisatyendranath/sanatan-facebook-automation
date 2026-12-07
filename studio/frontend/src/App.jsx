@@ -1,0 +1,1148 @@
+import { useEffect, useMemo, useState } from "react";
+import VoiceoverStudio from "./VoiceoverStudio.jsx";
+import SoundEffectsPanel from "./SoundEffectsPanel.jsx";
+import SongsStudio from "./SongsStudio.jsx";
+import VisualAnimationStudio from "./VisualAnimationStudio.jsx";
+import {
+  CAMERA_MOTION_OPTIONS,
+  IMAGE_STYLE_PRESETS,
+  resizeImageDataUrl,
+  studioFetch,
+  submitAndPollAnimationJob,
+} from "./studioApi.js";
+import {
+  ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
+  LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
+  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn
+} from "lucide-react";
+
+const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+
+const initialForm = {
+  title: "",
+  topic: "",
+  format: "reel",
+  language: "Hindi",
+  style: "Cinematic devotional documentary",
+  duration: "60"
+};
+
+const IMAGE_DB = "sanatan-studio-media";
+const IMAGE_STORE = "scene-images";
+const AUDIO_STORE = "voiceovers";
+const VIDEO_STORE = "scene-videos";
+const SOUND_STORE = "sound-effects";
+function downloadSlug(value, fallback = "sanatan-content") {
+  return String(value || "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 64) || fallback;
+}
+function downloadStamp() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}-${String(d.getMinutes()).padStart(2,"0")}-${String(d.getSeconds()).padStart(2,"0")}`;
+}
+function openMediaDB() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(IMAGE_DB, 4);
+    request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(IMAGE_STORE)) request.result.createObjectStore(IMAGE_STORE, { keyPath: "key" });
+      if (!request.result.objectStoreNames.contains(AUDIO_STORE)) request.result.createObjectStore(AUDIO_STORE, { keyPath: "projectId" });
+      if (!request.result.objectStoreNames.contains(VIDEO_STORE)) request.result.createObjectStore(VIDEO_STORE, { keyPath: "key" });
+      if (!request.result.objectStoreNames.contains(SOUND_STORE)) request.result.createObjectStore(SOUND_STORE, { keyPath: "projectId" }); };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+async function saveSceneImage(projectId, sceneNumber, dataUrl) {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(IMAGE_STORE, "readwrite");
+    tx.objectStore(IMAGE_STORE).put({ key: projectId + ":" + sceneNumber, projectId, sceneNumber, dataUrl });
+    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+async function loadProjectImages(projectId) {
+  const db = await openMediaDB();
+  const rows = await new Promise((resolve, reject) => {
+    const req = db.transaction(IMAGE_STORE, "readonly").objectStore(IMAGE_STORE).getAll();
+    req.onsuccess = () => resolve(req.result.filter(row => row.projectId === projectId));
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return Object.fromEntries(rows.map(row => [String(row.sceneNumber), row.dataUrl]));
+}
+async function saveSceneVideo(projectId, sceneNumber, dataUrl, metadata = {}) {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(VIDEO_STORE, "readwrite");
+    tx.objectStore(VIDEO_STORE).put({ key: projectId + ":" + sceneNumber, projectId, sceneNumber, dataUrl, metadata });
+    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+async function loadProjectVideos(projectId) {
+  const db = await openMediaDB();
+  const rows = await new Promise((resolve, reject) => {
+    const req = db.transaction(VIDEO_STORE, "readonly").objectStore(VIDEO_STORE).getAll();
+    req.onsuccess = () => resolve(req.result.filter(row => row.projectId === projectId));
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return Object.fromEntries(rows.map(row => [String(row.sceneNumber), row]));
+}
+async function saveVoiceover(projectId, dataUrl) {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => { const tx = db.transaction(AUDIO_STORE, "readwrite"); tx.objectStore(AUDIO_STORE).put({ projectId, dataUrl }); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+  db.close();
+}
+async function loadVoiceover(projectId) {
+  const db = await openMediaDB();
+  const row = await new Promise((resolve, reject) => { const req = db.transaction(AUDIO_STORE, "readonly").objectStore(AUDIO_STORE).get(projectId); req.onsuccess = () => resolve(req.result || null); req.onerror = () => reject(req.error); });
+  db.close(); return row?.dataUrl || "";
+}
+async function saveProjectSounds(projectId, effects) {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(SOUND_STORE, "readwrite");
+    tx.objectStore(SOUND_STORE).put({ projectId, effects });
+    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+async function loadProjectSounds(projectId) {
+  const db = await openMediaDB();
+  const row = await new Promise((resolve, reject) => {
+    const req = db.transaction(SOUND_STORE, "readonly").objectStore(SOUND_STORE).get(projectId);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return row?.effects || [];
+}
+async function clearAllStudioMedia() {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => {
+    const stores = [IMAGE_STORE, AUDIO_STORE, VIDEO_STORE, SOUND_STORE].filter(name => db.objectStoreNames.contains(name));
+    const tx = db.transaction(stores, "readwrite");
+    stores.forEach(name => tx.objectStore(name).clear());
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error("Could not clear local media."));
+  });
+  db.close();
+}
+
+function App() {
+  const [form, setForm] = useState(initialForm);
+  const [projects, setProjects] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [apiState, setApiState] = useState("checking");
+  const [mobileNav, setMobileNav] = useState(false);
+  const [active, setActive] = useState("create");
+  const [selectedProject, setSelectedProject] = useState(null);
+  const [selectedPlan, setSelectedPlan] = useState(null);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planError, setPlanError] = useState("");
+  const [copiedPrompt, setCopiedPrompt] = useState("");
+  const [sceneImages, setSceneImages] = useState({});
+  const [animatedClips, setAnimatedClips] = useState({});
+  const [animationBusy, setAnimationBusy] = useState("");
+  const [animationStatusText, setAnimationStatusText] = useState("");
+  const [animationError, setAnimationError] = useState("");
+  const [imageBusy, setImageBusy] = useState("");
+  const [sceneEnhanceBusy, setSceneEnhanceBusy] = useState("");
+  const [sceneUpscaleBusy, setSceneUpscaleBusy] = useState("");
+  const [defaultSceneStyle, setDefaultSceneStyle] = useState("photorealistic_mythology");
+  const [characterSheetBusy, setCharacterSheetBusy] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [mediaStatus, setMediaStatus] = useState(null);
+  const [imageServiceConfigured, setImageServiceConfigured] = useState(null);
+  const [referenceImageServiceConfigured, setReferenceImageServiceConfigured] = useState(false);
+  const [imageError, setImageError] = useState("");
+  const [renderBusy, setRenderBusy] = useState(false);
+  const [renderProgress, setRenderProgress] = useState(0);
+  const [renderError, setRenderError] = useState("");
+  const [webmBlob, setWebmBlob] = useState(null);
+  const [mp4Busy, setMp4Busy] = useState(false);
+  const [mp4Progress, setMp4Progress] = useState(0);
+  const [mp4Status, setMp4Status] = useState("");
+  const [voiceoverUrl, setVoiceoverUrl] = useState("");
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+  const [soundEffects, setSoundEffects] = useState([]);
+  const [librarySoundEffects, setLibrarySoundEffects] = useState(() => { try { return JSON.parse(localStorage.getItem("sanatan-studio-sound-library") || "[]"); } catch { return []; } });
+
+  function updateLibrarySoundEffects(nextEffects) {
+    setLibrarySoundEffects(nextEffects);
+    try { localStorage.setItem("sanatan-studio-sound-library", JSON.stringify(nextEffects)); }
+    catch { setNotice("Browser storage is full. Remove older sound effects or use a project sound track."); }
+  }
+
+  const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
+
+  async function deleteAllProjects() {
+    if (busy) return;
+    const confirmed = window.confirm("Permanently delete ALL saved Studio projects, scripts, scene images, voiceovers and generated clips from this Studio? This cannot be undone.");
+    if (!confirmed) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await studioFetch(`${API}/api/projects`, { method: "DELETE" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Could not delete saved projects.");
+      await clearAllStudioMedia();
+      setProjects([]);
+      setSelectedProject(null);
+      setSelectedPlan(null);
+      setSceneImages({});
+      setAnimatedClips({});
+      setVoiceoverUrl("");
+      setSoundEffects([]);
+      setWebmBlob(null);
+      setNotice(`Clean workspace ready. ${data.deleted || 0} old project(s) deleted.`);
+    } catch (error) {
+      setNotice(error.message || "Cleanup failed. Your saved data has not been confirmed deleted.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadProjects() {
+    try {
+      const response = await studioFetch(`${API}/api/projects`);
+      if (!response.ok) throw new Error("API unavailable");
+      const data = await response.json();
+      setProjects(data.projects || []);
+      setApiState("online");
+      try {
+        const statusResponse = await studioFetch(API + "/api/media/status");
+        if (statusResponse.ok) {
+          const ms = await statusResponse.json();
+          setMediaStatus(ms);
+          setImageServiceConfigured(ms.image_generation_configured === true);
+          setReferenceImageServiceConfigured(ms.reference_image_generation_configured === true);
+        }
+      } catch { setImageServiceConfigured(false); }
+    } catch {
+      setApiState("offline");
+    }
+  }
+
+  useEffect(() => { loadProjects(); }, []);
+
+  async function openProject(project) {
+    setSelectedProject(project); setSelectedPlan(null); setPlanError(""); setSceneImages({}); setAnimatedClips({}); setAnimationError(""); setImageError("");
+    try {
+      setSceneImages(await loadProjectImages(project.id));
+      setAnimatedClips(await loadProjectVideos(project.id));
+      setVoiceoverUrl(await loadVoiceover(project.id));
+      setSoundEffects(await loadProjectSounds(project.id));
+    } catch { setImageError("Saved project media could not be read from this browser. Downloaded copies remain safe."); }
+    try { const response = await studioFetch(`${API}/api/projects/${project.id}/plan`);
+      if (!response.ok) throw new Error("Could not load this project plan.");
+      const data = await response.json(); setSelectedPlan(data.plan || null);
+    } catch (error) { setPlanError(error.message || "Could not load the saved plan."); }
+  }
+
+  async function updateSoundEffects(nextEffects) {
+    setSoundEffects(nextEffects);
+    if (selectedProject) {
+      try { await saveProjectSounds(selectedProject.id, nextEffects); }
+      catch { setRenderError("Sound effects could not be saved in this browser. Keep a copy of the exported video."); }
+    }
+  }
+
+  async function generatePlan() {
+    if (!selectedProject) return;
+    setPlanBusy(true); setPlanError("");
+    try { const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/plan`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Script generation failed.");
+      setSelectedPlan(data.plan);
+      setProjects(current => current.map(project => project.id === selectedProject.id ? {...project, status:"script_ready"} : project));
+    } catch (error) { setPlanError(error.message || "Could not generate the script."); }
+    finally { setPlanBusy(false); }
+  }
+  async function makeCharacterReferenceImage(imageUrl) {
+    return resizeImageDataUrl(imageUrl, 448, 0.86);
+  }
+
+  function updateSceneField(sceneNumber, field, value) {
+    setSelectedPlan(curr => {
+      if (!curr?.scenes) return curr;
+      return {
+        ...curr,
+        scenes: curr.scenes.map(sc =>
+          Number(sc.scene_number) === Number(sceneNumber) ? { ...sc, [field]: value } : sc
+        ),
+      };
+    });
+  }
+
+  async function enhanceScenePrompt(scene) {
+    if (!scene?.visual_prompt || sceneEnhanceBusy) return;
+    const key = String(scene.scene_number);
+    setSceneEnhanceBusy(key);
+    setImageError("");
+    try {
+      const response = await studioFetch(`${API}/api/studio/images/enhance-prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: scene.visual_prompt,
+          style_preset: scene.style_preset || defaultSceneStyle,
+          aspect_ratio: selectedProject?.format === "reel" ? "9:16" : "16:9",
+          language: selectedProject?.language || "Hindi",
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Could not enhance scene prompt.");
+      if (data.enhanced_prompt) updateSceneField(scene.scene_number, "visual_prompt", data.enhanced_prompt);
+    } catch (error) {
+      setImageError(error.message || "Scene prompt enhancement failed.");
+    } finally {
+      setSceneEnhanceBusy("");
+    }
+  }
+
+  async function upscaleSceneImage(scene) {
+    const key = String(scene.scene_number);
+    const existing = sceneImages[key];
+    if (!selectedProject || !existing || sceneUpscaleBusy) return;
+    setSceneUpscaleBusy(key);
+    setImageError("");
+    try {
+      const response = await studioFetch(`${API}/api/studio/images/upscale`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image_data: existing, scale: 2 }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Upscale failed.");
+      const upscaledUrl = `data:${data.mime_type || "image/png"};base64,${data.image_data}`;
+      setSceneImages(current => ({ ...current, [key]: upscaledUrl }));
+      try { await saveSceneImage(selectedProject.id, key, upscaledUrl); } catch { /* ignore storage quota */ }
+    } catch (error) {
+      setImageError(error.message || "Could not upscale scene image.");
+    } finally {
+      setSceneUpscaleBusy("");
+    }
+  }
+
+  function characterIdentityText(character) {
+    const traits = Object.entries(character?.visual_identity || {})
+      .map(([name, value]) => `${name}: ${value}`).join("; ");
+    return `${character?.display_name || "Character"} — ${traits}. Fixed identity: ${(character?.fixed_attributes || []).join("; ")}.`;
+  }
+
+  async function generateCharacterSheets() {
+    if (!selectedProject || characterSheetBusy) return true;
+    const characters = selectedPlan?.character_bibles || [];
+    if (!characters.length) return true;
+    setCharacterSheetBusy(true); setImageError("");
+    try {
+      for (const character of characters) {
+        const key = `character-sheet:${character.character_id}`;
+        if (sceneImages[key]) continue;
+        const identity = characterIdentityText(character);
+        const prompt = `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. Identity bible: ${identity.slice(0, 700)}. Tradition: ${(character.tradition_note || "").slice(0, 100)}. The actor wears physically real handcrafted costume, real antique gold metal crown and jewellery, detailed fabric, practical prosthetic makeup and realistic skin pores. Photographed on a real cinematic set with a dark atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
+        const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/0/image`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt, aspect_ratio: "16:9" })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || `Could not create the ${character.display_name} character sheet.`);
+        const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
+        setSceneImages(current => ({ ...current, [key]: imageUrl }));
+        try {
+          await saveSceneImage(selectedProject.id, key, imageUrl);
+          const referenceImage = await makeCharacterReferenceImage(imageUrl);
+          setSceneImages(current => ({ ...current, [`character-reference:${character.character_id}`]: referenceImage }));
+          await saveSceneImage(selectedProject.id, `character-reference:${character.character_id}`, referenceImage);
+        } catch { setImageError("Character sheet generated, but browser storage could not save its reference copy. Download it before continuing."); }
+      }
+      return true;
+    } catch (error) {
+      setImageError(error.message || "Character sheet generation failed.");
+      return false;
+    } finally { setCharacterSheetBusy(false); }
+  }
+
+  async function generateSceneImage(scene, availableImages = sceneImages) {
+    if (!selectedProject || !scene?.visual_prompt) return false;
+    const key = String(scene.scene_number);
+    setImageBusy(key); setImageError("");
+    try {
+      const characters = (selectedPlan?.character_bibles || []).filter(character =>
+        (scene.character_ids || []).includes(character.character_id)
+      );
+      const continuity = characters.map(characterIdentityText).join("\n");
+      // Keep both the scene's specific visual direction and the character bible inside the
+      // provider's prompt limit; do not let a long scene description silently delete identity traits.
+      const sceneDirection = String(scene.visual_prompt).trim().slice(0, 900);
+      const identityDirection = continuity
+        ? `CANONICAL CHARACTER IDENTITY — keep face, complexion, hair, costume, jewellery and sacred attributes unchanged: ${continuity.slice(0, 520)}`
+        : "";
+      const prompt = [sceneDirection, identityDirection]
+        .filter(Boolean)
+        .join("\n\n")
+        .slice(0, 2200);
+      const referenceImages = referenceImageServiceConfigured
+        ? characters.map(character => availableImages[`character-reference:${character.character_id}`]).filter(Boolean).slice(0, 4)
+        : [];
+      const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9",
+          style_preset: scene.style_preset || defaultSceneStyle,
+          reference_images: referenceImages,
+          reference_labels: referenceImageServiceConfigured ? characters.slice(0, 4).map(character => character.display_name) : [],
+          reference_weight: 0.75
+        })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Image generation failed.");
+      const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
+      setSceneImages(current => ({ ...current, [key]: imageUrl }));
+      try { await saveSceneImage(selectedProject.id, key, imageUrl); } catch { setImageError("Image generated, but browser storage is full. Download this image to keep a copy."); }
+      return true;
+    } catch (error) {
+      setImageError(error.message || "Could not generate this scene image.");
+      return false;
+    } finally { setImageBusy(""); }
+  }
+
+  async function generateAllSceneImages() {
+    if (!selectedPlan?.scenes?.length || batchBusy) return;
+    setBatchBusy(true); setImageError("");
+    try {
+      const sheetsReady = await generateCharacterSheets();
+      if (!sheetsReady) return;
+      // React state updates are asynchronous; reload IndexedDB so the freshly
+      // created character references are available in this same batch.
+      const availableImages = await loadProjectImages(selectedProject.id);
+      setSceneImages(availableImages);
+      for (const scene of selectedPlan.scenes) {
+        const ok = await generateSceneImage(scene, availableImages);
+        if (!ok) break;
+      }
+    } finally { setBatchBusy(false); }
+  }
+
+  function downloadSceneImage(scene) {
+    const imageUrl = sceneImages[String(scene.scene_number)];
+    if (!imageUrl) return;
+    const link = document.createElement("a");
+    link.href = imageUrl;
+    link.download = `${downloadSlug(selectedProject?.title)}_scene-${String(scene.scene_number).padStart(2,"0")}_${downloadStamp()}.png`;
+    document.body.appendChild(link); link.click(); link.remove();
+  }
+
+  async function animateScene(scene) {
+    if (!selectedProject || !scene?.animation_prompt || !sceneImages[String(scene.scene_number)]) return;
+    const sceneNumber = String(scene.scene_number);
+    setAnimationBusy(sceneNumber);
+    setAnimationStatusText("Queueing ZeroGPU animation job...");
+    setAnimationError("");
+    try {
+      const requestedDur = Math.max(2.0, Math.min(6.0, Number(scene.anim_duration_seconds) || 4.0));
+      const data = await submitAndPollAnimationJob(
+        `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
+        {
+          image_data: sceneImages[sceneNumber],
+          motion_prompt: `${scene.animation_prompt}. Preserve exact character face, costume and sacred attributes with smooth natural motion.`,
+          camera_motion: scene.camera_motion || "dolly_push_in",
+          duration_seconds: requestedDur,
+          fps: Number(scene.anim_fps) || 24,
+          motion_strength: Number(scene.motion_strength) || 0.65,
+          seed: 42
+        },
+        API,
+        jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Animating...")
+      );
+      const videoUrl = `data:${data.mime_type || "video/mp4"};base64,${data.video_data}`;
+      const record = { dataUrl: videoUrl, metadata: { provider: data.provider, model: data.model, duration_seconds: data.duration_seconds, fps: data.fps, resolution_note: data.resolution_note } };
+      await saveSceneVideo(selectedProject.id, sceneNumber, videoUrl, record.metadata);
+      setAnimatedClips(current => ({ ...current, [sceneNumber]: record }));
+    } catch (error) {
+      setAnimationError(error.message || "The free AI video queue is unavailable. Your still image is safe.");
+    } finally {
+      setAnimationBusy("");
+      setAnimationStatusText("");
+    }
+  }
+
+  function downloadAnimatedClip(sceneNumber) {
+    const clip = animatedClips[String(sceneNumber)];
+    if (!clip?.dataUrl) return;
+    const link = document.createElement("a");
+    link.href = clip.dataUrl;
+    link.download = `${downloadSlug(selectedProject?.title)}_scene-${String(sceneNumber).padStart(2,"0")}_ai-motion_${downloadStamp()}.mp4`;
+    document.body.appendChild(link); link.click(); link.remove();
+  }
+
+  async function generateVoiceover() {
+    if (!selectedProject || !selectedPlan?.full_narration?.trim()) return;
+    setVoiceBusy(true); setVoiceError("");
+    try {
+      const response = await studioFetch(API + "/api/projects/" + selectedProject.id + "/voiceover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: selectedPlan.full_narration, language: selectedProject.language, voice: "Gacrux" }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Voiceover generation failed.");
+      const url = "data:" + data.mime_type + ";base64," + data.audio_data;
+      setVoiceoverUrl(url);
+      try { await saveVoiceover(selectedProject.id, url); } catch { setVoiceError("Voiceover generated, but browser storage is full. Download the WAV to keep it."); }
+    } catch (error) { setVoiceError(error.message || "Could not generate the voiceover."); }
+    finally { setVoiceBusy(false); }
+  }
+  function downloadVoiceover() { if (!voiceoverUrl) return; const link = document.createElement("a"); link.href = voiceoverUrl; link.download = `${downloadSlug(selectedProject?.title, "sanatan-narration")}_narration_${downloadStamp()}.wav`; document.body.appendChild(link); link.click(); link.remove(); }
+  async function renderCinematicDraft() {
+    const scenes = (selectedPlan?.scenes || []).filter(scene => {
+      const num = String(scene.scene_number);
+      return Boolean(animatedClips[num]?.dataUrl || sceneImages[num]);
+    });
+    if (!scenes.length) { setRenderError("Generate at least one scene image or AI animation before rendering."); return; }
+    if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { setRenderError("This browser does not support video export. Try the latest Chrome on desktop."); return; }
+    setRenderBusy(true); setRenderProgress(0); setRenderError("");
+    let stream;
+    const videoElementsToCleanup = [];
+    try {
+      const width = selectedProject.format === "reel" ? 720 : 1280;
+      const height = selectedProject.format === "reel" ? 1280 : 720;
+      const canvas = document.createElement("canvas");
+      canvas.width = width; canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      const loaded = await Promise.all(scenes.map(async scene => {
+        const key = String(scene.scene_number);
+        let img = null;
+        if (sceneImages[key]) {
+          img = await new Promise((resolve, reject) => {
+            const el = new window.Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error("A scene image could not be loaded."));
+            el.src = sceneImages[key];
+          });
+        }
+        let video = null;
+        if (animatedClips[key]?.dataUrl) {
+          video = await new Promise(resolve => {
+            const vid = document.createElement("video");
+            vid.muted = true;
+            vid.playsInline = true;
+            vid.loop = true;
+            vid.preload = "auto";
+            let settled = false;
+            const done = result => {
+              if (!settled) { settled = true; resolve(result); }
+            };
+            vid.onloadeddata = () => done(vid);
+            vid.onerror = () => done(null);
+            window.setTimeout(() => done(vid.readyState >= 2 ? vid : null), 5000);
+            vid.src = animatedClips[key].dataUrl;
+            vid.load();
+          });
+          if (video) videoElementsToCleanup.push(video);
+        }
+        return { scene, img, video };
+      }));
+      const mimeType = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(type => MediaRecorder.isTypeSupported(type));
+      if (!mimeType) throw new Error("This browser has no supported WebM video encoder.");
+      stream = canvas.captureStream(24);
+      let audioElement = null;
+      let audioContext = null;
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if ((voiceoverUrl || soundEffects.length) && !AudioContextClass) throw new Error("This browser cannot mix narration and sound effects. Use a recent Chrome browser.");
+      let audioDestination = null;
+      if (voiceoverUrl || soundEffects.length) {
+        audioContext = new AudioContextClass();
+        await audioContext.resume();
+        audioDestination = audioContext.createMediaStreamDestination();
+        audioDestination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
+      }
+      if (voiceoverUrl) {
+        audioElement = new Audio(voiceoverUrl);
+        audioElement.preload = "auto";
+        await new Promise((resolve, reject) => {
+          audioElement.oncanplaythrough = resolve;
+          audioElement.onerror = () => reject(new Error("The saved voiceover could not be loaded for video assembly."));
+          audioElement.load();
+        });
+        const source = audioContext.createMediaElementSource(audioElement);
+        source.connect(audioDestination);
+      }
+      const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4000000 });
+      const chunks = [];
+      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+      const stopped = new Promise((resolve, reject) => {
+        recorder.onstop = resolve;
+        recorder.onerror = () => reject(new Error("Browser video recording failed."));
+      });
+      recorder.start(250);
+      const effectSources = [];
+      for (const effect of soundEffects) {
+        try {
+          const bytes = await (await fetch(effect.dataUrl)).arrayBuffer();
+          const decoded = await audioContext.decodeAudioData(bytes);
+          const source = audioContext.createBufferSource();
+          const gain = audioContext.createGain();
+          source.buffer = decoded;
+          gain.gain.value = Math.max(0, Math.min(1, Number(effect.volume) || 0));
+          source.connect(gain); gain.connect(audioDestination);
+          source.start(audioContext.currentTime + Math.max(0, Number(effect.startSeconds) || 0));
+          effectSources.push(source);
+        } catch (error) {
+          throw new Error("Could not load the sound effect “" + effect.name + "”. Remove it or add it again before rendering.");
+        }
+      }
+      if (audioElement && audioContext) await audioElement.play();
+      const plannedWeights = loaded.map(entry => Math.max(2.4, Number(entry.scene.duration_seconds) || 4));
+      const weightSum = plannedWeights.reduce((acc, v) => acc + v, 0) || loaded.length;
+      const totalMs = audioElement?.duration && Number.isFinite(audioElement.duration)
+        ? Math.max(loaded.length * 2400, audioElement.duration * 1000)
+        : weightSum * 1000;
+      for (let index = 0; index < loaded.length; index++) {
+        const entry = loaded[index];
+        const sceneMs = Math.max(2400, (totalMs * plannedWeights[index]) / weightSum);
+        if (entry.video) {
+          entry.video.currentTime = 0;
+          await entry.video.play().catch(() => {});
+        }
+        const start = performance.now();
+        while (performance.now() - start < sceneMs) {
+          const t = Math.min(1, (performance.now() - start) / sceneMs);
+          ctx.fillStyle = "#080707"; ctx.fillRect(0, 0, width, height);
+          if (entry.video && entry.video.readyState >= 2 && entry.video.videoWidth > 0) {
+            const vw = entry.video.videoWidth;
+            const vh = entry.video.videoHeight;
+            const vScale = Math.max(width / vw, height / vh);
+            const dw = vw * vScale;
+            const dh = vh * vScale;
+            ctx.drawImage(entry.video, (width - dw) / 2, (height - dh) / 2, dw, dh);
+          } else if (entry.img) {
+            const img = entry.img;
+            const scale = Math.max(width / img.width, height / img.height) * (1.02 + 0.08 * t);
+            const dw = img.width * scale, dh = img.height * scale;
+            ctx.drawImage(img, (width - dw) / 2 - (t - 0.5) * 24, (height - dh) / 2, dw, dh);
+          }
+          const sceneText = String(entry.scene.on_screen_text || "").trim();
+          const shade = ctx.createLinearGradient(0, height - 300, 0, height);
+          shade.addColorStop(0, "rgba(0,0,0,0)");
+          shade.addColorStop(0.35, "rgba(0,0,0,0.62)");
+          shade.addColorStop(1, "rgba(0,0,0,0.88)");
+          ctx.fillStyle = shade; ctx.fillRect(0, height - 300, width, 300);
+          ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.font = "600 18px sans-serif"; ctx.fillStyle = "#d8b66f";
+          ctx.fillText("SANATAN KA RAHASYA", width / 2, 54);
+          if (sceneText) {
+            ctx.font = "600 30px 'Noto Sans Devanagari', sans-serif";
+            ctx.fillStyle = "#fff4df";
+            const words = sceneText.split(/\s+/);
+            const lines = []; let line = "";
+            for (const word of words) {
+              const candidate = line ? line + " " + word : word;
+              if (candidate.length > 27 && line) { lines.push(line); line = word; }
+              else line = candidate;
+            }
+            if (line) lines.push(line);
+            lines.slice(0, 3).forEach((caption, lineIndex) => ctx.fillText(caption, width / 2, height - 145 + lineIndex * 42, width - 70));
+          }
+          if (Math.round(t * 100) % 10 === 0) setRenderProgress(Math.round(((index + t) / loaded.length) * 100));
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+        if (entry.video) {
+          entry.video.pause();
+        }
+      }
+      if (audioElement) audioElement.pause();
+      recorder.stop(); await stopped;
+      if (audioContext) await audioContext.close();
+      const blob = new Blob(chunks, { type: mimeType });
+      setWebmBlob(blob);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${downloadSlug(selectedProject.title)}_cinematic-draft_${downloadStamp()}.webm`;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      setRenderProgress(100);
+    } catch (error) { setRenderError(error.message || "Could not render the video draft."); }
+    finally {
+      videoElementsToCleanup.forEach(vid => { try { vid.pause(); vid.removeAttribute("src"); } catch { /* ignore */ } });
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      setRenderBusy(false);
+    }
+  }
+
+  async function convertDraftToMp4() {
+    if (!webmBlob) { setRenderError("Render a cinematic WebM draft first."); return; }
+    setMp4Busy(true); setMp4Progress(1); setMp4Status("Starting MP4 converter…"); setRenderError("");
+    let ffmpeg;
+    const engineUrls = [];
+    try {
+      setMp4Status("Preparing converter modules…");
+      const [{ FFmpeg }, { fetchFile }] = await Promise.all([import("@ffmpeg/ffmpeg"), import("@ffmpeg/util")]);
+      ffmpeg = new FFmpeg();
+      ffmpeg.on("progress", ({ progress }) => {
+        const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
+        setMp4Progress(25 + Math.round(pct * 0.7));
+        setMp4Status(pct >= 100 ? "Finishing MP4 file…" : "Encoding video… " + pct + "%");
+      });
+      const baseURL = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+      async function fetchEngineAsset(url, label, start, span, mime) {
+        setMp4Status("Downloading " + label + "…");
+        const response = await fetch(url);
+        if (!response.ok || !response.body) throw new Error("Could not download " + label + " (HTTP " + response.status + ").");
+        const total = Number(response.headers.get("content-length")) || 0;
+        const reader = response.body.getReader();
+        const chunks = [];
+        let received = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value); received += value.length;
+          if (total) setMp4Progress(start + Math.min(span, Math.round((received / total) * span)));
+        }
+        const blobUrl = URL.createObjectURL(new Blob(chunks, { type: mime }));
+        engineUrls.push(blobUrl);
+        setMp4Progress(start + span);
+        return blobUrl;
+      }
+      const coreURL = await fetchEngineAsset(baseURL + "/ffmpeg-core.js", "MP4 engine", 3, 4, "text/javascript");
+      const wasmURL = await fetchEngineAsset(baseURL + "/ffmpeg-core.wasm", "video encoder", 7, 17, "application/wasm");
+      setMp4Status("Starting video encoder…");
+      await ffmpeg.load({ coreURL, wasmURL });
+      setMp4Progress(25);
+      setMp4Status("Preparing your video…");
+      await ffmpeg.writeFile("sanatan-input.webm", await fetchFile(webmBlob));
+      setMp4Status("Encoding MP4…");
+      await ffmpeg.exec(["-i", "sanatan-input.webm", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "sanatan-output.mp4"]);
+      setMp4Status("Preparing download…");
+      const output = await ffmpeg.readFile("sanatan-output.mp4");
+      const mp4 = new Blob([output.buffer], { type: "video/mp4" });
+      const url = URL.createObjectURL(mp4);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${downloadSlug(selectedProject.title)}_${downloadStamp()}.mp4`;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      setMp4Progress(100); setMp4Status("MP4 ready — download started.");
+    } catch (error) {
+      setMp4Status("Conversion stopped.");
+      setRenderError("MP4 conversion failed: " + (error.message || "browser memory or codec limitation") + ". On phone/tablet, try a shorter draft or use desktop Chrome.");
+    } finally {
+      if (ffmpeg) ffmpeg.terminate();
+      engineUrls.forEach(url => URL.revokeObjectURL(url));
+      setMp4Busy(false);
+    }
+  }
+
+  async function copyPrompt(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedPrompt(label);
+      window.setTimeout(() => setCopiedPrompt(""), 1800);
+    } catch {
+      setPlanError("Clipboard access was blocked. Select and copy the prompt text manually.");
+    }
+  }
+
+  function downloadPromptPack() {
+    if (!selectedPlan?.scenes?.length) return;
+    const pack = selectedPlan.scenes.map(scene =>
+      `SCENE ${scene.scene_number}\nIMAGE PROMPT\n${scene.visual_prompt || ""}\n\nANIMATION PROMPT\n${scene.animation_prompt || ""}`
+    ).join("\n\n========================================\n\n");
+    const file = new Blob([`SANATAN AI VIDEO STUDIO — VISUAL PROMPT PACK\n${selectedPlan.title || selectedProject?.title || ""}\n\n${pack}`], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${downloadSlug(selectedPlan.title || selectedProject?.title)}_visual-prompts_${downloadStamp()}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function createProject(event) {
+    event.preventDefault();
+    if (!form.topic.trim()) {
+      setNotice("Please enter a video topic first.");
+      return;
+    }
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await studioFetch(`${API}/api/projects`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: form.title.trim() || form.topic.trim(),
+          topic: form.topic.trim(),
+          format: form.format,
+          language: form.language,
+          style: form.style,
+          duration_seconds: Number(form.duration)
+        })
+      });
+      if (!response.ok) throw new Error("Could not save the project. Check that the backend is running.");
+      const data = await response.json();
+      setProjects(current => [data.project, ...current]);
+      setNotice("Project brief saved. Open it from My Projects to create the script, artwork, voiceover and video draft.");
+      setForm(initialForm);
+      setSelectedProject(null);
+      setActive("projects");
+    } catch (error) {
+      setNotice(error.message || "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const nav = [
+    { id: "create", label: "Create video", icon: WandSparkles },
+    { id: "projects", label: "My projects", icon: FolderOpen },
+    { id: "visuals", label: "Visual & Animation Studio", icon: Sparkles },
+    { id: "pipeline", label: "Production pipeline", icon: Layers3 },
+    { id: "voiceover", label: "Voice-over Studio", icon: Mic2 },
+    { id: "songs", label: "Songs Studio", icon: Music2 },
+    { id: "sounds", label: "Sound Effects", icon: AudioLines }
+  ];
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
+        <div className="brand">
+          <div className="brand-mark">ॐ</div>
+          <div><strong>SANATAN AI</strong><span>VIDEO STUDIO</span></div>
+          <button className="icon-btn close-nav" onClick={() => setMobileNav(false)} aria-label="Close menu"><X size={18}/></button>
+        </div>
+        <div className="workspace-label">WORKSPACE</div>
+        <nav>
+          {nav.map(item => {
+            const Icon = item.icon;
+            return <button key={item.id} className={`nav-item ${active === item.id ? "active" : ""}`} onClick={() => {setActive(item.id);setSelectedProject(null);setMobileNav(false);}}>
+              <Icon size={18}/><span>{item.label}</span>
+            </button>;
+          })}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="plan-card">
+            <div className="plan-icon"><Sparkles size={17}/></div>
+            <strong>Free-first studio</strong>
+            <p>Paid generation stays off until you approve it.</p>
+          </div>
+          <div className="connection"><span className={`status-dot ${apiState}`}></span><span>{apiState === "online" ? "Studio engine connected" : apiState === "checking" ? "Connecting…" : "Backend not connected"}</span></div>
+        </div>
+      </aside>
+
+      {mobileNav && <button className="scrim" onClick={() => setMobileNav(false)} aria-label="Close navigation"/>}
+
+      <main className="main">
+        <header className="topbar">
+          <button className="icon-btn menu-btn" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20}/></button>
+          <div className="breadcrumb">Workspace <span>/</span> <b>{nav.find(n => n.id === active)?.label}</b></div>
+          <div className="topbar-right"><span className="private-pill"><span/> PRIVATE WORKSPACE</span><div className="avatar">S</div></div>
+        </header>
+
+        {active === "create" && <section className="content">
+          <div className="hero-row divine-hero">
+            <div className="hero-copy-block"><div className="eyebrow"><span/> YOUR DEVOTIONAL PRODUCTION DESK</div><div className="hero-mantra">॥ ॐ नमः शिवाय ॥</div><h1>Where devotion<br/><em>meets creation.</em></h1><p className="hero-copy">Create cinematic Sanatan stories with the power of AI — scripts, visuals, voice and sound in one sacred creative space.</p><div className="hero-sanctity"><span>卐 शुभम्</span><i></i><span>ॐ</span><i></i><span>त्रिशूल</span></div></div>
+            <div className="hero-art divine-art mahadev-single-art" aria-label="Mahadev seated in deep meditation with divine golden light"><img className="mahadev-single-image" src="https://www.godpictures.in/image/data/Shiva/shiva-wallpaper-hd-kailash-meditation-variant.png" alt="Mahadev in full-body meditation on Mount Kailash, illuminated by golden divine light" loading="eager"/><div className="mahadev-image-shade"/><div className="mahadev-backlight"/><div className="mahadev-image-caption"><span>॥ ॐ नमः शिवाय ॥</span><strong>महादेव</strong></div><div className="mahadev-light-rays"/></div>
+          </div>
+
+          <div className="section-heading"><div><h2>Start a new production</h2><p>Set your creative direction. You can refine every scene later.</p></div><span className="step-tag">01 <i/> PROJECT BRIEF</span></div>
+
+          <form className="create-grid" onSubmit={createProject}>
+            <div className="form-panel">
+              <label className="field-label">VIDEO TOPIC</label>
+              <input className="text-input topic-input" value={form.topic} onChange={e => setForm({...form, topic:e.target.value})} placeholder="e.g. The divine childhood of Lord Ganesha" />
+              <label className="field-label">PROJECT NAME <span>OPTIONAL</span></label>
+              <input className="text-input" value={form.title} onChange={e => setForm({...form, title:e.target.value})} placeholder="Give your production a name" />
+
+              <div className="field-label format-label">OUTPUT FORMAT</div>
+              <div className="format-options">
+                <button type="button" className={`format-card ${form.format === "reel" ? "selected" : ""}`} onClick={() => setForm({...form,format:"reel"})}>
+                  <div className="format-icon"><Smartphone size={19}/></div><div><strong>Reels & Shorts</strong><small>9:16 · Vertical</small></div><span className="radio-dot"></span>
+                </button>
+                <button type="button" className={`format-card ${form.format === "youtube" ? "selected" : ""}`} onClick={() => setForm({...form,format:"youtube"})}>
+                  <div className="format-icon"><Youtube size={19}/></div><div><strong>YouTube video</strong><small>16:9 · Landscape</small></div><span className="radio-dot"></span>
+                </button>
+              </div>
+
+              <div className="two-fields">
+                <div><label className="field-label">LANGUAGE</label><select className="text-input" value={form.language} onChange={e => setForm({...form,language:e.target.value})}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
+                <div><label className="field-label">DURATION</label><select className="text-input" value={form.duration} onChange={e => setForm({...form,duration:e.target.value})}><option value="30">30 seconds</option><option value="60">60 seconds</option><option value="180">3 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="900">15 minutes</option></select></div>
+              </div>
+              <label className="field-label">VISUAL DIRECTION</label>
+              <select className="text-input" value={form.style} onChange={e => setForm({...form,style:e.target.value})}>
+                <option>Cinematic devotional documentary</option><option>Mythological TV series style</option><option>Photorealistic divine imagery</option><option>Traditional Indian miniature art</option><option>Spiritual educational explainer</option>
+              </select>
+              <div className="form-footer"><span><CheckCircle2 size={15}/> No paid generation is triggered</span><button className="primary-btn" type="submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={17}/> : <Plus size={17}/>} Create project</button></div>
+              {notice && <div className="notice"><AlertCircle size={16}/>{notice}</div>}
+            </div>
+
+            <div className="side-panel">
+              <div className="preview-label">YOUR PRODUCTION SETTINGS</div>
+              <div className="preview-card">
+                <div className="preview-art"><div className="preview-mandala">✺</div><div className="preview-center">ॐ</div><div className="preview-caption">SANATAN STORIES</div></div>
+                <div className="preview-meta"><span>OUTPUT PRESET</span><strong>{formatLabel}</strong></div>
+                <div className="preview-meta"><span>LANGUAGE</span><strong>{form.language}</strong></div>
+                <div className="preview-meta"><span>VISUAL STYLE</span><strong>{form.style}</strong></div>
+              </div>
+              <div className="note-card"><Sparkles size={17}/><div><strong>Automatic, with your approval</strong><p>The studio will prepare scripts, scenes, visuals, voice and editing jobs. You stay in control of final exports.</p></div></div>
+            </div>
+          </form>
+        </section>}
+
+        {active === "projects" && selectedProject && <section className="content">
+          <button className="icon-btn" onClick={() => setSelectedProject(null)} aria-label="Back to projects"><ArrowLeft size={18}/> Back to projects</button>
+          <div className="page-heading"><div className="eyebrow"><span/> PROJECT WORKSPACE</div><h1>{selectedProject.title}</h1><p>Your saved production brief and its next steps.</p></div>
+          <div className="pipeline-list">
+            <div className="pipeline-row"><div className="pipeline-number">✓</div><div className="pipeline-icon"><Clapperboard size={19}/></div><div className="pipeline-text"><strong>Project brief saved</strong><span>{selectedProject.topic}</span></div><span className="draft-status">SAVED</span></div>
+            <div className="pipeline-row"><div className="pipeline-number">02</div><div className="pipeline-icon"><WandSparkles size={19}/></div><div className="pipeline-text"><strong>Script & storyboard</strong><span>{selectedPlan ? "AI script and scene plan saved." : "Generate a script and scene-by-scene production plan."}</span></div><span className={selectedPlan ? "draft-status" : "planned"}>{selectedPlan ? "READY" : "NEXT"}</span></div>
+            <div className="pipeline-row"><div className="pipeline-number">03</div><div className="pipeline-icon"><Image size={19}/></div><div className="pipeline-text"><strong>Scene visuals and animation</strong><span>Prompt preparation comes next. No image or video credits are used here.</span></div><span className="planned">NEXT STAGE</span></div>
+          </div>
+          <div className="plan-actions"><div><strong>Script & storyboard generator</strong><span>Uses your Gemini API key. This step does not generate images or videos.</span></div><button className="primary-btn" onClick={generatePlan} disabled={planBusy}>{planBusy ? <LoaderCircle className="spin" size={17}/> : <Sparkles size={17}/>} {planBusy ? "Writing your plan…" : selectedPlan ? "Regenerate script" : "Generate script & storyboard"}</button></div>
+          {planError && <div className="notice"><AlertCircle size={16}/>{planError}</div>}
+          {selectedPlan && <div className="generated-plan">
+            <div className="generated-heading"><div className="eyebrow"><span/> AI PRODUCTION PLAN</div><h2>{selectedPlan.title}</h2></div>
+            <div className="plan-block"><label>OPENING HOOK</label><p>{selectedPlan.hook}</p></div>
+            <div className="plan-block"><label>FULL NARRATION</label><p className="narration-text">{selectedPlan.full_narration}</p>
+              <div className="voiceover-tools">
+                <button className="secondary-btn" type="button" onClick={generateVoiceover} disabled={voiceBusy}>{voiceBusy ? <LoaderCircle className="spin" size={15}/> : <AudioLines size={15}/>} {voiceBusy ? "Generating Hindi voice…" : voiceoverUrl ? "Regenerate voiceover" : "Generate AI voiceover"}</button>
+                {voiceoverUrl && <button className="secondary-btn" type="button" onClick={downloadVoiceover}><Download size={15}/> Download WAV</button>}
+              </div>
+              {voiceoverUrl && <audio className="voiceover-player" controls preload="metadata" src={voiceoverUrl}/>}
+              {voiceError && <div className="notice"><AlertCircle size={16}/>{voiceError}</div>}
+            </div>
+            <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
+            <div className="visual-tools">
+              <div>
+                <strong>Stage 2 · Automatic character sheets, scene artwork &amp; AI motion</strong>
+                <span>
+                  {mediaStatus?.cloudflare_configured
+                    ? `Cloudflare ${mediaStatus.model} + ${(mediaStatus.hf_image_models || []).join(" / ")} fallback ready.`
+                    : "Multi-provider image generation ready."}
+                  {referenceImageServiceConfigured ? " Character reference image locking is enabled." : ""}
+                </span>
+              </div>
+              <label className="vs-inline-select">
+                <span>Default Style</span>
+                <select value={defaultSceneStyle} onChange={e => setDefaultSceneStyle(e.target.value)}>
+                  {IMAGE_STYLE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+                </select>
+              </label>
+              <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || !!imageBusy || characterSheetBusy || imageServiceConfigured === false}>{batchBusy || characterSheetBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy || characterSheetBusy ? "Building character sheets & scenes…" : "Generate character sheets + all scenes"}</button>
+              {imageServiceConfigured === false && <span className="service-warning">Configure Cloudflare credentials or HF_TOKENS in Render to enable image generation.</span>}
+              <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || (!Object.keys(sceneImages).length && !Object.keys(animatedClips).length)}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
+              <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
+              {(mp4Busy || mp4Status) && <div className="mp4-progress-panel" role="status" aria-live="polite"><div className="mp4-progress-copy"><span>{mp4Status}</span><strong>{mp4Progress}%</strong></div><div className="mp4-progress-track"><div className="mp4-progress-fill" style={{width: mp4Progress + "%"}}/></div></div>}
+              <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
+              <button className="secondary-btn" type="button" onClick={() => copyPrompt((selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\n${scene.visual_prompt || ""}`).join("\n\n"), "all")}>
+                {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
+              </button>
+            </div>
+            {(selectedPlan.character_bibles || []).map(character => sceneImages[`character-sheet:${character.character_id}`] && <div className="plan-block" key={character.character_id}><label>AI CHARACTER SHEET · {character.display_name}</label><img className="scene-image-preview" src={sceneImages[`character-sheet:${character.character_id}`]} alt={`Character reference sheet for ${character.display_name}`} loading="lazy"/><p>{referenceImageServiceConfigured ? "Saved as character reference sheet and automatically passed for identity consistency across linked scenes." : "Saved locally in browser as canonical visual reference guide."}</p></div>)}
+            {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}{animationError && <div className="notice"><AlertCircle size={16}/>{animationError}</div>}{renderError && <div className="notice"><AlertCircle size={16}/>{renderError}</div>}
+            <div className="scene-grid">{(selectedPlan.scenes || []).map(scene => {
+              const sceneKey = String(scene.scene_number);
+              const clip = animatedClips[sceneKey];
+              const sceneImg = sceneImages[sceneKey];
+              return (
+                <article className="scene-card" key={scene.scene_number}>
+                  <div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div>
+                  <p className="scene-voice">{scene.narration}</p>
+                  {sceneImg && (
+                    <>
+                      <img className="scene-image-preview" src={sceneImg} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/>
+                      <div className="scene-image-actions">
+                        <button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button>
+                        <button className="text-copy-btn" type="button" onClick={() => upscaleSceneImage(scene)} disabled={!!sceneUpscaleBusy}>
+                          {sceneUpscaleBusy === sceneKey ? <LoaderCircle className="spin" size={13}/> : <ZoomIn size={13}/>} {sceneUpscaleBusy === sceneKey ? "Upscaling…" : "Upscale 2x"}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                  {clip?.dataUrl && (
+                    <div className="scene-ai-video">
+                      <video controls playsInline preload="metadata" src={clip.dataUrl}/>
+                      <div className="scene-card-top">
+                        <span>REAL AI VIDEO · {clip.metadata?.model || "WAN 2.2"} · {clip.metadata?.fps || 16} FPS</span>
+                        <button className="text-copy-btn" type="button" onClick={() => downloadAnimatedClip(scene.scene_number)}><Download size={13}/> Download MP4</button>
+                      </div>
+                      <small>{clip.metadata?.resolution_note || "Included automatically in Render cinematic draft"}</small>
+                    </div>
+                  )}
+
+                  <div className="scene-mini-controls">
+                    <label>
+                      <span>Style</span>
+                      <select
+                        value={scene.style_preset || defaultSceneStyle}
+                        onChange={e => updateSceneField(scene.scene_number, "style_preset", e.target.value)}
+                      >
+                        {IMAGE_STYLE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      <span>Camera Motion</span>
+                      <select
+                        value={scene.camera_motion || "dolly_push_in"}
+                        onChange={e => updateSceneField(scene.scene_number, "camera_motion", e.target.value)}
+                      >
+                        {CAMERA_MOTION_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      <span>Anim Dur</span>
+                      <select
+                        value={Number(scene.anim_duration_seconds) || 4.0}
+                        onChange={e => updateSceneField(scene.scene_number, "anim_duration_seconds", Number(e.target.value))}
+                      >
+                        <option value={2.5}>2.5s</option>
+                        <option value={3.5}>3.5s</option>
+                        <option value={4.0}>4.0s</option>
+                        <option value={5.0}>5.0s</option>
+                        <option value={6.0}>6.0s</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>FPS</span>
+                      <select
+                        value={Number(scene.anim_fps) || 24}
+                        onChange={e => updateSceneField(scene.scene_number, "anim_fps", Number(e.target.value))}
+                      >
+                        <option value={16}>16</option>
+                        <option value={24}>24 Smooth</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <button className="secondary-btn scene-generate-btn" type="button" onClick={() => animateScene(scene)} disabled={!sceneImg || !!animationBusy}>
+                    {animationBusy === sceneKey ? <LoaderCircle className="spin" size={14}/> : <Film size={14}/>}
+                    {animationBusy === sceneKey ? (animationStatusText || "Animating…") : clip ? "Regenerate AI video" : "Animate image with AI"}
+                  </button>
+                  <button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>
+                    {imageBusy === sceneKey ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>}
+                    {imageBusy === sceneKey ? "Generating…" : sceneImg ? "Regenerate image" : "Generate scene image"}
+                  </button>
+
+                  <div className="prompt-label-row">
+                    <label>IMAGE PROMPT (EDITABLE)</label>
+                    <div className="song-label-actions">
+                      <button className="text-copy-btn" type="button" onClick={() => enhanceScenePrompt(scene)} disabled={sceneEnhanceBusy === sceneKey}>
+                        {sceneEnhanceBusy === sceneKey ? <LoaderCircle className="spin" size={12}/> : <WandSparkles size={12}/>}
+                        {sceneEnhanceBusy === sceneKey ? "Enhancing…" : "Enhance"}
+                      </button>
+                      <button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", sceneKey)}>
+                        {copiedPrompt === sceneKey ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === sceneKey ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    className="scene-inline-textarea"
+                    value={scene.visual_prompt || ""}
+                    onChange={e => updateSceneField(scene.scene_number, "visual_prompt", e.target.value)}
+                    rows={3}
+                  />
+
+                  <label>ANIMATION PROMPT (EDITABLE)</label>
+                  <textarea
+                    className="scene-inline-textarea"
+                    value={scene.animation_prompt || ""}
+                    onChange={e => updateSceneField(scene.scene_number, "animation_prompt", e.target.value)}
+                    rows={2}
+                  />
+                  <label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p>
+                  <label>SOUND DESIGN</label><p>{scene.sound_design}</p>
+                </article>
+              );
+            })}</div>
+            <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
+            <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
+            <div className="plan-block"><label>HASHTAGS</label><p>{(selectedPlan.hashtags || []).join(" ")}</p></div>
+            <div className="plan-block"><label>YOUTUBE TAGS</label><p>{(selectedPlan.youtube_tags || []).join(", ")}</p></div>
+            <div className="plan-block"><label>EDITING NOTES</label><ul>{(selectedPlan.editing_notes || []).map((note,index) => <li key={index}>{note}</li>)}</ul></div>
+          </div>}
+          <div className="note-card"><Sparkles size={17}/><div><strong>Production settings</strong><p>{selectedProject.language} · {selectedProject.format === "reel" ? "9:16 vertical Reel" : "16:9 YouTube"} · {selectedProject.duration_seconds} seconds · {selectedProject.style}</p></div></div>
+        </section>}
+
+        {active === "projects" && !selectedProject && <section className="content">
+          <div className="page-heading"><div className="eyebrow"><span/> YOUR WORKSPACE</div><h1>My <em>projects.</em></h1><p>Every production brief, in one place.</p>{projects.length > 0 && <button className="secondary-btn" type="button" onClick={deleteAllProjects} disabled={busy}><Trash2 size={15}/>{busy ? "Cleaning..." : "Delete all old projects"}</button>}{notice && <p role="status">{notice}</p>}</div>
+          {projects.length === 0 ? <div className="empty-state"><Film size={34}/><h3>No projects yet</h3><p>Your saved video projects will appear here.</p><button className="primary-btn" onClick={() => setActive("create")}><Plus size={16}/> Create your first project</button></div> :
+            <div className="project-list">{projects.map(project => <article className="project-row" key={project.id} role="button" tabIndex={0} onClick={() => openProject(project)} onKeyDown={event => {if(event.key === "Enter" || event.key === " ") {event.preventDefault();openProject(project);}}} aria-label={`Open project ${project.title}`}><div className="project-thumb"><Clapperboard size={22}/></div><div className="project-info"><strong>{project.title}</strong><span>{project.topic}</span><small>{project.language} · {project.format === "reel" ? "9:16 Reel" : "16:9 YouTube"} · {project.duration_seconds}s</small></div><span className="draft-status"><Clock3 size={13}/> Brief saved</span></article>)}</div>}
+        </section>}
+
+        {active === "visuals" && <VisualAnimationStudio mediaStatus={mediaStatus} />}
+        {active === "voiceover" && <VoiceoverStudio />}
+        {active === "songs" && <SongsStudio />}
+
+        {active === "sounds" && <section className="content">
+          <div className="page-heading"><div className="eyebrow"><span/> AUDIO PRODUCTION</div><h1>Sound <em>effects.</em></h1><p>Create, preview and keep reusable sound effects here. Add them to a project later from its storyboard.</p></div>
+          <SoundEffectsPanel effects={librarySoundEffects} onChange={updateLibrarySoundEffects}/>
+        </section>}
+
+        {active === "pipeline" && <section className="content">
+          <div className="page-heading"><div className="eyebrow"><span/> PRODUCTION ENGINE</div><h1>The creative <em>pipeline.</em></h1><p>Live status across script planning, multi-provider image generation, async I2V animation, and export.</p></div>
+          <div className="pipeline-list">
+            {[
+              [
+                WandSparkles,
+                "01",
+                "Script & storyboard + AI Prompt Enhancer",
+                mediaStatus?.prompt_enhancer_configured
+                  ? "Gemini script planner & built-in devotional prompt enhancer ready"
+                  : "Gemini planner checking status",
+                true,
+              ],
+              [
+                Image,
+                "02",
+                "Multi-Provider Scene Artwork & 4K Upscaler",
+                mediaStatus
+                  ? `${mediaStatus.cloudflare_configured ? `Primary ${mediaStatus.model}` : "Cloudflare unconfigured"} · HF fallback (${mediaStatus.hf_tokens_count || 0} tokens) · 6 style presets & 2x/4x upscaler`
+                  : "Checking /api/media/status...",
+                Boolean(mediaStatus?.image_generation_configured),
+              ],
+              [
+                Film,
+                "03",
+                "Async ZeroGPU AI Scene Animation",
+                mediaStatus
+                  ? `${mediaStatus.ai_video_model || "Wan 2.2"} async job queue · ${(mediaStatus.camera_motions || []).length} camera motions · 16/24 FPS smoothing`
+                  : "Async Wan 2.2 animation engine",
+                Boolean(mediaStatus?.ai_video_provider_integrated),
+              ],
+              [
+                AudioLines,
+                "04",
+                "Voiceover & Indian Bhajan Audio",
+                mediaStatus?.voiceover_generation_configured
+                  ? "Gemini TTS + AI4Bharat Indic + Edge-TTS + Sound Effects ready"
+                  : "Edge-TTS / local audio engines ready (set GEMINI_API_KEY for Gemini TTS)",
+                Boolean(mediaStatus?.voiceover_generation_configured),
+              ],
+              [
+                Clapperboard,
+                "05",
+                "AI Video Clip + WebM/MP4 Export",
+                "Renders real AI-animated Wan 2.2 video clips & synced audio into WebM and H.264 MP4",
+                true,
+              ],
+            ].map(([Icon,num,title,desc,ready]) => (
+              <div className="pipeline-row" key={num}>
+                <div className="pipeline-number">{num}</div>
+                <div className="pipeline-icon"><Icon size={19}/></div>
+                <div className="pipeline-text"><strong>{title}</strong><span>{desc}</span></div>
+                <span className={ready ? "draft-status" : "planned"}>{ready ? "CONNECTED" : "SETUP NEEDED"}</span>
+              </div>
+            ))}
+          </div>
+        </section>}
+
+        <footer className="footer"><span>© SANATAN AI VIDEO STUDIO</span><span>BUILT FOR DEVOTIONAL STORYTELLING</span></footer>
+      </main>
+    </div>
+  );
+}
+
+export default App;

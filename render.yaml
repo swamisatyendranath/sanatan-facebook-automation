@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: sanatan-video-studio-api
+    runtime: python
+    plan: free
+    region: ohio
+    branch: premium-upgrade
+    rootDir: studio/backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: STUDIO_CORS_ORIGINS
+        value: https://swamisatyendranath.github.io,https://localhost,http://localhost,capacitor://localhost,ionic://localhost
+      - key: DATABASE_URL
+        sync: false
+      - key: STUDIO_ACCESS_TOKEN
+        sync: false

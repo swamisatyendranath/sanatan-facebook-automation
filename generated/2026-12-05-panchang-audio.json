@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-05",
+  "slot": "panchang",
+  "title": "दैनिक पंचांग दर्शन: मार्गशीर्ष कृष्ण द्वादशी (विक्रम संवत 2083)",
+  "model": "gemini-2.5-flash-preview-tts",
+  "voice": "Charon",
+  "audio": "generated/2026-12-05-panchang-voice.wav",
+  "duration_seconds": 60.41
+}

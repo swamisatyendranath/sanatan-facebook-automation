@@ -1,0 +1,56 @@
+name: Google Flow Credit Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      media:
+        description: What to generate in your logged-in Google Flow account
+        required: true
+        type: choice
+        options:
+          - image
+          - video
+        default: image
+
+permissions:
+  contents: read
+
+concurrency:
+  group: google-flow-local-runner
+  cancel-in-progress: false
+
+jobs:
+  flow:
+    # This must run on the computer that has the logged-in Chrome Flow profile.
+    runs-on: [self-hosted, flow-runner]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout staging branch
+        uses: actions/checkout@v4
+        with:
+          ref: premium-upgrade
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install unofficial Google Flow CLI
+        run: npm install --global @swissmarley/gflow-cli
+
+      - name: Check logged-in Flow session
+        run: gflow doctor
+
+      - name: Generate one test asset using Flow credits
+        env:
+          FLOW_MEDIA: ${{ inputs.media }}
+        run: node scripts/flow_smoke_test.mjs
+
+      - name: Upload generated Flow media
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: google-flow-test-${{ github.run_number }}
+          path: generated/flow-test/
+          if-no-files-found: warn
+          retention-days: 14

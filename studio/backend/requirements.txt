@@ -1,0 +1,14 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+SQLAlchemy==2.0.36
+psycopg[binary]==3.2.3
+httpx[http2]==0.28.1
+Pillow==11.1.0
+
+python-multipart==0.0.20
+gradio_client>=1.10.0
+imageio-ffmpeg>=0.5.1
+edge-tts>=6.1.19
+numpy>=1.26.0
+soundfile>=0.12.1

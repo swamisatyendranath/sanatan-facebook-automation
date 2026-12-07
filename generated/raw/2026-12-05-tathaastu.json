@@ -1,0 +1,168 @@
+{
+  "date": "2026-12-05",
+  "location": {
+    "lat": 28.6139,
+    "lon": 77.209,
+    "region": "NORTH_INDIA",
+    "subdivision": null,
+    "region_resolution": {
+      "region": "NORTH_INDIA",
+      "subdivision": "IN-DL",
+      "source": "coordinates",
+      "method": "nearest_anchor",
+      "confidence": "HIGH",
+      "nearest_anchor": "Delhi",
+      "distance_km": 0.0,
+      "dataset_version": "tathaastu-region-2026.09.16"
+    }
+  },
+  "vara": {
+    "name_en": "Saturday",
+    "name_hi": "शनिवार",
+    "name_sa": "Śanivāra",
+    "name": "Saturday",
+    "name_local": "शनिवार"
+  },
+  "tithi": {
+    "number": 12,
+    "name": "Dwadashi",
+    "paksha": "Krishna",
+    "full_name": "Krishna Dwadashi",
+    "period": {
+      "start": "2026-12-04 23:45",
+      "end": "2026-12-06 00:52"
+    },
+    "name_local": "द्वादशी",
+    "paksha_local": "कृष्ण",
+    "full_name_local": "कृष्ण द्वादशी"
+  },
+  "nakshatra": {
+    "number": 14,
+    "name": "Chitra",
+    "deity": "Tvashtar",
+    "full_name": "Chitra",
+    "period": {
+      "start": "2026-12-04 10:23",
+      "end": "2026-12-05 11:49"
+    },
+    "name_local": "चित्रा",
+    "deity_local": "त्वष्टा",
+    "full_name_local": "चित्रा"
+  },
+  "yoga": {
+    "number": 4,
+    "name": "Saubhagya",
+    "full_name": "Saubhagya",
+    "period": {
+      "start": "2026-12-04 08:23",
+      "end": "2026-12-05 07:53"
+    },
+    "name_local": "सौभाग्य",
+    "full_name_local": "सौभाग्य"
+  },
+  "karana": {
+    "number": 53,
+    "type_num": 3,
+    "name": "Kaulava",
+    "full_name": "Kaulava",
+    "auspicious": true,
+    "period": {
+      "start": "2026-12-04 23:45",
+      "end": "2026-12-05 12:15"
+    },
+    "name_local": "कौलव",
+    "full_name_local": "कौलव"
+  },
+  "hindu_calendar": {
+    "amanta": "Kartik",
+    "purnimanta": "Margashirsha",
+    "saura_maasa": "Vrischika",
+    "year": {
+      "vikrama_samvat": 2083,
+      "shaka_samvat": 1948,
+      "kali_yuga": 5127
+    },
+    "samvatsara": "Vikruti",
+    "ayana": "Dakshinayana",
+    "ritu": "Hemanta",
+    "amanta_month_key": "Kartik",
+    "amanta_month_num": 8,
+    "purnimanta_month_key": "Margashirsha",
+    "purnimanta_month_num": 9,
+    "is_adhika_maas": 0,
+    "saura_maasa_key": "Vrischika",
+    "saura_maasa_num": 8,
+    "sun_longitude_sidereal": 228.89,
+    "samvatsara_key": "Vikruti",
+    "samvatsara_num": 24,
+    "ritu_key": "Hemanta",
+    "ritu_num": 5,
+    "vikrama_samvat": 2083,
+    "shaka_samvat": 1948,
+    "kali_yuga": 5127,
+    "ayana_key": "DAKSHINAYANA",
+    "amanta_local": "कार्तिक",
+    "purnimanta_local": "मार्गशीर्ष",
+    "saura_maasa_local": "वृश्चिक",
+    "samvatsara_local": "विकृति",
+    "ritu_local": "हेमंत",
+    "ayana_local": "दक्षिणायन",
+    "amanta_month_local": "कार्तिक",
+    "purnimanta_month_local": "मार्गशीर्ष"
+  },
+  "moon_phase": {
+    "phase_index": 27,
+    "illumination": 12.9
+  },
+  "special_day_flags": {
+    "is_ekadashi": false,
+    "is_purnima": false,
+    "is_amavasya": false,
+    "is_panchak": false,
+    "is_bhadra": false,
+    "observance_level": "NORMAL",
+    "observance_level_local": "सामान्य"
+  },
+  "next_transitions": {
+    "tithi": {
+      "current": "Dwadashi",
+      "next": "Trayodashi",
+      "transition_at": "2026-12-06 00:52",
+      "source": "Astronomical",
+      "current_local": "द्वादशी",
+      "next_local": "त्रयोदशी"
+    },
+    "nakshatra": {
+      "current": "Chitra",
+      "next": "Swati",
+      "transition_at": "2026-12-05 11:49",
+      "source": "Astronomical",
+      "current_local": "चित्रा",
+      "next_local": "स्वाति"
+    },
+    "note_en": "Times are approximate; actual transitions may vary by minutes",
+    "note": "Times are approximate; actual transitions may vary by minutes",
+    "note_local": "समय अनुमानित हैं; वास्तविक संक्रमण में कुछ मिनटों का अन्तर हो सकता है"
+  },
+  "engine": {
+    "name": "TathaAstu Panchang",
+    "version": "7.9.2",
+    "edition": "Enterprise",
+    "calculation": "Drik",
+    "ayanamsa": "Lahiri (Chitrapaksha)",
+    "data_version": "7.7.15+20260821",
+    "calculation_source": "live",
+    "name_local": "तथाअस्तु पंचांग",
+    "edition_local": "एंटरप्राइज"
+  },
+  "_i18n": {
+    "display_version": "i18n-display-1",
+    "language": "hi",
+    "note": "Localized values appear in added `*_local` fields, in the requested language. Existing fields keep their machine values in every language and are safe to switch on. A value we have no verified translation for has no `*_local` field rather than an English or other-language fallback.",
+    "sources": {
+      "canonical_vocabulary": "TathaAstu i18n_strings — shared across products",
+      "engine_tables": "TathaAstu Panchang engine reference data",
+      "tathaastu_translation": "Translated by TathaAstu. Not the wording of a cited classical text; the underlying rule's provenance is unchanged and reported separately."
+    }
+  }
+}

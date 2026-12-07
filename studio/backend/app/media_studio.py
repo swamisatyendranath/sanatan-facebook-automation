@@ -1,0 +1,1087 @@
+"""Resilient multi-provider image generation, prompt enhancement, upscaling, and async I2V animation helpers."""
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .songs_studio import (
+    _close_client_safely,
+    _extract_filepath_from_item,
+    _find_ffmpeg_exe,
+    _inspect_live_client_api_info,
+    _is_quota_or_rate_limit_error,
+    _ordered_indexed_tokens,
+    _record_token_event,
+    create_gradio_client,
+    fetch_gradio_api_info,
+    hf_tokens_list,
+)
+
+DEFAULT_CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-9b"
+DEFAULT_HF_IMAGE_MODELS = (
+    "black-forest-labs/FLUX.1-dev",
+    "stabilityai/stable-diffusion-xl-base-1.0",
+)
+DEFAULT_HF_UPSCALE_SPACES = (
+    "ai-forever/Real-ESRGAN",
+    "doevent/Face-Real-ESRGAN",
+)
+DEFAULT_HF_VIDEO_SPACES = (
+    "zerogpu-aoti/wan2-2-fp8da-aoti-faster",
+    "Wan-AI/Wan2.2-I2V-A14B",
+    "multimodalart/Wan2-1-I2V-14B",
+)
+
+ASPECT_RATIO_DIMENSIONS: dict[str, tuple[int, int]] = {
+    "9:16": (768, 1365),
+    "16:9": (1365, 768),
+    "1:1": (1024, 1024),
+    "4:5": (896, 1120),
+}
+
+IMAGE_STYLE_PRESETS: dict[str, dict[str, str]] = {
+    "photorealistic_mythology": {
+        "label": "Photorealistic Mythology",
+        "suffix": (
+            "photorealistic live-action Indian mythological feature-film still, real human performer, "
+            "lifelike skin texture, natural eyes and hands, handcrafted textiles and antique aged metal ornaments, "
+            "anamorphic cinema lens depth, dramatic motivated lighting, subtle film grain, restrained cinematic grade"
+        ),
+        "negative": "cartoon, anime, illustration, painting, plastic skin, CGI, collage, split panel, text, watermark, logo, extra limbs, deformed hands",
+    },
+    "devotional_oil_painting": {
+        "label": "Devotional Oil Painting",
+        "suffix": (
+            "classical Indian devotional oil painting inspired by Raja Ravi Varma, rich luminous impasto brushwork, "
+            "warm golden diya chiaroscuro, royal temple silk drapery, expressive serene eyes, museum canvas texture"
+        ),
+        "negative": "3D render, CGI, digital vector flat art, neon cyber aesthetic, blurry, collage, text, watermark, extra fingers",
+    },
+    "traditional_indian_miniature": {
+        "label": "Traditional Indian Miniature",
+        "suffix": (
+            "authentic traditional Pahari, Kangra, and Rajasthani Indian miniature painting, delicate fine brush linework, "
+            "natural mineral pigments, ornate gold-leaf border accents, classical sacred courtyard composition"
+        ),
+        "negative": "3D CGI, modern photography, bokeh blur, western comic style, neon, text, watermark, deformed anatomy",
+    },
+    "cinematic_documentary": {
+        "label": "Cinematic Documentary",
+        "suffix": (
+            "high-end Indian spiritual documentary photograph, natural golden-hour temple courtyard daylight, "
+            "authentic weathered stone and brass bell textures, candid reverent atmosphere, 35mm cinema optics"
+        ),
+        "negative": "cartoon, anime, heavy CGI gloss, plastic skin, neon fantasy armor, text, watermark, collage",
+    },
+    "spiritual_3d_unreal": {
+        "label": "Spiritual 3D Unreal",
+        "suffix": (
+            "epic Unreal Engine 5 devotional cinema still, volumetric golden divine light shafts, "
+            "intricate carved golden temple architecture, detailed fabric simulation, 8K octanerender clarity"
+        ),
+        "negative": "low-poly, flat 2D sketch, muddy textures, pixelated, text, watermark, collage, deformed face",
+    },
+    "divine_watercolor": {
+        "label": "Divine Watercolor",
+        "suffix": (
+            "ethereal luminous Indian devotional watercolor and ink wash artwork, soft saffron and indigo pigment blooms, "
+            "delicate expressive ink contours, textured handmade paper grain, tranquil sacred glow"
+        ),
+        "negative": "harsh photorealistic flash, 3D plastic CGI, heavy dark mud, text, watermark, collage, extra limbs",
+    },
+}
+
+CAMERA_MOTION_PROMPTS: dict[str, str] = {
+    "dolly_push_in": "smooth controlled cinematic dolly push-in towards the subject, rich foreground-to-background parallax",
+    "pan_left_to_right": "steady graceful horizontal camera pan from left to right across the sacred scene",
+    "orbit_around_deity": "slow reverent semicircular camera orbit around the central deity or character",
+    "crane_tilt_up": "smooth uplifting crane tilt upward from sacred feet or altar towards radiant face and sky",
+    "gentle_breathing_ambient": "steady locked camera, gentle natural breathing motion, flowing cloth, softly flickering diyas and rising incense",
+}
+
+_STUDIO_JOBS: dict[str, dict[str, Any]] = {}
+_STUDIO_JOBS_LOCK = threading.Lock()
+_MAX_STUDIO_JOBS = 120
+
+
+def resolve_cloudflare_image_model() -> str:
+    configured = os.getenv("CLOUDFLARE_IMAGE_MODEL", "").strip()
+    if configured and configured != "@cf/black-forest-labs/flux-1-schnell":
+        return configured
+    return DEFAULT_CLOUDFLARE_IMAGE_MODEL
+
+
+def hf_image_models() -> list[str]:
+    override = os.getenv("HF_IMAGE_MODELS", "").strip()
+    if override:
+        models = [m.strip() for m in override.split(",") if m.strip()]
+        if models:
+            return models
+    return list(DEFAULT_HF_IMAGE_MODELS)
+
+
+def hf_upscale_spaces() -> list[str]:
+    override = os.getenv("HF_UPSCALE_SPACES", "").strip()
+    if override:
+        spaces = [s.strip() for s in override.split(",") if s.strip()]
+        if spaces:
+            return spaces
+    return list(DEFAULT_HF_UPSCALE_SPACES)
+
+
+def hf_video_spaces() -> list[str]:
+    out: list[str] = []
+    primary = os.getenv("HF_VIDEO_SPACE", "").strip()
+    if primary:
+        out.append(primary)
+    override = os.getenv("HF_VIDEO_SPACES", "").strip()
+    for part in override.split(","):
+        cleaned = part.strip()
+        if cleaned and cleaned not in out:
+            out.append(cleaned)
+    for default_sp in DEFAULT_HF_VIDEO_SPACES:
+        if default_sp not in out:
+            out.append(default_sp)
+    return out
+
+
+def get_studio_media_status() -> dict[str, Any]:
+    """Return provider readiness, fallback models, presets, and active video/upscale options."""
+    cf_configured = bool(os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.getenv("CLOUDFLARE_API_TOKEN", "").strip())
+    tokens = hf_tokens_list()
+    cf_model = resolve_cloudflare_image_model()
+    video_spaces = hf_video_spaces()
+    return {
+        "image_generation_configured": bool(cf_configured or tokens),
+        "cloudflare_configured": cf_configured,
+        "hf_fallback_configured": bool(tokens),
+        "hf_tokens_count": len(tokens),
+        "hf_image_models": hf_image_models(),
+        "reference_image_generation_configured": cf_configured,
+        "reference_image_model": cf_model,
+        "provider": "Cloudflare Workers AI" if cf_configured else "Hugging Face Inference",
+        "model": cf_model,
+        "image_model_quality": "FLUX.2 Klein 9B primary with automatic Hugging Face FLUX.1-dev / SDXL token-pool fallback",
+        "image_model_billing_note": "Uses Cloudflare daily free neurons first, automatically failing over to HF_TOKENS if quota/429 hits.",
+        "free_daily_neuron_allocation": 10000,
+        "style_presets": [{"id": k, "label": v["label"]} for k, v in IMAGE_STYLE_PRESETS.items()],
+        "aspect_ratios": list(ASPECT_RATIO_DIMENSIONS.keys()),
+        "upscale_scales": [2, 4],
+        "camera_motions": list(CAMERA_MOTION_PROMPTS.keys()),
+        "video_rendering": "browser_webm_draft",
+        "ai_video_provider_integrated": True,
+        "ai_video_async_jobs": True,
+        "ai_video_queue_type": "async_multi_token_zerogpu",
+        "ai_video_provider": "Hugging Face ZeroGPU",
+        "ai_video_model": video_spaces[0],
+        "ai_video_spaces": video_spaces,
+        "ai_video_requires_user_token": bool(tokens),
+        "voiceover_generation_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "prompt_enhancer_configured": True,
+        "voiceover_provider": "Gemini TTS",
+    }
+
+
+def _decode_base64_image_data_url(data_url: str, *, max_bytes: int = 12_000_000) -> tuple[bytes, str]:
+    cleaned = (data_url or "").strip()
+    if not cleaned.startswith("data:image/") or ";base64," not in cleaned:
+        raise ValueError("Image data must be a valid base64 data:image/... URI.")
+    header, encoded = cleaned.split(",", 1)
+    mime_type = header[5:].split(";", 1)[0].strip().lower() or "image/jpeg"
+    raw = base64.b64decode(encoded, validate=True)
+    if not raw or len(raw) > max_bytes:
+        raise ValueError(f"Image payload exceeds limit or is empty ({len(raw)} bytes).")
+    return raw, mime_type
+
+
+def _detect_image_mime(raw: bytes, fallback: str = "image/jpeg") -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return fallback
+
+
+def _compose_styled_image_prompt(
+    *,
+    prompt: str,
+    style_preset: str,
+    aspect_ratio: str,
+    negative_prompt: str,
+    reference_images: list[str],
+    reference_labels: list[str],
+    reference_weight: float,
+) -> tuple[str, str]:
+    preset_cfg = IMAGE_STYLE_PRESETS.get(style_preset) or IMAGE_STYLE_PRESETS["photorealistic_mythology"]
+    ratio_hint = {
+        "9:16": "Vertical 9:16 portrait composition.",
+        "16:9": "Horizontal 16:9 widescreen film frame.",
+        "1:1": "Balanced 1:1 square sacred portrait composition.",
+        "4:5": "Vertical 4:5 editorial devotional framing.",
+    }.get(aspect_ratio, "Balanced framing.")
+
+    ref_hint = ""
+    if reference_images:
+        labels = " ".join(
+            f"Reference {idx + 1} defines canonical identity for {lbl}."
+            for idx, lbl in enumerate(reference_labels[: len(reference_images)])
+            if lbl
+        )
+        mode_phrase = (
+            "Strictly preserve face, complexion, hair, crown, and sacred attributes"
+            if reference_weight >= 0.7
+            else "Gently align character identity and styling"
+        )
+        ref_hint = f" {mode_phrase} from reference images (reference weight {reference_weight:.2f}). {labels}".strip()
+
+    user_clean = " ".join((prompt or "").strip().split())
+    style_suffix = f" {ratio_hint} Style: {preset_cfg['suffix']}. No text, no watermark.{ref_hint}"
+    budget = max(200, 3200 - len(style_suffix))
+    full_prompt = user_clean[:budget].rstrip() + style_suffix
+
+    neg_parts = [p.strip() for p in (negative_prompt or "", preset_cfg["negative"]) if p and p.strip()]
+    merged_neg = ", ".join(dict.fromkeys(neg_parts))[:1000]
+    return full_prompt, merged_neg
+
+
+def _prepare_cf_reference_files(reference_images: list[str]) -> dict[str, tuple[str, bytes, str]]:
+    if not reference_images:
+        return {}
+    from PIL import Image
+
+    files: dict[str, tuple[str, bytes, str]] = {}
+    for index, data_url in enumerate(reference_images[:4]):
+        raw, _ = _decode_base64_image_data_url(data_url, max_bytes=4_000_000)
+        with Image.open(BytesIO(raw)) as ref:
+            ref_rgb = ref.convert("RGB")
+            ref_rgb.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            buf = BytesIO()
+            ref_rgb.save(buf, format="JPEG", quality=88, optimize=True)
+            files[f"input_image_{index}"] = (f"character-reference-{index}.jpg", buf.getvalue(), "image/jpeg")
+    return files
+
+
+def _try_cloudflare_image(
+    *,
+    full_prompt: str,
+    merged_negative: str,
+    width: int,
+    height: int,
+    guidance: float,
+    seed: int | None,
+    reference_images: list[str],
+) -> dict[str, Any] | None:
+    account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    if not account_id or not api_token:
+        return None
+
+    model = resolve_cloudflare_image_model()
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+    files = _prepare_cf_reference_files(reference_images)
+
+    base_data = {
+        "prompt": full_prompt,
+        "width": str(width),
+        "height": str(height),
+        "guidance": str(round(float(guidance), 2)),
+    }
+    extended_data = dict(base_data)
+    if merged_negative:
+        extended_data["negative_prompt"] = merged_negative
+    if seed is not None:
+        extended_data["seed"] = str(int(seed))
+
+    attempts = [extended_data] if (merged_negative or seed is not None) else []
+    attempts.append(base_data)
+
+    for idx, form_data in enumerate(attempts):
+        resp = httpx.post(
+            url,
+            headers={"Authorization": f"Bearer {api_token}"},
+            data=form_data,
+            files=files if files else None,
+            timeout=240.0,
+        )
+        if resp.status_code == 400 and idx == 0 and len(attempts) > 1:
+            continue
+        resp.raise_for_status()
+        ct = (resp.headers.get("content-type") or "image/jpeg").lower()
+        if "application/json" in ct:
+            payload = resp.json()
+            encoded = (payload.get("result") or {}).get("image") or payload.get("image")
+            if not encoded:
+                raise ValueError("Cloudflare returned empty JSON image payload.")
+            raw = base64.b64decode(encoded)
+            image_b64 = encoded
+            mime_out = _detect_image_mime(raw, "image/jpeg")
+        else:
+            raw = resp.content
+            if not raw:
+                raise ValueError("Cloudflare returned empty binary image response.")
+            image_b64 = base64.b64encode(raw).decode("ascii")
+            mime_out = _detect_image_mime(raw, ct.split(";")[0].strip() or "image/jpeg")
+
+        return {
+            "mime_type": mime_out,
+            "image_data": image_b64,
+            "provider": "Cloudflare Workers AI",
+            "model": model,
+            "fallback_used": False,
+            "reference_images_used": bool(files),
+            "image_size": f"{width}x{height}",
+        }
+    return None
+
+
+def _try_hf_inference_image(
+    *,
+    full_prompt: str,
+    merged_negative: str,
+    width: int,
+    height: int,
+    guidance: float,
+    seed: int | None,
+) -> dict[str, Any]:
+    tokens = hf_tokens_list()
+    if not tokens:
+        raise RuntimeError("No HF_TOKENS configured for Hugging Face image fallback.")
+
+    hf_w = max(512, (int(width) // 16) * 16)
+    hf_h = max(512, (int(height) // 16) * 16)
+    models = hf_image_models()
+    last_error = "Hugging Face image inference failed across all tokens/models."
+
+    for hf_model in models:
+        endpoint = f"https://router.huggingface.co/hf-inference/models/{hf_model}"
+        params: dict[str, Any] = {
+            "width": hf_w,
+            "height": hf_h,
+            "guidance_scale": round(float(guidance), 2),
+        }
+        if merged_negative:
+            params["negative_prompt"] = merged_negative
+        if seed is not None:
+            params["seed"] = int(seed)
+
+        for _, tok in _ordered_indexed_tokens(tokens):
+            try:
+                resp = httpx.post(
+                    endpoint,
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"inputs": full_prompt, "parameters": params},
+                    timeout=180.0,
+                )
+                if resp.status_code == 400 and ("negative_prompt" in params or "seed" in params):
+                    minimal_params = {"width": hf_w, "height": hf_h}
+                    resp = httpx.post(
+                        endpoint,
+                        headers={"Authorization": f"Bearer {tok}"},
+                        json={"inputs": full_prompt, "parameters": minimal_params},
+                        timeout=180.0,
+                    )
+                if resp.status_code in (429, 503) or _is_quota_or_rate_limit_error(resp.text):
+                    last_error = f"{hf_model} quota/busy ({resp.status_code}): {resp.text[:220]}"
+                    _record_token_event(tok, quota_error=last_error, space_id=hf_model)
+                    continue
+                if resp.status_code >= 400:
+                    last_error = f"{hf_model} HTTP {resp.status_code}: {resp.text[:220]}"
+                    if resp.status_code in (401, 403):
+                        _record_token_event(tok, quota_error=last_error, space_id=hf_model)
+                        continue
+                    break
+
+                ct = (resp.headers.get("content-type") or "").lower()
+                if "application/json" in ct:
+                    data = resp.json()
+                    if isinstance(data, dict) and data.get("error"):
+                        last_error = f"{hf_model}: {data['error']}"
+                        if _is_quota_or_rate_limit_error(last_error):
+                            _record_token_event(tok, quota_error=last_error, space_id=hf_model)
+                            continue
+                        break
+                    encoded = data.get("image") if isinstance(data, dict) else None
+                    if not encoded:
+                        continue
+                    raw = base64.b64decode(encoded)
+                    b64 = encoded
+                else:
+                    raw = resp.content
+                    if not raw or len(raw) < 256:
+                        continue
+                    b64 = base64.b64encode(raw).decode("ascii")
+
+                mime_out = _detect_image_mime(raw, "image/png")
+                _record_token_event(tok, ok=True, space_id=hf_model)
+                return {
+                    "mime_type": mime_out,
+                    "image_data": b64,
+                    "provider": "Hugging Face Inference",
+                    "model": hf_model,
+                    "fallback_used": True,
+                    "reference_images_used": False,
+                    "image_size": f"{hf_w}x{hf_h}",
+                }
+            except Exception as exc:
+                last_error = f"{hf_model}: {type(exc).__name__}: {str(exc)[:180]}"
+                if _is_quota_or_rate_limit_error(last_error):
+                    _record_token_event(tok, quota_error=last_error, space_id=hf_model)
+                    continue
+    raise RuntimeError(last_error)
+
+
+def generate_studio_image(
+    *,
+    prompt: str,
+    aspect_ratio: str = "9:16",
+    style_preset: str = "photorealistic_mythology",
+    guidance: float = 4.5,
+    negative_prompt: str = "",
+    seed: int | None = None,
+    reference_images: list[str] | None = None,
+    reference_labels: list[str] | None = None,
+    reference_weight: float = 0.75,
+) -> dict[str, Any]:
+    """Generate an image via primary Cloudflare FLUX.2 with automatic multi-token HF Inference fallback."""
+    refs = reference_images or []
+    labels = reference_labels or []
+    width, height = ASPECT_RATIO_DIMENSIONS.get(aspect_ratio, (768, 1365))
+    full_prompt, merged_neg = _compose_styled_image_prompt(
+        prompt=prompt,
+        style_preset=style_preset,
+        aspect_ratio=aspect_ratio,
+        negative_prompt=negative_prompt,
+        reference_images=refs,
+        reference_labels=labels,
+        reference_weight=reference_weight,
+    )
+
+    cf_error: str | None = None
+    try:
+        cf_result = _try_cloudflare_image(
+            full_prompt=full_prompt,
+            merged_negative=merged_neg,
+            width=width,
+            height=height,
+            guidance=guidance,
+            seed=seed,
+            reference_images=refs,
+        )
+        if cf_result is not None:
+            cf_result["style_preset"] = style_preset
+            cf_result["seed"] = seed
+            return cf_result
+        cf_error = "Cloudflare Workers AI credentials are not configured."
+    except Exception as exc:
+        cf_error = f"{type(exc).__name__}: {str(exc)[:300]}"
+
+    try:
+        hf_result = _try_hf_inference_image(
+            full_prompt=full_prompt,
+            merged_negative=merged_neg,
+            width=width,
+            height=height,
+            guidance=guidance,
+            seed=seed,
+        )
+        hf_result["style_preset"] = style_preset
+        hf_result["seed"] = seed
+        if cf_error:
+            hf_result["primary_error"] = cf_error
+        return hf_result
+    except Exception as hf_exc:
+        raise RuntimeError(
+            f"Image generation failed on primary ({cf_error}) and Hugging Face fallback ({str(hf_exc)[:260]})."
+        ) from hf_exc
+
+
+def enhance_image_prompt(
+    *,
+    prompt: str,
+    style_preset: str = "photorealistic_mythology",
+    aspect_ratio: str = "9:16",
+    language: str = "Hindi",
+) -> dict[str, Any]:
+    """Expand short Hindi/English ideas into cinematic lighting, lens, and iconography prompts via Gemini."""
+    cleaned = " ".join((prompt or "").strip().split())
+    preset_cfg = IMAGE_STYLE_PRESETS.get(style_preset) or IMAGE_STYLE_PRESETS["photorealistic_mythology"]
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+
+    if api_key:
+        system_prompt = (
+            "Expand the user's short sacred/cinematic scene idea (Hindi, Hinglish, or English) into a vivid, rich "
+            "image generation prompt in clear English while strictly preserving the user's exact subject, deity/character, "
+            "setting, and mood without replacing or overriding intent.\n"
+            f"Target visual style: {preset_cfg['label']} ({preset_cfg['suffix']}).\n"
+            f"Aspect ratio framing: {aspect_ratio}. Source language nuance: {language}.\n"
+            "Include specific camera framing/lens or brush medium, motivated devotional lighting (diyas, dawn, volumetric rays), "
+            "authentic Indian temple architecture/nature textures, and reverent Hindu iconography details where applicable.\n"
+            "Return strict JSON only with keys: enhanced_prompt (string, 60-150 words), negative_prompt (string), "
+            "camera_hint (string), lighting_notes (string)."
+        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            resp = httpx.post(
+                url,
+                params={"key": api_key},
+                json={
+                    "contents": [{"role": "user", "parts": [{"text": f"{system_prompt}\n\nUSER IDEA: {cleaned}"}]}],
+                    "generationConfig": {"temperature": 0.65, "responseMimeType": "application/json"},
+                },
+                timeout=35.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+            raw_text = "".join(p.get("text", "") for p in parts).strip()
+            parsed = json.loads(raw_text)
+            if isinstance(parsed, dict) and str(parsed.get("enhanced_prompt", "")).strip():
+                return {
+                    "original_prompt": cleaned,
+                    "enhanced_prompt": str(parsed["enhanced_prompt"]).strip(),
+                    "negative_prompt": str(parsed.get("negative_prompt") or preset_cfg["negative"]).strip(),
+                    "camera_hint": str(parsed.get("camera_hint") or f"{aspect_ratio} devotional cinema framing").strip(),
+                    "lighting_notes": str(parsed.get("lighting_notes") or "Warm golden diya glow with subtle volumetric rim light").strip(),
+                    "style_preset": style_preset,
+                    "provider": "Gemini",
+                    "model": model,
+                }
+        except Exception:
+            pass
+
+    # Deterministic structured enhancer fallback when Gemini key is absent or busy
+    ratio_desc = "vertical 9:16 portrait framing" if aspect_ratio in ("9:16", "4:5") else "wide 16:9 cinema composition"
+    expanded = (
+        f"{cleaned}, captured in {ratio_desc} in {preset_cfg['label']} style: {preset_cfg['suffix']}, "
+        "illuminated by warm flickering brass diya glow and soft golden-hour volumetric temple rays, "
+        "intricate sacred iconography, drifting incense smoke, rich foreground-midground-background depth."
+    )
+    return {
+        "original_prompt": cleaned,
+        "enhanced_prompt": expanded,
+        "negative_prompt": preset_cfg["negative"],
+        "camera_hint": ratio_desc,
+        "lighting_notes": "Warm golden brass diya key light with gentle atmospheric backlight",
+        "style_preset": style_preset,
+        "provider": "Builtin Prompt Enhancer",
+        "model": "sanatan-template-enhancer",
+    }
+
+
+def _try_hf_realesrgan_upscale(raw_bytes: bytes, mime_type: str, scale: int, tmp_dir: Path) -> tuple[bytes, str, str] | None:
+    tokens = hf_tokens_list()
+    suffix = ".png" if "png" in mime_type else ".jpg"
+    src_path = tmp_dir / f"upscale-in-{uuid.uuid4().hex}{suffix}"
+    src_path.write_bytes(raw_bytes)
+    try:
+        from gradio_client import handle_file  # type: ignore
+
+        file_arg = handle_file(str(src_path))
+    except Exception:
+        file_arg = str(src_path)
+
+    deadline = time.monotonic() + 26.0
+    ordered_toks = _ordered_indexed_tokens(tokens) if tokens else [(None, None)]
+    for space_id in hf_upscale_spaces():
+        if time.monotonic() >= deadline:
+            break
+        for _, tok in ordered_toks:
+            if time.monotonic() >= deadline:
+                break
+            client = None
+            try:
+                client = create_gradio_client(space_id=space_id, hf_token=tok)
+                api_info = _inspect_live_client_api_info(client, None) or fetch_gradio_api_info(space_id=space_id, hf_token=tok, timeout=6.0)
+                ep_name = "/predict"
+                if isinstance(api_info, dict) and isinstance(api_info.get("named_endpoints"), dict):
+                    named = api_info["named_endpoints"]
+                    for cand in ("/predict", "/upscale", "/inference"):
+                        if cand in named:
+                            ep_name = cand
+                            break
+                job = client.submit(file_arg, f"x{scale}" if "Face" in space_id else scale, api_name=ep_name)
+                while not job.done():
+                    if time.monotonic() >= deadline:
+                        try:
+                            job.cancel()
+                        except Exception:
+                            pass
+                        raise TimeoutError("Upscale Space timed out.")
+                    time.sleep(0.4)
+                res = job.result(timeout=0)
+                item = res[0] if isinstance(res, (list, tuple)) and res else res
+                out_file = _extract_filepath_from_item(item)
+                if out_file and Path(out_file).is_file() and Path(out_file).stat().st_size > 256:
+                    out_bytes = Path(out_file).read_bytes()
+                    if tok:
+                        _record_token_event(tok, ok=True, space_id=space_id)
+                    return out_bytes, _detect_image_mime(out_bytes, "image/png"), space_id
+                break
+            except Exception as exc:
+                err_str = str(exc)
+                if tok and _is_quota_or_rate_limit_error(err_str):
+                    _record_token_event(tok, quota_error=err_str, space_id=space_id)
+                    continue
+                break
+            finally:
+                _close_client_safely(client)
+    return None
+
+
+def _local_crisp_upscale_bytes(raw_bytes: bytes, scale: int, tmp_dir: Path) -> tuple[bytes, int, int, int, int, str]:
+    """Crisp Lanczos + UnsharpMask + adaptive local contrast enhancement up to 4K max dimension."""
+    try:
+        from PIL import Image, ImageFilter, ImageOps  # type: ignore
+
+        with Image.open(BytesIO(raw_bytes)) as img:
+            orig_w, orig_h = img.size
+            rgb = img.convert("RGB")
+            target_w = orig_w * scale
+            target_h = orig_h * scale
+            # Cap longest edge at 3840 (4K UHD) to prevent OOM on worker containers
+            max_dim = max(target_w, target_h)
+            if max_dim > 3840:
+                ratio = 3840.0 / float(max_dim)
+                target_w = max(1, int(round(target_w * ratio)))
+                target_h = max(1, int(round(target_h * ratio)))
+
+            up = rgb.resize((target_w, target_h), Image.Resampling.LANCZOS)
+            up = ImageOps.autocontrast(up, cutoff=0.35)
+            up = up.filter(ImageFilter.UnsharpMask(radius=1.5, percent=130, threshold=2))
+            buf = BytesIO()
+            up.save(buf, format="PNG", optimize=True)
+            return buf.getvalue(), orig_w, orig_h, target_w, target_h, "Lanczos + UnsharpMask + Autocontrast"
+    except ImportError:
+        pass
+
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if ffmpeg_exe:
+        in_p = tmp_dir / f"up-in-{uuid.uuid4().hex}.png"
+        out_p = tmp_dir / f"up-out-{uuid.uuid4().hex}.png"
+        in_p.write_bytes(raw_bytes)
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-i",
+            str(in_p),
+            "-vf",
+            f"scale=min(3840\\,iw*{scale}):-2:flags=lanczos,unsharp=5:5:1.15:5:5:0.0",
+            str(out_p),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if proc.returncode == 0 and out_p.is_file() and out_p.stat().st_size > 0:
+            out_bytes = out_p.read_bytes()
+            return out_bytes, 0, 0, 0, 0, "ffmpeg Lanczos + Unsharp"
+
+    raise RuntimeError("No upscaler backend (HF Real-ESRGAN, Pillow, or ffmpeg) succeeded.")
+
+
+def upscale_studio_image(*, image_data: str, scale: int = 2) -> dict[str, Any]:
+    """Upscale an image 2x/4x via HF Real-ESRGAN Space with local Lanczos + unsharp fallback."""
+    factor = 4 if int(scale) >= 4 else 2
+    raw_bytes, mime_type = _decode_base64_image_data_url(image_data, max_bytes=16_000_000)
+
+    with tempfile.TemporaryDirectory(prefix="sanatan-upscale-") as tmp:
+        tmp_dir = Path(tmp)
+        hf_res = _try_hf_realesrgan_upscale(raw_bytes, mime_type, factor, tmp_dir)
+        if hf_res is not None:
+            up_bytes, out_mime, used_space = hf_res
+            orig_w = orig_h = out_w = out_h = 0
+            try:
+                from PIL import Image  # type: ignore
+
+                with Image.open(BytesIO(raw_bytes)) as im0:
+                    orig_w, orig_h = im0.size
+                with Image.open(BytesIO(up_bytes)) as im1:
+                    out_w, out_h = im1.size
+            except Exception:
+                pass
+            return {
+                "mime_type": out_mime,
+                "image_data": base64.b64encode(up_bytes).decode("ascii"),
+                "scale": factor,
+                "original_width": orig_w,
+                "original_height": orig_h,
+                "width": out_w,
+                "height": out_h,
+                "provider": "Hugging Face Real-ESRGAN",
+                "upscaler_mode": used_space,
+            }
+
+        up_bytes, orig_w, orig_h, out_w, out_h, mode_desc = _local_crisp_upscale_bytes(raw_bytes, factor, tmp_dir)
+        return {
+            "mime_type": _detect_image_mime(up_bytes, "image/png"),
+            "image_data": base64.b64encode(up_bytes).decode("ascii"),
+            "scale": factor,
+            "original_width": orig_w,
+            "original_height": orig_h,
+            "width": out_w,
+            "height": out_h,
+            "provider": "Local Crisp Detail Upscaler",
+            "upscaler_mode": mode_desc,
+        }
+
+
+def _find_gradio_file_value(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, dict):
+        if value.get("url") or value.get("path"):
+            return value
+        for nested in value.values():
+            found = _find_gradio_file_value(nested)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for nested in value:
+            found = _find_gradio_file_value(nested)
+            if found:
+                return found
+    return None
+
+
+def _smooth_video_to_24fps(raw_mp4: bytes, *, work_dir: Path) -> tuple[bytes, int, str]:
+    """Interpolate 16 FPS video to smooth 24 FPS via ffmpeg minterpolate optical-flow smoothing."""
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if not ffmpeg_exe or not raw_mp4:
+        return raw_mp4, 16, "Original 16 FPS (ffmpeg unavailable for 24 FPS interpolation)."
+
+    in_mp4 = work_dir / f"wan-raw-{uuid.uuid4().hex}.mp4"
+    out_mp4 = work_dir / f"wan-24fps-{uuid.uuid4().hex}.mp4"
+    in_mp4.write_bytes(raw_mp4)
+    for vf in (
+        "minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1",
+        "minterpolate=fps=24:mi_mode=blend",
+        "fps=24",
+    ):
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-i",
+            str(in_mp4),
+            "-vf",
+            vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "19",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(out_mp4),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            if proc.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 1024:
+                out_bytes = out_mp4.read_bytes()
+                if out_bytes[4:8] == b"ftyp":
+                    return out_bytes, 24, f"Optical-flow smoothed to 24 FPS via ffmpeg ({vf.split(':')[0]})."
+        except Exception:
+            pass
+    return raw_mp4, 16, "Returned 16 FPS source (24 FPS smoothing fallback skipped)."
+
+
+def _run_wan_space_once(
+    *,
+    space_id: str,
+    hf_token: str | None,
+    image_bytes: bytes,
+    mime_type: str,
+    full_motion_prompt: str,
+    negative_prompt: str,
+    duration_seconds: float,
+    infer_steps: int,
+    guidance_scale: float,
+    seed: int,
+) -> bytes:
+    host = space_id.replace("/", "-").replace("_", "-").replace(".", "-").lower()
+    base_url = f"https://{host}.hf.space"
+    headers = {"Authorization": f"Bearer {hf_token}"} if hf_token else {}
+
+    with httpx.Client(http2=True, timeout=httpx.Timeout(300.0, connect=35.0), follow_redirects=True) as client:
+        config_resp = client.get(base_url + "/config", headers=headers)
+        config_resp.raise_for_status()
+        config = config_resp.json()
+        api_prefix = config.get("api_prefix") or "/gradio_api"
+
+        ext = "png" if "png" in mime_type else "jpg"
+        upload_resp = client.post(
+            base_url + api_prefix + "/upload",
+            headers=headers,
+            files={"files": (f"scene-input.{ext}", image_bytes, mime_type)},
+        )
+        upload_resp.raise_for_status()
+        uploaded_paths = upload_resp.json()
+        if not uploaded_paths:
+            raise ValueError(f"{space_id} did not accept the uploaded image.")
+
+        image_file = {"path": uploaded_paths[0], "meta": {"_type": "gradio.FileData"}}
+        call_payload = {
+            "data": [
+                image_file,
+                full_motion_prompt,
+                infer_steps,
+                negative_prompt,
+                round(float(duration_seconds), 2),
+                round(float(guidance_scale), 2),
+                1,
+                int(seed),
+                False,
+            ]
+        }
+        sub_resp = client.post(base_url + api_prefix + "/call/generate_video", headers=headers, json=call_payload)
+        sub_resp.raise_for_status()
+        event_id = sub_resp.json().get("event_id")
+        if not event_id:
+            raise ValueError(f"{space_id} did not return a Gradio event_id.")
+
+        completed = None
+        with client.stream("GET", base_url + api_prefix + "/call/generate_video/" + event_id, headers=headers) as stream:
+            stream.raise_for_status()
+            current_event = ""
+            for line in stream.iter_lines():
+                if line.startswith("event:"):
+                    current_event = line[6:].strip()
+                elif line.startswith("data:"):
+                    raw = line[5:].strip()
+                    if not raw:
+                        continue
+                    if current_event == "error":
+                        raise RuntimeError(raw[:500])
+                    if current_event == "complete":
+                        completed = json.loads(raw)
+                        break
+
+        if not completed:
+            raise TimeoutError(f"{space_id} queue ended without returning a video.")
+
+        video_file = _find_gradio_file_value(completed)
+        if not video_file:
+            raise ValueError(f"{space_id} completed without an MP4 output.")
+
+        video_url = str(video_file.get("url") or video_file.get("path") or "")
+        if video_url.startswith("http"):
+            pass
+        elif video_url.startswith("/"):
+            video_url = base_url + video_url
+        else:
+            video_url = base_url + api_prefix + "/file=" + video_url
+
+        vid_resp = client.get(video_url, headers=headers)
+        vid_resp.raise_for_status()
+        video_bytes = vid_resp.content
+        if not video_bytes or video_bytes[4:8] != b"ftyp":
+            raise ValueError(f"{space_id} returned an invalid MP4 payload.")
+        return video_bytes
+
+
+def _prune_studio_jobs_locked(now: float) -> None:
+    if len(_STUDIO_JOBS) < _MAX_STUDIO_JOBS:
+        return
+    oldest = sorted(_STUDIO_JOBS.items(), key=lambda kv: kv[1].get("updated_at", now))
+    for k, _ in oldest[: max(1, len(_STUDIO_JOBS) - _MAX_STUDIO_JOBS + 1)]:
+        _STUDIO_JOBS.pop(k, None)
+
+
+def _update_studio_job(job_id: str, **fields: Any) -> None:
+    with _STUDIO_JOBS_LOCK:
+        rec = _STUDIO_JOBS.get(job_id)
+        if rec is not None:
+            rec.update(fields)
+            rec["updated_at"] = time.time()
+
+
+def _animation_job_worker(
+    *,
+    job_id: str,
+    image_bytes: bytes,
+    mime_type: str,
+    motion_prompt: str,
+    camera_motion: str,
+    duration_seconds: float,
+    fps: int,
+    motion_strength: float,
+    seed: int,
+) -> None:
+    cam_desc = CAMERA_MOTION_PROMPTS.get(camera_motion, CAMERA_MOTION_PROMPTS["dolly_push_in"])
+    strength = max(0.1, min(1.0, float(motion_strength)))
+    intensity_word = "dynamic vivid motion" if strength >= 0.75 else ("natural flowing motion" if strength >= 0.45 else "gentle delicate motion")
+    full_motion_prompt = f"{motion_prompt.strip()}. Camera motion: {cam_desc}. Motion character: {intensity_word}, preserve exact face and costume."
+    negative_prompt = (
+        "static image, frozen subject, flicker, jitter, morphing face, changing identity, "
+        "extra limbs, deformed hands, duplicated objects, text, subtitles, watermark, sudden scene cut"
+    )
+    infer_steps = max(4, min(8, int(round(4 + strength * 2))))
+    guidance_scale = max(1.0, min(3.0, 1.0 + strength))
+
+    spaces = hf_video_spaces()
+    tokens = hf_tokens_list()
+    ordered_toks = _ordered_indexed_tokens(tokens) if tokens else [(None, None)]
+    last_err = "All ZeroGPU video Spaces and HF_TOKENS failed or were busy."
+
+    for space_id in spaces:
+        for tok_idx, tok in ordered_toks:
+            _update_studio_job(
+                job_id,
+                status="running",
+                space_id=space_id,
+                progress_message=f"Submitting image-to-video to {space_id}...",
+            )
+            try:
+                raw_mp4 = _run_wan_space_once(
+                    space_id=space_id,
+                    hf_token=tok,
+                    image_bytes=image_bytes,
+                    mime_type=mime_type,
+                    full_motion_prompt=full_motion_prompt,
+                    negative_prompt=negative_prompt,
+                    duration_seconds=duration_seconds,
+                    infer_steps=infer_steps,
+                    guidance_scale=guidance_scale,
+                    seed=seed,
+                )
+                if tok:
+                    _record_token_event(tok, ok=True, space_id=space_id)
+
+                out_mp4 = raw_mp4
+                actual_fps = 16
+                res_note = "Max 832px long edge at 16 FPS."
+                if int(fps) >= 24:
+                    _update_studio_job(job_id, progress_message="Smoothing clip to 24 FPS via ffmpeg optical flow...")
+                    with tempfile.TemporaryDirectory(prefix="sanatan-fps-") as tmp:
+                        out_mp4, actual_fps, res_note = _smooth_video_to_24fps(raw_mp4, work_dir=Path(tmp))
+
+                _update_studio_job(
+                    job_id,
+                    status="succeeded",
+                    progress_message="AI animation clip completed.",
+                    error="",
+                    provider="Hugging Face ZeroGPU",
+                    model="Wan 2.2 I2V 14B",
+                    space_id=space_id,
+                    fps=actual_fps,
+                    duration_seconds=duration_seconds,
+                    resolution_note=res_note,
+                    mime_type="video/mp4",
+                    video_data=base64.b64encode(out_mp4).decode("ascii"),
+                )
+                return
+            except httpx.HTTPStatusError as exc:
+                st = exc.response.status_code
+                last_err = f"{space_id} HTTP {st}: {exc.response.text[:220]}"
+                if tok and (st in (401, 403, 429, 503) or _is_quota_or_rate_limit_error(last_err)):
+                    _record_token_event(tok, quota_error=last_err, space_id=space_id)
+                    continue
+                if st in (429, 503):
+                    continue
+                break
+            except Exception as exc:
+                last_err = f"{space_id}: {type(exc).__name__}: {str(exc)[:240]}"
+                if tok and _is_quota_or_rate_limit_error(last_err):
+                    _record_token_event(tok, quota_error=last_err, space_id=space_id)
+                    continue
+                break
+
+    _update_studio_job(
+        job_id,
+        status="failed",
+        progress_message="AI animation failed across available ZeroGPU queues.",
+        error=last_err[:500],
+    )
+
+
+def submit_video_animation_job(
+    *,
+    image_data: str,
+    motion_prompt: str,
+    camera_motion: str = "dolly_push_in",
+    duration_seconds: float = 3.5,
+    fps: int = 16,
+    motion_strength: float = 0.65,
+    seed: int = 42,
+    project_id: str | None = None,
+    scene_number: int | None = None,
+) -> dict[str, Any]:
+    """Queue an asynchronous I2V animation job across Wan 2.2 Spaces and the HF_TOKENS pool."""
+    raw_bytes, mime_type = _decode_base64_image_data_url(image_data, max_bytes=8_000_000)
+    job_id = f"anim-{uuid.uuid4().hex}"
+    now = time.time()
+    spaces = hf_video_spaces()
+    with _STUDIO_JOBS_LOCK:
+        _prune_studio_jobs_locked(now)
+        _STUDIO_JOBS[job_id] = {
+            "job_id": job_id,
+            "kind": "animation",
+            "project_id": project_id,
+            "scene_number": scene_number,
+            "status": "queued",
+            "progress_message": "Queued for ZeroGPU image-to-video animation...",
+            "error": "",
+            "provider": "Hugging Face ZeroGPU",
+            "model": "Wan 2.2 I2V 14B",
+            "space_id": spaces[0],
+            "camera_motion": camera_motion,
+            "duration_seconds": float(duration_seconds),
+            "fps": int(fps),
+            "motion_strength": float(motion_strength),
+            "seed": int(seed),
+            "created_at": now,
+            "updated_at": now,
+            "mime_type": None,
+            "video_data": None,
+            "resolution_note": "",
+        }
+
+    thread = threading.Thread(
+        target=_animation_job_worker,
+        kwargs={
+            "job_id": job_id,
+            "image_bytes": raw_bytes,
+            "mime_type": mime_type,
+            "motion_prompt": motion_prompt,
+            "camera_motion": camera_motion,
+            "duration_seconds": float(duration_seconds),
+            "fps": int(fps),
+            "motion_strength": float(motion_strength),
+            "seed": int(seed),
+        },
+        daemon=True,
+    )
+    thread.start()
+    return {
+        "job_id": job_id,
+        "status": "queued",
+        "poll_url": f"/api/studio/jobs/{job_id}",
+        "provider": "Hugging Face ZeroGPU",
+        "model": "Wan 2.2 I2V 14B",
+        "space_id": spaces[0],
+        "camera_motion": camera_motion,
+        "duration_seconds": float(duration_seconds),
+        "fps": int(fps),
+        "motion_strength": float(motion_strength),
+        "seed": int(seed),
+    }
+
+
+def poll_studio_job(job_id: str) -> dict[str, Any] | None:
+    """Return status and finished media payload for a background Studio job."""
+    with _STUDIO_JOBS_LOCK:
+        rec = _STUDIO_JOBS.get(job_id)
+        return dict(rec) if rec is not None else None

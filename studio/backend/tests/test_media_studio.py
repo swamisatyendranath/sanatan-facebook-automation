@@ -1,0 +1,316 @@
+import base64
+import importlib.util
+import io
+import json
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from app import media_studio, songs_studio
+
+HAS_FASTAPI = importlib.util.find_spec("fastapi") is not None
+
+
+class _FakeHttpxResponse:
+    def __init__(self, *, status_code=200, content=b"", headers=None, json_data=None, text=None):
+        self.status_code = status_code
+        self.content = content
+        self.headers = headers or {}
+        self._json_data = json_data
+        self._text = text if text is not None else content.decode("utf-8", errors="ignore")
+
+    @property
+    def text(self):
+        return self._text
+
+    def json(self):
+        if self._json_data is not None:
+            return self._json_data
+        return json.loads(self._text or "{}")
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import httpx
+
+            req = httpx.Request("POST", "https://example.invalid")
+            resp = httpx.Response(self.status_code, content=self.content, request=req)
+            raise httpx.HTTPStatusError(f"HTTP {self.status_code}", request=req, response=resp)
+
+
+class MediaStudioUnitTests(unittest.TestCase):
+    def setUp(self):
+        with songs_studio._TOKEN_STATS_LOCK:
+            songs_studio._TOKEN_STATS.clear()
+        with media_studio._STUDIO_JOBS_LOCK:
+            media_studio._STUDIO_JOBS.clear()
+
+    def test_style_presets_honor_non_photoreal_styles_and_no_forced_shiva_boilerplate(self):
+        miniature_prompt, miniature_neg = media_studio._compose_styled_image_prompt(
+            prompt="Lord Shiva meditating calmly in Kailash snow",
+            style_preset="traditional_indian_miniature",
+            aspect_ratio="4:5",
+            negative_prompt="modern buildings",
+            reference_images=[],
+            reference_labels=[],
+            reference_weight=0.75,
+        )
+        self.assertNotIn("PHOTOREALISTIC LIVE-ACTION", miniature_prompt)
+        self.assertNotIn("NOT A GENERIC YOGI", miniature_prompt)
+        self.assertIn("Pahari, Kangra, and Rajasthani Indian miniature painting", miniature_prompt)
+        self.assertIn("4:5", miniature_prompt)
+        self.assertIn("modern buildings", miniature_neg)
+
+        oil_prompt, _ = media_studio._compose_styled_image_prompt(
+            prompt="Ram Darbar morning aarti",
+            style_preset="devotional_oil_painting",
+            aspect_ratio="1:1",
+            negative_prompt="",
+            reference_images=["data:image/png;base64,iVBORw0KGgo="],
+            reference_labels=["Shri Ram"],
+            reference_weight=0.9,
+        )
+        self.assertIn("Raja Ravi Varma", oil_prompt)
+        self.assertIn("Strictly preserve face", oil_prompt)
+        self.assertIn("reference weight 0.90", oil_prompt)
+
+    def test_image_generation_cloudflare_primary_and_5_token_hf_fallback(self):
+        fake_png = b"\x89PNG\r\n\x1a\n" + b"\x12" * 512
+
+        # 1. Cloudflare Workers AI succeeds directly with aspect ratio 1:1 & seed
+        cf_calls = []
+
+        def fake_cf_post(url, headers=None, data=None, files=None, timeout=None, json=None):
+            cf_calls.append((url, data))
+            return _FakeHttpxResponse(
+                status_code=200,
+                content=fake_png,
+                headers={"content-type": "image/png"},
+            )
+
+        with patch.dict(
+            os.environ,
+            {
+                "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
+                "CLOUDFLARE_API_TOKEN": "cf_tok",
+                "HF_TOKENS": "hf_1,hf_2,hf_3,hf_4,hf_5",
+            },
+            clear=False,
+        ):
+            with patch("app.media_studio.httpx.post", side_effect=fake_cf_post):
+                res = media_studio.generate_studio_image(
+                    prompt="Golden temple lamps at dawn",
+                    aspect_ratio="1:1",
+                    style_preset="divine_watercolor",
+                    guidance=6.0,
+                    negative_prompt="neon colors",
+                    seed=777,
+                )
+
+        self.assertEqual(res["provider"], "Cloudflare Workers AI")
+        self.assertEqual(res["image_size"], "1024x1024")
+        self.assertEqual(res["style_preset"], "divine_watercolor")
+        self.assertEqual(res["seed"], 777)
+        self.assertFalse(res["fallback_used"])
+        self.assertEqual(cf_calls[0][1]["seed"], "777")
+        self.assertEqual(cf_calls[0][1]["guidance"], "6.0")
+
+        # 2. Cloudflare hits 429 quota -> automatic failover across HF_TOKENS pool to HF Inference
+        hf_attempts = []
+
+        def fake_failover_post(url, headers=None, data=None, files=None, timeout=None, json=None):
+            if "api.cloudflare.com" in url:
+                return _FakeHttpxResponse(status_code=429, text="Daily neuron limit reached")
+            auth = (headers or {}).get("Authorization", "")
+            hf_attempts.append((url, auth, json))
+            # First two tokens hit 429 ZeroGPU/rate limit; 3rd token succeeds
+            if auth in ("Bearer hf_1", "Bearer hf_2"):
+                return _FakeHttpxResponse(status_code=429, text="Rate limit exceeded")
+            return _FakeHttpxResponse(
+                status_code=200,
+                content=fake_png,
+                headers={"content-type": "image/png"},
+            )
+
+        with patch.dict(
+            os.environ,
+            {
+                "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
+                "CLOUDFLARE_API_TOKEN": "cf_tok",
+                "HF_TOKENS": "hf_1,hf_2,hf_3,hf_4,hf_5",
+                "HF_IMAGE_MODELS": "black-forest-labs/FLUX.1-dev,stabilityai/stable-diffusion-xl-base-1.0",
+            },
+            clear=False,
+        ):
+            with patch("app.media_studio.httpx.post", side_effect=fake_failover_post):
+                res_fb = media_studio.generate_studio_image(
+                    prompt="Krishna playing bansuri in Vrindavan",
+                    aspect_ratio="4:5",
+                    style_preset="devotional_oil_painting",
+                    seed=108,
+                )
+
+        self.assertEqual(res_fb["provider"], "Hugging Face Inference")
+        self.assertEqual(res_fb["model"], "black-forest-labs/FLUX.1-dev")
+        self.assertTrue(res_fb["fallback_used"])
+        self.assertEqual(res_fb["image_size"], "896x1120")
+        self.assertEqual(len(hf_attempts), 3)
+        self.assertEqual(hf_attempts[2][1], "Bearer hf_3")
+
+    def test_prompt_enhancer_uses_gemini_or_template_fallback(self):
+        # 1. Gemini API path
+        def fake_gemini_post(url, params=None, json=None, timeout=None):
+            return _FakeHttpxResponse(
+                status_code=200,
+                json_data={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": '{"enhanced_prompt": "Majestic Lord Hanuman meditating in the snow-clad Himalayas under golden sunrise rays", "negative_prompt": "blurry, text", "camera_hint": "50mm lens", "lighting_notes": "Warm dawn rim light"}'
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_test", "GEMINI_MODEL": "gemini-3.5-flash-lite"}, clear=False):
+            with patch("app.media_studio.httpx.post", side_effect=fake_gemini_post):
+                res_gem = media_studio.enhance_image_prompt(
+                    prompt="Hanumanji in Himalayas",
+                    style_preset="photorealistic_mythology",
+                    aspect_ratio="9:16",
+                )
+        self.assertEqual(res_gem["provider"], "Gemini")
+        self.assertIn("Hanuman", res_gem["enhanced_prompt"])
+
+        # 2. Local fallback when Gemini key is absent
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            res_local = media_studio.enhance_image_prompt(
+                prompt="Ganga Aarti at Dashashwamedh Ghat",
+                style_preset="cinematic_documentary",
+                aspect_ratio="16:9",
+            )
+        self.assertEqual(res_local["provider"], "Builtin Prompt Enhancer")
+        self.assertIn("Ganga Aarti", res_local["enhanced_prompt"])
+        self.assertIn("Cinematic Documentary", res_local["enhanced_prompt"])
+
+    def test_upscale_studio_image_hf_space_and_local_fallback(self):
+        sample_png = b"\x89PNG\r\n\x1a\n" + b"\x33" * 400
+        upscaled_png = b"\x89PNG\r\n\x1a\n" + b"\x44" * 900
+        src_b64 = "data:image/png;base64," + base64.b64encode(sample_png).decode("ascii")
+
+        with patch("app.media_studio._try_hf_realesrgan_upscale", return_value=(upscaled_png, "image/png", "ai-forever/Real-ESRGAN")):
+            res_hf = media_studio.upscale_studio_image(image_data=src_b64, scale=4)
+        self.assertEqual(res_hf["provider"], "Hugging Face Real-ESRGAN")
+        self.assertEqual(res_hf["scale"], 4)
+        self.assertEqual(base64.b64decode(res_hf["image_data"]), upscaled_png)
+
+        # Fallback to local crisp upscaler (ffmpeg Lanczos+unsharp mocked when Pillow unavailable)
+        def fake_ff_upscale(cmd, capture_output=True, text=True, timeout=60):
+            Path(cmd[-1]).write_bytes(upscaled_png)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("app.media_studio._try_hf_realesrgan_upscale", return_value=None):
+            with patch.dict(sys.modules, {"PIL": None}):
+                with patch("app.media_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                    with patch("app.media_studio.subprocess.run", side_effect=fake_ff_upscale) as ff_mock:
+                        res_local = media_studio.upscale_studio_image(image_data=src_b64, scale=2)
+        self.assertEqual(res_local["provider"], "Local Crisp Detail Upscaler")
+        self.assertEqual(res_local["scale"], 2)
+        self.assertIn("lanczos,unsharp", " ".join(ff_mock.call_args.args[0]))
+
+    def test_async_animation_job_rotates_tokens_and_spaces_and_smooths_24fps(self):
+        fake_img = b"\x89PNG\r\n\x1a\n" + b"\x01" * 200
+        img_b64 = "data:image/png;base64," + base64.b64encode(fake_img).decode("ascii")
+        fake_mp4_16 = b"\x00\x00\x00\x18ftypmp42" + b"\xaa" * 2048
+        fake_mp4_24 = b"\x00\x00\x00\x18ftypmp42" + b"\xbb" * 3072
+
+        wan_calls = []
+
+        def fake_wan(*, space_id, hf_token, full_motion_prompt, duration_seconds, seed, **kwargs):
+            wan_calls.append((space_id, hf_token, full_motion_prompt, duration_seconds, seed))
+            # Primary space + first token fails with 429; second token succeeds
+            if hf_token == "hf_t1":
+                import httpx
+
+                req = httpx.Request("POST", "https://example.invalid")
+                resp = httpx.Response(429, text="ZeroGPU quota reached", request=req)
+                raise httpx.HTTPStatusError("429", request=req, response=resp)
+            return fake_mp4_16
+
+        ffmpeg_24_calls = []
+
+        def fake_ff_24(cmd, capture_output=True, text=True, timeout=180):
+            ffmpeg_24_calls.append(cmd)
+            Path(cmd[-1]).write_bytes(fake_mp4_24)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch.dict(
+            os.environ,
+            {
+                "HF_TOKENS": "hf_t1,hf_t2,hf_t3,hf_t4,hf_t5",
+                "HF_VIDEO_SPACES": "zerogpu-aoti/wan2-2-fp8da-aoti-faster,Wan-AI/Wan2.2-I2V-A14B",
+            },
+            clear=False,
+        ):
+            with patch("app.media_studio._run_wan_space_once", side_effect=fake_wan):
+                with patch("app.media_studio._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"):
+                    with patch("app.media_studio.subprocess.run", side_effect=fake_ff_24):
+                        submitted = media_studio.submit_video_animation_job(
+                            image_data=img_b64,
+                            motion_prompt="Diyas glow softly as breeze lifts silk shawl",
+                            camera_motion="orbit_around_deity",
+                            duration_seconds=5.5,
+                            fps=24,
+                            motion_strength=0.8,
+                            seed=99,
+                            project_id="proj-1",
+                            scene_number=2,
+                        )
+                        self.assertEqual(submitted["status"], "queued")
+                        self.assertTrue(submitted["job_id"].startswith("anim-"))
+                        self.assertEqual(submitted["poll_url"], f"/api/studio/jobs/{submitted['job_id']}")
+
+                        final = None
+                        for _ in range(80):
+                            final = media_studio.poll_studio_job(submitted["job_id"])
+                            if final and final["status"] in ("succeeded", "failed"):
+                                break
+                            time.sleep(0.03)
+
+        self.assertIsNotNone(final)
+        self.assertEqual(final["status"], "succeeded")
+        self.assertEqual(final["fps"], 24)
+        self.assertEqual(final["duration_seconds"], 5.5)
+        self.assertEqual(base64.b64decode(final["video_data"]), fake_mp4_24)
+        self.assertEqual(len(wan_calls), 2)
+        self.assertEqual(wan_calls[0][1], "hf_t1")
+        self.assertEqual(wan_calls[1][1], "hf_t2")
+        self.assertIn("semicircular camera orbit", wan_calls[1][2])
+        self.assertTrue(any("minterpolate=fps=24" in " ".join(c) for c in ffmpeg_24_calls))
+
+        status = media_studio.get_studio_media_status()
+        self.assertTrue(status["ai_video_async_jobs"])
+        self.assertEqual(len(status["style_presets"]), 6)
+        self.assertEqual(status["aspect_ratios"], ["9:16", "16:9", "1:1", "4:5"])
+
+
+@unittest.skipUnless(HAS_FASTAPI, "FastAPI/Pydantic dependencies are required for route integration tests")
+class MediaStudioFastAPITests(unittest.TestCase):
+    def test_media_status_and_standalone_endpoints(self):
+        from app.main import media_status
+
+        info = media_status()
+        self.assertTrue(info["ai_video_async_jobs"])
+        self.assertIn("9:16", info["aspect_ratios"])
+
+
+if __name__ == "__main__":
+    unittest.main()

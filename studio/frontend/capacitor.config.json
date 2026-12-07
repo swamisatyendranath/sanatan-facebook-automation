@@ -1,0 +1,6 @@
+{
+  "appId": "com.sanatan.studio",
+  "appName": "Sanatan AI Studio",
+  "webDir": "dist",
+  "bundledWebRuntime": false
+}
