@@ -857,7 +857,12 @@ def _try_hf_space_image(
     hf_w = max(512, (int(width) // 16) * 16)
     hf_h = max(512, (int(height) // 16) * 16)
     space_list = list(spaces) if spaces is not None else hf_image_spaces(model_choice)
-    overall_deadline = time.monotonic() + 75.0
+    # Give every configured account a fair chance. Image generation previously
+    # used a fixed 75s total deadline, which could expire after only 1-2 accounts.
+    # Each account gets up to 38s for the generation attempt plus connection/schema
+    # overhead; preserve the old 75s minimum when there are no configured tokens.
+    token_attempt_budget = max(1, len(ordered_toks)) * 48.0
+    overall_deadline = time.monotonic() + max(75.0, token_attempt_budget + 12.0)
     last_error = "Hugging Face ZeroGPU image Spaces failed or timed out."
 
     for space_id in space_list:
