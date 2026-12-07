@@ -429,17 +429,18 @@ export default function VoiceoverStudio() {
         {voices.filter(([name])=>(gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
       <label className="field-label">VOICE PERSONA · NATURAL CHARACTER</label>
-      <select className="text-input" value={voicePersona} onChange={e=>{const p=e.target.value;setVoicePersona(p);if(p==="baby_girl"){setGender("Female");setVoice("Gacrux");setVoicePreviewUrl("");setVoicePreviewName("");}else if(p==="baby_boy"){setGender("Male");setVoice("Charon");setVoicePreviewUrl("");setVoicePreviewName("");}}}>
+      <select className="text-input" value={voicePersona} onChange={e=>{setVoicePersona(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>
         <option value="natural">Natural voice · no character processing</option>
         <option value="baby_boy">Baby boy · young, playful, naturally spoken</option>
         <option value="baby_girl">Baby girl · sweet, lively, naturally spoken</option>
         <option value="child">Child narrator · curious, clear, expressive</option>
         <option value="whisper">Whisper · very soft, close-mic, no echo</option>
         <option value="rishi">Rishi / sage · mature, calm, resonant, natural</option>
-        <option value="elder">Elder storyteller · warm, aged, measured</option>
+        <option value="elder">Elderly man · aged, warm, clear</option>
+        <option value="rakshas">Rakshas · deep, rough, powerful, intelligible</option>
         <option value="friendly_adult">Friendly adult · relaxed conversational</option>
       </select>
-      <p className="voice-hint"><strong>Important:</strong> Voice character and voice effect are two separate steps. For a baby-girl attempt, choose “Baby girl” here (it automatically selects the female-sounding Gacrux voice), then preview it. For baby boy, choose “Baby boy” (Charon). Gemini may still produce a youthful/adult-sounding voice; this is a performance direction, not a guaranteed child voice.</p>
+      <p className="voice-hint"><strong>AI voice artists:</strong> Baby Girl, Baby Boy, Elderly Man and Rakshas must each use their own designed voice ID. They will never be silently replaced with Gacrux or Charon. Until a dedicated ID is configured, generation will show a clear setup message. Natural adult voices continue to use the selected Gemini artist above.</p>
       <div className="voice-character-library">
         <div className="voice-section-title"><Sparkles size={16}/><strong>VOICE CHARACTER LIBRARY</strong></div>
         <p className="voice-hint">Save a complete character setup on this device and reuse it in future stories. This stores voice settings, not an audio recording or a cloned person's voice.</p>
