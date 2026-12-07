@@ -228,7 +228,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     setImageError("");
     const activeSeed = useRandomSeed ? Math.floor(Math.random() * 1_000_000) : Number(seed) || 108;
     const requestSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(120000)
+      ? AbortSignal.timeout(300000)
       : undefined;
     try {
       const res = await studioFetch(`${API}/api/studio/images/generate`, {
