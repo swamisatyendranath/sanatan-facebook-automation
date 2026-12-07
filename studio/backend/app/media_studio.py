@@ -53,8 +53,13 @@ DEFAULT_POLLINATIONS_IMAGE_MODELS = (
     "gptimage",
     "flux",
 )
+DEFAULT_NVIDIA_IMAGE_MODELS = (
+    "black-forest-labs/flux.1-dev",
+    "stabilityai/stable-diffusion-3-medium",
+)
 DEFAULT_HF_HIGH_DETAIL_MODELS = (
     "black-forest-labs/FLUX.1-dev",
+    "Qwen/Qwen-Image",
     "stabilityai/stable-diffusion-3.5-large",
     "stabilityai/stable-diffusion-xl-base-1.0",
 )
@@ -66,10 +71,11 @@ DEFAULT_HF_HIGH_DETAIL_SPACES = (
 )
 DEFAULT_HF_IMAGE_SPACES = DEFAULT_HF_HIGH_DETAIL_SPACES
 IMAGE_MODEL_CHOICES: dict[str, str] = {
-    "auto_best": "Auto Best (Gemini Imagen -> Pollinations FLUX -> HF -> Cloudflare)",
-    "gemini_imagen": "Google Gemini Imagen 3 / Gemini 2.5 Flash Image",
-    "pollinations_flux": "Pollinations AI (FLUX / GPTImage - Free No-Quota)",
-    "cloudflare_flux": "Cloudflare @cf/black-forest-labs/flux-2-klein-9b",
+    "auto_best": "Auto Best (NVIDIA NIM -> HF Router -> Gemini/Pollinations -> Cloudflare FLUX.2)",
+    "nvidia_nim": "NVIDIA NIM (FLUX.1-dev / SD 3 Medium)",
+    "gemini_imagen": "Google Gemini 2.5 Flash / Imagen 4",
+    "pollinations_flux": "Pollinations AI (GPTImage / FLUX)",
+    "cloudflare_flux": "Cloudflare @cf/black-forest-labs/flux-2-dev",
 }
 DEFAULT_HF_UPSCALE_SPACES = (
     "ai-forever/Real-ESRGAN",
@@ -264,6 +270,17 @@ def hf_video_spaces(video_engine: str = "auto_cinematic") -> list[str]:
     return out
 
 
+def nvidia_api_keys_list() -> list[str]:
+    """Return ordered, deduplicated NVIDIA NIM keys from NVIDIA_API_KEYS and NVIDIA_API_KEY."""
+    out: list[str] = []
+    for raw in (os.getenv("NVIDIA_API_KEYS", ""), os.getenv("NVIDIA_API_KEY", "")):
+        for item in re.split(r"[,;\s]+", raw.strip()):
+            cleaned = item.strip()
+            if cleaned and cleaned not in out:
+                out.append(cleaned)
+    return out
+
+
 def gemini_api_keys_list() -> list[str]:
     """Return ordered, deduplicated Gemini API keys from GEMINI_API_KEYS and GEMINI_API_KEY."""
     out: list[str] = []
@@ -278,18 +295,32 @@ def gemini_api_keys_list() -> list[str]:
 def get_studio_media_status() -> dict[str, Any]:
     """Return provider readiness, fallback models, presets, and active video/upscale options."""
     cf_configured = bool(os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.getenv("CLOUDFLARE_API_TOKEN", "").strip())
+    nvidia_keys = nvidia_api_keys_list()
+    nvidia_configured = bool(nvidia_keys)
     gemini_keys = gemini_api_keys_list()
     gemini_configured = bool(gemini_keys)
     tokens = hf_tokens_list()
     cf_model = resolve_cloudflare_image_model()
     video_spaces = hf_video_spaces()
     primary_provider = (
-        "Google Gemini / Imagen"
-        if gemini_configured
-        else ("Pollinations AI" if not cf_configured else "Cloudflare Workers AI")
+        "NVIDIA NIM"
+        if nvidia_configured
+        else (
+            "Hugging Face Inference"
+            if tokens
+            else ("Google Gemini / Imagen" if gemini_configured else ("Cloudflare Workers AI" if cf_configured else "Pollinations AI"))
+        )
+    )
+    primary_model = (
+        DEFAULT_NVIDIA_IMAGE_MODELS[0]
+        if nvidia_configured
+        else (DEFAULT_HF_IMAGE_MODELS[0] if tokens else (DEFAULT_GEMINI_IMAGE_MODELS[0] if gemini_configured else cf_model))
     )
     return {
         "image_generation_configured": True,
+        "nvidia_configured": nvidia_configured,
+        "nvidia_keys_count": len(nvidia_keys),
+        "nvidia_image_models": list(DEFAULT_NVIDIA_IMAGE_MODELS),
         "gemini_image_configured": gemini_configured,
         "gemini_keys_count": len(gemini_keys),
         "gemini_image_models": list(DEFAULT_GEMINI_IMAGE_MODELS),
@@ -308,9 +339,9 @@ def get_studio_media_status() -> dict[str, Any]:
         "reference_image_generation_configured": bool(cf_configured or gemini_configured),
         "reference_image_model": cf_model if cf_configured else "gemini-2.5-flash-image",
         "provider": primary_provider,
-        "model": DEFAULT_GEMINI_IMAGE_MODELS[0] if gemini_configured else f"pollinations/{DEFAULT_POLLINATIONS_IMAGE_MODELS[0]}",
-        "image_model_quality": "Google Gemini 2.5 Flash / Imagen 4 -> Pollinations FLUX / GPTImage -> HF High-Detail -> Cloudflare FLUX.2 Klein 9B (FLUX.1-schnell disabled)",
-        "image_model_billing_note": "Rotates across GEMINI_API_KEYS / GEMINI_API_KEY, falling back to free no-quota Pollinations AI, HF High-Detail, and Cloudflare.",
+        "model": primary_model,
+        "image_model_quality": "NVIDIA NIM FLUX.1-dev -> HF Router FLUX.1-dev / Qwen-Image -> Gemini / Pollinations -> Cloudflare flux-2-dev",
+        "image_model_billing_note": "Rotates NVIDIA_API_KEYS, HF_TOKENS, and GEMINI_API_KEYS before Cloudflare fallback.",
         "free_daily_neuron_allocation": 10000,
         "style_presets": [{"id": k, "label": v["label"]} for k, v in IMAGE_STYLE_PRESETS.items()],
         "aspect_ratios": list(ASPECT_RATIO_DIMENSIONS.keys()),
@@ -434,19 +465,19 @@ def _try_cloudflare_image(
         "height": str(height),
         "guidance": str(round(float(guidance), 2)),
     }
-    extended_data = dict(base_data)
+    extended_data = {**base_data, "steps": "28"}
     if merged_negative:
         extended_data["negative_prompt"] = merged_negative
     if seed is not None:
         extended_data["seed"] = str(int(seed))
 
-    form_attempts = [extended_data] if (merged_negative or seed is not None) else []
-    form_attempts.append(base_data)
+    form_attempts = [extended_data, base_data]
     json_payload: dict[str, Any] = {
         "prompt": full_prompt,
         "width": int(width),
         "height": int(height),
         "guidance": round(float(guidance), 2),
+        "steps": 28,
     }
     if merged_negative:
         json_payload["negative_prompt"] = merged_negative
@@ -541,6 +572,7 @@ def _try_hf_inference_image(
         params: dict[str, Any] = {
             "width": hf_w,
             "height": hf_h,
+            "num_inference_steps": 28,
             "guidance_scale": round(float(guidance), 2),
         }
         if merged_negative:
@@ -1106,19 +1138,20 @@ def _call_hf_image_model(
             stages.append(("HF Schnell Inference", _try_hf_inference_image, {**common, "models": explicit_schnell_inf}))
         if explicit_schnell_spaces:
             stages.append(("HF Schnell ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": explicit_schnell_spaces}))
-    elif model_choice in ("flux_2_dev", "cloudflare_flux"):
-        if high_detail_inf:
-            stages.append(("HF High-Detail Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
-        if other_hd_spaces or qwen_spaces:
-            order = [*other_hd_spaces, *qwen_spaces] if model_choice == "flux_2_dev" else [*qwen_spaces, *other_hd_spaces]
-            stages.append(("HF High-Detail ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": order}))
-    else:
+    elif model_choice == "qwen_image_2512":
         if qwen_spaces:
             stages.append(("Qwen ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
         if high_detail_inf:
             stages.append(("HF High-Detail Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
         if other_hd_spaces:
             stages.append(("HF FLUX.1-dev ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": other_hd_spaces}))
+    else:
+        # Try HF Router Serverless Inference (FLUX.1-dev -> Qwen-Image -> SD 3.5 -> SDXL) first, then ZeroGPU Spaces.
+        if high_detail_inf:
+            stages.append(("HF Router Serverless Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
+        hd_spaces = [*qwen_spaces, *other_hd_spaces] if model_choice != "flux_2_dev" else [*other_hd_spaces, *qwen_spaces]
+        if hd_spaces:
+            stages.append(("HF High-Detail ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": hd_spaces}))
 
     errors: list[str] = []
     for idx, (stage_label, fn, kwargs) in enumerate(stages):
@@ -1134,6 +1167,186 @@ def _call_hf_image_model(
     raise RuntimeError("; ".join(errors) or "Hugging Face high-detail image generation failed across all models.")
 
 
+def _nvidia_image_models() -> list[str]:
+    override = os.getenv("NVIDIA_IMAGE_MODELS", "").strip()
+    if override:
+        items = [m.strip() for m in re.split(r"[,;\s]+", override) if m.strip()]
+        if items:
+            return items
+    return list(DEFAULT_NVIDIA_IMAGE_MODELS)
+
+
+def _try_nvidia_image(
+    *,
+    full_prompt: str,
+    merged_negative: str,
+    width: int,
+    height: int,
+    aspect_ratio: str,
+    guidance: float,
+    seed: int | None,
+    fallback_used: bool = False,
+) -> dict[str, Any]:
+    """Generate image via NVIDIA NIM GenAI API (flux.1-dev -> sd-3-medium), rotating NVIDIA_API_KEYS on 429/quota."""
+    keys = nvidia_api_keys_list()
+    if not keys:
+        raise RuntimeError("NVIDIA_API_KEYS / NVIDIA_API_KEY is not configured.")
+
+    nim_w = max(512, min(1440, (int(width) // 16) * 16))
+    nim_h = max(512, min(1440, (int(height) // 16) * 16))
+    nim_ratio = {"9:16": "9:16", "16:9": "16:9", "1:1": "1:1", "4:5": "3:4"}.get(aspect_ratio, "9:16")
+    eff_seed = int(seed) if seed is not None else 108
+
+    errors: list[str] = []
+    rate_limited_keys: set[str] = set()
+    for model_name in _nvidia_image_models():
+        url = f"https://ai.api.nvidia.com/v1/genai/{model_name}"
+        is_flux = "flux" in model_name.lower()
+        if is_flux:
+            full_payload: dict[str, Any] = {
+                "prompt": full_prompt,
+                "width": nim_w,
+                "height": nim_h,
+                "cfg_scale": round(float(guidance), 2),
+                "steps": 28,
+                "seed": eff_seed,
+            }
+            min_payload: dict[str, Any] = {"prompt": full_prompt, "width": nim_w, "height": nim_h, "steps": 28}
+        else:
+            full_payload = {
+                "prompt": full_prompt,
+                "cfg_scale": round(float(guidance), 2),
+                "aspect_ratio": nim_ratio,
+                "steps": 28,
+                "seed": eff_seed,
+            }
+            if merged_negative:
+                full_payload["negative_prompt"] = merged_negative[:500]
+            min_payload = {"prompt": full_prompt, "aspect_ratio": nim_ratio, "steps": 28}
+
+        ordered_keys = [k for k in keys if k not in rate_limited_keys] + [k for k in keys if k in rate_limited_keys]
+        for api_key in ordered_keys:
+            headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            }
+            try:
+                resp = httpx.post(url, headers=headers, json=full_payload, timeout=120.0)
+                if resp.status_code in (400, 422):
+                    resp = httpx.post(url, headers=headers, json=min_payload, timeout=120.0)
+                if resp.status_code in (402, 429):
+                    rate_limited_keys.add(api_key)
+                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:160]}")
+                    continue
+                if resp.status_code in (401, 403):
+                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:160]}")
+                    continue
+                if resp.status_code == 404:
+                    errors.append(f"{model_name} HTTP 404: {resp.text[:160]}")
+                    break
+                if resp.status_code >= 400:
+                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:160]}")
+                    continue
+
+                data = resp.json()
+                encoded: str | None = None
+                if isinstance(data, dict):
+                    artifacts = data.get("artifacts")
+                    if isinstance(artifacts, list) and artifacts and isinstance(artifacts[0], dict):
+                        encoded = artifacts[0].get("base64")
+                    if not encoded:
+                        encoded = data.get("image")
+                    if not encoded and isinstance(data.get("data"), list) and data["data"] and isinstance(data["data"][0], dict):
+                        encoded = data["data"][0].get("b64_json")
+                if encoded:
+                    raw = base64.b64decode(encoded)
+                    if len(raw) > 256:
+                        return {
+                            "mime_type": _detect_image_mime(raw, "image/png"),
+                            "image_data": str(encoded),
+                            "provider": "NVIDIA NIM",
+                            "model": model_name,
+                            "fallback_used": fallback_used,
+                            "reference_images_used": False,
+                            "image_size": f"{nim_w}x{nim_h}",
+                        }
+                errors.append(f"{model_name}: empty image payload from NVIDIA NIM")
+                break
+            except Exception as exc:
+                errors.append(f"{model_name}: {type(exc).__name__}: {str(exc)[:160]}")
+                continue
+
+    raise RuntimeError("; ".join(errors) or "NVIDIA NIM image generation failed.")
+
+
+def _cinematic_art_director_prompt(
+    *,
+    prompt: str,
+    style_preset: str,
+    aspect_ratio: str,
+) -> str:
+    """Automatic Cinematic Art Director pre-pass using gemini-3.5-flash / gemini-2.5-flash for concise prompts."""
+    cleaned = " ".join((prompt or "").strip().split())
+    if not cleaned or len(cleaned) > 220:
+        return cleaned
+
+    keys = gemini_api_keys_list()
+    preset_cfg = IMAGE_STYLE_PRESETS.get(style_preset) or IMAGE_STYLE_PRESETS["photorealistic_mythology"]
+    director_system = (
+        "You are a Cinematic Art Director for authentic Indian devotional epic cinema.\n"
+        f"Style: {preset_cfg['label']}. Aspect framing: {aspect_ratio}.\n"
+        "Expand the user's concise prompt into a vivid single-paragraph English visual prompt strictly preserving "
+        "the exact deity/character, masculine/feminine accuracy, and setting. Include: radiant luminous golden Om "
+        "mandala halo behind sacred deity figures when fitting, authentic sacred attributes & traditional attire, "
+        "dramatic volumetric god-rays, deep atmospheric shadows, rich filmic contrast, and ultra-sharp skin, fabric, "
+        "metal, and stone textures. Output only the expanded image prompt text (60-130 words, no quotes or markdown)."
+    )
+
+    if keys:
+        rate_limited_keys: set[str] = set()
+        for model in DEFAULT_GEMINI_ENHANCE_MODELS:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            ordered_keys = [k for k in keys if k not in rate_limited_keys] + [k for k in keys if k in rate_limited_keys]
+            for api_key in ordered_keys:
+                try:
+                    resp = httpx.post(
+                        url,
+                        params={"key": api_key},
+                        json={
+                            "contents": [{"role": "user", "parts": [{"text": f"{director_system}\n\nPROMPT: {cleaned}"}]}],
+                            "generationConfig": {"temperature": 0.55},
+                        },
+                        timeout=10.0,
+                    )
+                    if resp.status_code == 429:
+                        rate_limited_keys.add(api_key)
+                        continue
+                    if resp.status_code in (400, 404):
+                        break
+                    if resp.status_code >= 400:
+                        continue
+                    data = resp.json()
+                    parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+                    expanded = " ".join("".join(p.get("text", "") for p in parts).split()).strip(" \"'`")
+                    if expanded and len(expanded) > len(cleaned):
+                        return expanded
+                except Exception:
+                    continue
+
+    # Concise deterministic fallback when Gemini text keys are absent or unavailable
+    if re.search(
+        r"\b(?:shiva|mahadev|ram|rama|krishna|hanuman|ganesha|ganesh|vishnu|durga|kali|lakshmi|saraswati|surya|deity|god|goddess)\b",
+        cleaned,
+        re.IGNORECASE,
+    ):
+        return (
+            f"{cleaned}, luminous golden Om mandala halo, authentic sacred details and traditional attire, "
+            "dramatic volumetric god-rays, deep shadows, rich filmic contrast, ultra-sharp textures"
+        )
+    return cleaned
+
+
 def generate_studio_image(
     *,
     prompt: str,
@@ -1147,7 +1360,7 @@ def generate_studio_image(
     reference_weight: float = 0.75,
     model_choice: str = "auto_best",
 ) -> dict[str, Any]:
-    """Generate high-detail images: Gemini/Imagen (#1) -> Pollinations (#2) -> HF High-Detail -> Cloudflare."""
+    """Generate high-detail images: NVIDIA NIM (#1) -> HF Router (#2) -> Gemini/Pollinations -> Cloudflare flux-2-dev."""
     refs = reference_images or []
     labels = reference_labels or []
     choice = (model_choice or "auto_best").strip()
@@ -1155,8 +1368,13 @@ def generate_studio_image(
     if choice not in valid_choices:
         choice = "auto_best"
     width, height = ASPECT_RATIO_DIMENSIONS.get(aspect_ratio, (768, 1365))
+    directed_prompt = (
+        _cinematic_art_director_prompt(prompt=prompt, style_preset=style_preset, aspect_ratio=aspect_ratio)
+        if not refs
+        else prompt
+    )
     full_prompt, merged_neg = _compose_styled_image_prompt(
-        prompt=prompt,
+        prompt=directed_prompt,
         style_preset=style_preset,
         aspect_ratio=aspect_ratio,
         negative_prompt=negative_prompt,
@@ -1164,6 +1382,18 @@ def generate_studio_image(
         reference_labels=labels,
         reference_weight=reference_weight,
     )
+
+    def _run_nvidia(is_fb: bool) -> dict[str, Any]:
+        return _try_nvidia_image(
+            full_prompt=full_prompt,
+            merged_negative=merged_neg,
+            width=width,
+            height=height,
+            aspect_ratio=aspect_ratio,
+            guidance=guidance,
+            seed=seed,
+            fallback_used=is_fb,
+        )
 
     def _run_gemini(is_fb: bool) -> dict[str, Any]:
         return _try_gemini_image(
@@ -1215,42 +1445,62 @@ def generate_studio_image(
         res["fallback_used"] = is_fb
         return res
 
+    nvidia_ready = bool(nvidia_api_keys_list()) and not refs
     gemini_ready = bool(gemini_api_keys_list())
     hf_ready = bool(hf_tokens_list())
 
-    if choice == "gemini_imagen":
-        pipeline = [("Google Gemini / Imagen", _run_gemini), ("Pollinations AI", _run_pollinations)]
+    if choice == "nvidia_nim":
+        pipeline: list[tuple[str, Any]] = [("NVIDIA NIM", _run_nvidia)]
         if hf_ready:
             pipeline.append(("Hugging Face", _run_hf))
-        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
-    elif choice == "pollinations_flux":
-        pipeline = [("Pollinations AI", _run_pollinations)]
-        if gemini_ready:
-            pipeline.append(("Google Gemini / Imagen", _run_gemini))
-        if hf_ready:
-            pipeline.append(("Hugging Face", _run_hf))
-        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
-    elif choice == "cloudflare_flux" or (choice == "auto_best" and refs):
-        pipeline = [("Cloudflare Workers AI", _run_cloudflare)]
         if gemini_ready:
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
         pipeline.append(("Pollinations AI", _run_pollinations))
+        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
+    elif choice == "gemini_imagen":
+        pipeline = [("Google Gemini / Imagen", _run_gemini)]
+        if nvidia_ready:
+            pipeline.append(("NVIDIA NIM", _run_nvidia))
         if hf_ready:
             pipeline.append(("Hugging Face", _run_hf))
+        pipeline.append(("Pollinations AI", _run_pollinations))
+        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
+    elif choice == "pollinations_flux":
+        pipeline = [("Pollinations AI", _run_pollinations)]
+        if nvidia_ready:
+            pipeline.append(("NVIDIA NIM", _run_nvidia))
+        if hf_ready:
+            pipeline.append(("Hugging Face", _run_hf))
+        if gemini_ready:
+            pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
+    elif choice == "cloudflare_flux" or (choice == "auto_best" and refs):
+        pipeline = [("Cloudflare Workers AI", _run_cloudflare)]
+        if nvidia_ready:
+            pipeline.append(("NVIDIA NIM", _run_nvidia))
+        if hf_ready:
+            pipeline.append(("Hugging Face", _run_hf))
+        if gemini_ready:
+            pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        pipeline.append(("Pollinations AI", _run_pollinations))
     elif choice in ("qwen_image_2512", "flux_2_dev", "flux_1_schnell"):
         pipeline = [("Hugging Face", _run_hf)]
+        if nvidia_ready:
+            pipeline.append(("NVIDIA NIM", _run_nvidia))
         if gemini_ready:
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
         pipeline.append(("Pollinations AI", _run_pollinations))
         pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
     else:
-        # auto_best: #1 Gemini/Imagen -> #2 Pollinations AI -> #3 HF High-Detail -> #4 Cloudflare
+        # auto_best: #1 NVIDIA NIM -> #2 HF Router Serverless (+ZeroGPU) -> Gemini -> Pollinations -> Cloudflare flux-2-dev
         pipeline = []
+        if nvidia_ready:
+            pipeline.append(("NVIDIA NIM", _run_nvidia))
+        if hf_ready:
+            pipeline.append(("Hugging Face", _run_hf))
         if gemini_ready:
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
         pipeline.append(("Pollinations AI", _run_pollinations))
-        if hf_ready:
-            pipeline.append(("Hugging Face", _run_hf))
         pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
 
     errors: list[str] = []

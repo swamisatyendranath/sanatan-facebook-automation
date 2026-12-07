@@ -389,7 +389,7 @@ class SceneImageRequest(BaseModel):
         "spiritual_3d_unreal",
         "divine_watercolor",
     ] = "photorealistic_mythology"
-    model_choice: Literal["auto_best", "gemini_imagen", "pollinations_flux", "cloudflare_flux"] = "auto_best"
+    model_choice: Literal["auto_best", "nvidia_nim", "gemini_imagen", "pollinations_flux", "cloudflare_flux"] = "auto_best"
     guidance: float = Field(default=4.5, ge=1.0, le=20.0)
     negative_prompt: str = Field(default="", max_length=1500)
     seed: int | None = Field(default=None, ge=0, le=2147483647)
@@ -403,7 +403,7 @@ class SceneImageRequest(BaseModel):
         cleaned = str(value or "auto_best").strip()
         if cleaned in ("", "qwen_image_2512", "flux_2_dev", "flux_1_dev", "flux_1_schnell"):
             return "auto_best"
-        if cleaned not in ("auto_best", "gemini_imagen", "pollinations_flux", "cloudflare_flux"):
+        if cleaned not in ("auto_best", "nvidia_nim", "gemini_imagen", "pollinations_flux", "cloudflare_flux"):
             return "auto_best"
         return cleaned
 

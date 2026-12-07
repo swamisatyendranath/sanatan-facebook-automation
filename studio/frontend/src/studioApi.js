@@ -110,10 +110,11 @@ export const CAMERA_MOTION_OPTIONS = [
 ];
 
 export const IMAGE_MODEL_CHOICES = [
-  { id: "auto_best", label: "Auto Best (Gemini Imagen -> Pollinations FLUX -> HF -> Cloudflare)" },
-  { id: "gemini_imagen", label: "Google Gemini Imagen 3 / Gemini 2.5 Flash Image" },
-  { id: "pollinations_flux", label: "Pollinations AI (FLUX / GPTImage - Free No-Quota)" },
-  { id: "cloudflare_flux", label: "Cloudflare @cf/black-forest-labs/flux-2-klein-9b" },
+  { id: "auto_best", label: "Auto Best (NVIDIA NIM -> HF Router -> Gemini/Pollinations -> Cloudflare FLUX.2)" },
+  { id: "nvidia_nim", label: "NVIDIA NIM (FLUX.1-dev / SD 3 Medium)" },
+  { id: "gemini_imagen", label: "Google Gemini 2.5 Flash / Imagen 4" },
+  { id: "pollinations_flux", label: "Pollinations AI (GPTImage / FLUX)" },
+  { id: "cloudflare_flux", label: "Cloudflare @cf/black-forest-labs/flux-2-dev" },
 ];
 
 export const VIDEO_ENGINE_CHOICES = [
