@@ -388,6 +388,30 @@ def _decode_base64_image_data_url(data_url: str, *, max_bytes: int = 12_000_000)
     return raw, mime_type
 
 
+def _validate_generated_image_bytes(raw: bytes) -> tuple[bool, str]:
+    """Reject corrupt or effectively all-black provider outputs before returning them."""
+    if not raw or len(raw) <= 256:
+        return False, "empty or undersized image payload"
+    try:
+        from PIL import Image, ImageStat  # type: ignore
+        with Image.open(BytesIO(raw)) as image:
+            image.verify()
+        with Image.open(BytesIO(raw)) as image:
+            image = image.convert("RGB")
+            image.thumbnail((96, 96))
+            extrema = image.getextrema()
+            # Only reject truly near-zero, near-uniform frames; legitimate dark
+            # devotional/night scenes must remain valid.
+            if all(high <= 2 for low, high in extrema):
+                return False, "provider returned an all-black image"
+            stats = ImageStat.Stat(image)
+            if max(stats.mean) <= 1.0 and max(stats.stddev) <= 0.75:
+                return False, "provider returned an almost-black uniform image"
+    except Exception as exc:
+        return False, f"invalid image bytes: {type(exc).__name__}: {str(exc)[:120]}"
+    return True, ""
+
+
 def _detect_image_mime(raw: bytes, fallback: str = "image/jpeg") -> str:
     if raw.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
@@ -1422,8 +1446,9 @@ def _try_nvidia_image(
                     if not encoded and isinstance(data.get("data"), list) and data["data"] and isinstance(data["data"][0], dict):
                         encoded = data["data"][0].get("b64_json")
                 if encoded:
-                    raw = base64.b64decode(encoded)
-                    if len(raw) > 256:
+                    raw = base64.b64decode(encoded, validate=True)
+                    image_ok, image_error = _validate_generated_image_bytes(raw)
+                    if image_ok:
                         return {
                             "mime_type": _detect_image_mime(raw, "image/png"),
                             "image_data": str(encoded),
@@ -1433,8 +1458,11 @@ def _try_nvidia_image(
                             "reference_images_used": False,
                             "image_size": f"{nim_w}x{nim_h}",
                         }
+                    errors.append(f"{model_name}: rejected output: {image_error}")
+                    logger.warning("NVIDIA NIM %s returned unusable image: %s", model_name, image_error)
+                    continue
                 errors.append(f"{model_name}: empty image payload from NVIDIA NIM")
-                break
+                continue
             except (httpx.TimeoutException, TimeoutError) as exc:
                 # Do not retry remaining keys on ReadTimeout/connect timeout; fall through immediately.
                 err_msg = f"{model_name}: {type(exc).__name__}: {str(exc)[:180]}"
