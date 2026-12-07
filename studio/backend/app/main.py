@@ -1077,6 +1077,7 @@ class VoiceoverRequest(BaseModel):
     text: str = Field(min_length=1, max_length=24000)
     language: Literal["Hindi", "English", "Hinglish"] = "Hindi"
     voice: str = Field(default="Gacrux", max_length=40)
+    voice_persona: Literal["natural", "baby_boy", "baby_girl", "child", "whisper", "rishi", "elder", "friendly_adult"] = "natural"
     delivery_style: Literal["normal", "calm", "energetic", "documentary", "devotional", "storytelling", "cinematic", "conversational", "news", "explainer", "suspense", "soothing", "children", "trailer"] = "documentary"
     pace: Literal["slow", "measured", "conversational", "brisk"] = "measured"
     emotion: Literal["warm", "devotional", "serious", "joyful", "dramatic", "gentle", "neutral"] = "warm"
@@ -1090,6 +1091,16 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         raise HTTPException(status_code=503, detail="Gemini API key is not configured on the Studio backend.")
     model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
     voice = payload.voice.strip()
+    personas = {
+        "natural": "Use the selected voice's natural identity and timbre. Do not imitate another age or alter pitch.",
+        "baby_boy": "A genuinely youthful young boy character, playful and curious, with natural childlike articulation and lively expression. Do not create this effect by mechanically raising pitch; no echo, reverb, chorus or robotic processing.",
+        "baby_girl": "A genuinely youthful young girl character, sweet, bright and playful, with natural childlike articulation. Do not create this effect by mechanically raising pitch; no echo, reverb, chorus or robotic processing.",
+        "child": "A natural child narrator, curious, expressive and clear, with age-appropriate conversational delivery. No pitch-shift effect, echo or reverb.",
+        "whisper": "A real intimate whisper, very soft and close, gently articulated, still intelligible. No echo, reverb or artificial breath fragments.",
+        "rishi": "A naturally mature Indian sage-like male narrator, calm, grounded, resonant and wise, with gentle gravitas. Keep the original vocal timbre; do not lower pitch mechanically. No echo or reverb.",
+        "elder": "A naturally aged storyteller, warm and measured, with subtle age and calm phrasing. Do not simulate age by pitch shifting or adding echo.",
+        "friendly_adult": "A warm, friendly, natural adult conversational voice, relaxed and expressive."
+    }
     styles = {
         "normal": "natural and balanced narration", "calm": "calm, gentle narration",
         "energetic": "energetic and expressive narration", "documentary": "polished premium documentary narration with measured authority",
@@ -1114,7 +1125,8 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         else "Speak in clear natural English with authentic pronunciation and connected phrasing."
     )
     style = (
-        f"{language_direction} Use a human-sounding voice performance: {styles[payload.delivery_style]}, "
+        f"{language_direction} Voice character: {personas[payload.voice_persona]} "
+        f"Use a human-sounding voice performance: {styles[payload.delivery_style]}, "
         f"{paces[payload.pace]}, {emotions[payload.emotion]}. Keep the narration smooth and continuous, "
         "with brief pauses only at commas and clear sentence endings; avoid repeated stop-start delivery, "
         "unnatural gaps, clipped word endings, breathy fragments, flat monotone, robotic cadence, "
