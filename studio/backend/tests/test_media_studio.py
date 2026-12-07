@@ -264,41 +264,48 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(rot_keys[0][1], "gem_k1")
         self.assertEqual(rot_keys[1][1], "gem_k2")
 
-        # 6. If Gemini fails, Pollinations uses enhance=false, negative_prompt, and male deity iconography guardrails
+        # 6. If Gemini fails, Pollinations tries model=gptimage then model=flux cleanly (<280 chars, no negative_prompt/guardrails)
         pol_calls = []
         fake_large_jpeg = b"\xff\xd8\xff\xe0" + b"\x11" * 2048
 
         def fake_pol_get(url, headers=None, timeout=None, follow_redirects=True):
             pol_calls.append((url, headers, timeout))
-            if "gen.pollinations.ai" in url:
-                return _FakeHttpxResponse(status_code=503, text="Gateway busy")
+            if "model=gptimage" in url:
+                return _FakeHttpxResponse(status_code=503, text="GPTImage busy")
             return _FakeHttpxResponse(
                 status_code=200,
                 content=fake_large_jpeg,
                 headers={"content-type": "image/jpeg"},
             )
 
+        long_prompt = (
+            "Lord Shiva meditating serenely on snow-covered Mount Kailash at golden dawn with trident and damaru nearby, "
+            "sacred ash vibhuti on forehead, tranquil Himalayan mist, warm amber sunlight, traditional tiger skin drape, "
+            "detailed rocky mountain cave and sacred frozen lake Manasarovar reflecting sunrise light"
+        )
         with patch.dict(os.environ, {"GEMINI_API_KEYS": "", "GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
             with patch("app.media_studio.httpx.post", return_value=_FakeHttpxResponse(status_code=429, text="Gemini limit")):
                 with patch("app.media_studio.httpx.get", side_effect=fake_pol_get):
                     res_pol = media_studio.generate_studio_image(
-                        prompt="Lord Shiva meditating at Mount Kailash",
+                        prompt=long_prompt,
                         aspect_ratio="9:16",
                         seed=555,
                         model_choice="auto_best",
                     )
 
+        from urllib.parse import unquote
+
         self.assertEqual(res_pol["provider"], "Pollinations AI")
         self.assertEqual(res_pol["model"], "pollinations/flux")
         self.assertTrue(res_pol["fallback_used"])
         self.assertTrue(pol_calls[0][0].startswith("https://gen.pollinations.ai/image/"))
-        self.assertIn("seed=555&nologo=true&enhance=false", pol_calls[0][0])
-        self.assertNotIn("enhance=true", pol_calls[0][0])
-        self.assertIn("negative_prompt=", pol_calls[0][0])
-        self.assertIn("masculine%20Indian%20Hindu%20deity", pol_calls[0][0])
-        self.assertIn("shirtless%20female", pol_calls[0][0])
-        self.assertTrue(pol_calls[1][0].startswith("https://image.pollinations.ai/prompt/"))
-        self.assertIn("seed=555&model=flux&nologo=true&enhance=false", pol_calls[1][0])
+        self.assertIn("?model=gptimage&width=768&height=1360&seed=555&nologo=true", pol_calls[0][0])
+        self.assertNotIn("negative_prompt", pol_calls[0][0])
+        self.assertNotIn("masculine", pol_calls[0][0])
+        encoded_seg = pol_calls[0][0].split("/image/", 1)[1].split("?", 1)[0]
+        self.assertLess(len(unquote(encoded_seg)), 280)
+        self.assertTrue(pol_calls[1][0].startswith("https://gen.pollinations.ai/image/"))
+        self.assertIn("?model=flux&width=768&height=1360&seed=555&nologo=true", pol_calls[1][0])
         self.assertEqual(pol_calls[1][2], 45.0)
         self.assertIn("Mozilla/5.0", pol_calls[1][1]["User-Agent"])
 
