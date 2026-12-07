@@ -82,7 +82,11 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("reference weight 0.90", oil_prompt)
 
     def test_image_generation_cloudflare_primary_and_5_token_hf_fallback(self):
-        fake_png = b"\x89PNG\r\n\x1a\n" + b"\x12" * 512
+        from PIL import Image
+
+        png_buffer = io.BytesIO()
+        Image.new("RGB", (16, 16), (24, 48, 72)).save(png_buffer, format="PNG")
+        fake_png = png_buffer.getvalue()
 
         # 1. Explicit cloudflare_flux succeeds directly with aspect ratio 1:1 & seed
         cf_calls = []
