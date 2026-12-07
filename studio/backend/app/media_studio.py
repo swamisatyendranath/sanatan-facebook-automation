@@ -1250,19 +1250,27 @@ def _call_hf_image_model(
         if explicit_schnell_spaces:
             stages.append(("HF Schnell ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": explicit_schnell_spaces}))
     elif model_choice == "qwen_image_2512":
+        # A user-selected Qwen model must never silently downgrade to FLUX or SD 3.5.
+        qwen_inf = [m for m in all_inf_models if "qwen" in m.lower()]
         if qwen_spaces:
             stages.append(("Qwen ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
-        if high_detail_inf:
-            stages.append(("HF High-Detail Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
+        if qwen_inf:
+            stages.append(("Qwen Image Inference", _try_hf_inference_image, {**common, "models": qwen_inf}))
+    elif model_choice == "flux_2_dev":
+        # FLUX is used only when the user explicitly selects it.
         if other_hd_spaces:
-            stages.append(("HF FLUX.1-dev ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": other_hd_spaces}))
+            stages.append(("HF FLUX ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": other_hd_spaces}))
+        flux_inf = [m for m in all_inf_models if "flux" in m.lower()]
+        if flux_inf:
+            stages.append(("HF FLUX Inference", _try_hf_inference_image, {**common, "models": flux_inf}))
     else:
-        # Try HF Router Serverless Inference (FLUX.1-dev -> Qwen-Image -> SD 3.5 -> SDXL) first, then ZeroGPU Spaces.
-        if high_detail_inf:
-            stages.append(("HF Router Serverless Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
-        hd_spaces = [*qwen_spaces, *other_hd_spaces] if model_choice != "flux_2_dev" else [*other_hd_spaces, *qwen_spaces]
-        if hd_spaces:
-            stages.append(("HF High-Detail ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": hd_spaces}))
+        # Auto prioritizes Qwen-Image-2512 ZeroGPU and Qwen inference.
+        # It does not silently fall back to portrait-prone FLUX or unsupported SD 3.5 Router models.
+        qwen_inf = [m for m in all_inf_models if "qwen" in m.lower()]
+        if qwen_spaces:
+            stages.append(("Qwen ZeroGPU (preferred)", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
+        if qwen_inf:
+            stages.append(("Qwen Image Inference", _try_hf_inference_image, {**common, "models": qwen_inf}))
 
     errors: list[str] = []
     for idx, (stage_label, fn, kwargs) in enumerate(stages):
