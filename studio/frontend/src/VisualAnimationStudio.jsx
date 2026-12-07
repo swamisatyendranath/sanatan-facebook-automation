@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Browser } from "@capacitor/browser";
 import {
   CAMERA_MOTION_OPTIONS,
   IMAGE_ASPECT_RATIOS,
@@ -449,22 +448,19 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         </div>
         <p className="muted-copy">ChatGPT को इस workspace में खोलने का प्रयास करें। अगर browser सुरक्षा के कारण embedded login उपलब्ध न हो, तो Open ChatGPT दबाकर उसी account में login करें।</p>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0" }}>
-          <button className="primary-btn" type="button" onClick={async () => { try { await Browser.open({ url: "https://chatgpt.com/", presentationStyle: "popover" }); } catch { window.open("https://chatgpt.com/", "_blank", "noopener,noreferrer"); } }}>Open ChatGPT in Browser <span aria-hidden="true">↗</span></button>
+          <button className="primary-btn" type="button" onClick={() => window.open("https://chatgpt.com/", "_blank", "noopener,noreferrer")}>Open ChatGPT <span aria-hidden="true">↗</span></button>
           <label className="secondary-btn" style={{ cursor: "pointer" }}>
             <Upload size={14} /> IMPORT FROM CHATGPT
             <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={handleChatGPTImport} style={{ display: "none" }} />
           </label>
         </div>
-        <div style={{ border: "1px solid rgba(214,168,75,.28)", borderRadius: 12, overflow: "hidden", background: "#111" }}>
-          <iframe
-            title="ChatGPT Web Workspace"
-            src="https://chatgpt.com/"
-            style={{ display: "block", width: "100%", height: "min(72vh, 760px)", minHeight: 460, border: 0, background: "#111" }}
-            allow="clipboard-read; clipboard-write"
-            referrerPolicy="strict-origin-when-cross-origin"
-          />
+        <div style={{ border: "1px solid rgba(214,168,75,.28)", borderRadius: 12, padding: 22, background: "linear-gradient(145deg, #17130d, #101114)", textAlign: "center" }}>
+          <div style={{ fontSize: 34, marginBottom: 10 }}>✦</div>
+          <strong style={{ display: "block", fontSize: 18, marginBottom: 8 }}>Your dedicated ChatGPT workspace</strong>
+          <p className="muted-copy" style={{ maxWidth: 620, margin: "0 auto 16px" }}>Secure ChatGPT sign-in opens in its own browser tab. After creating an image, return here and import it directly into your Studio Gallery.</p>
+          <button className="primary-btn" type="button" onClick={() => window.open("https://chatgpt.com/", "_blank", "noopener,noreferrer")}>Continue to ChatGPT <span aria-hidden="true">↗</span></button>
         </div>
-        <p className="muted-copy" style={{ marginTop: 10 }}>अगर ChatGPT iframe में load न हो या login न खुले, यह ChatGPT की सुरक्षा नीति है—ऊपर Open ChatGPT link इस्तेमाल करें। डाउनलोड की हुई image को Import From ChatGPT से Gallery में सुरक्षित करें।</p>
+        <p className="muted-copy" style={{ marginTop: 10 }}>ChatGPT sign-in cannot be embedded inside this web app because ChatGPT blocks third-party frames. This dedicated panel keeps the ChatGPT workflow and image import together in Studio.</p>
       </div>
       <div className="page-heading">
         <div className="eyebrow"><span /> STANDALONE VISUAL &amp; MOTION ENGINE</div>
