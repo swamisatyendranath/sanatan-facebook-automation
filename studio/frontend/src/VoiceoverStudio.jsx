@@ -429,7 +429,7 @@ export default function VoiceoverStudio() {
         {voices.filter(([name])=>(gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
       <label className="field-label">VOICE PERSONA · NATURAL CHARACTER</label>
-      <select className="text-input" value={voicePersona} onChange={e=>setVoicePersona(e.target.value)}>
+      <select className="text-input" value={voicePersona} onChange={e=>{const p=e.target.value;setVoicePersona(p);if(p==="baby_girl"){setGender("Female");setVoice("Gacrux");setVoicePreviewUrl("");setVoicePreviewName("");}else if(p==="baby_boy"){setGender("Male");setVoice("Charon");setVoicePreviewUrl("");setVoicePreviewName("");}}}>
         <option value="natural">Natural voice · no character processing</option>
         <option value="baby_boy">Baby boy · young, playful, naturally spoken</option>
         <option value="baby_girl">Baby girl · sweet, lively, naturally spoken</option>
@@ -439,7 +439,7 @@ export default function VoiceoverStudio() {
         <option value="elder">Elder storyteller · warm, aged, measured</option>
         <option value="friendly_adult">Friendly adult · relaxed conversational</option>
       </select>
-      <p className="voice-hint">These are performance directions for the TTS model, not pitch-shift filters. Actual voice character depends on the selected Gemini voice and model.</p>
+      <p className="voice-hint"><strong>Important:</strong> Voice character and voice effect are two separate steps. For a baby-girl attempt, choose “Baby girl” here (it automatically selects the female-sounding Gacrux voice), then preview it. For baby boy, choose “Baby boy” (Charon). Gemini may still produce a youthful/adult-sounding voice; this is a performance direction, not a guaranteed child voice.</p>
       <div className="voice-character-library">
         <div className="voice-section-title"><Sparkles size={16}/><strong>VOICE CHARACTER LIBRARY</strong></div>
         <p className="voice-hint">Save a complete character setup on this device and reuse it in future stories. This stores voice settings, not an audio recording or a cloned person's voice.</p>
@@ -478,10 +478,15 @@ export default function VoiceoverStudio() {
         <div className="voice-section-title"><Sparkles size={17}/><strong>04 · Character Voice Effects</strong></div>
         {!audioUrl&&<p className="clone-intro">Generate a voice-over first. Character effects will be ready here as soon as the original audio is created.</p>}
         <p className="clone-intro">Apply local audio effects in your browser. No extra API call, no paid service and no additional TTS quota.</p>
-        <label className="field-label">CHOOSE CHARACTER SOUND</label>
+        <div className="voice-section-title"><strong>Step 2 · Optional audio filter</strong></div>
+        <p className="clone-intro"><strong>Important:</strong> These are effects applied after narration is generated. They do not change Charon into a real girl/boy speaker. “Girl/Boy” here only shifts pitch slightly. To choose the actual Gemini speaker, use Voice character and Voice persona above.</p>
+        <label className="field-label">CHOOSE AUDIO EFFECT</label>
         <select className="text-input" value={effectPreset} onChange={e=>setEffectPreset(e.target.value)}>
-          <optgroup label="Character voices">
-            <option value="girl_voice">Girl voice</option><option value="boy_voice">Boy voice</option><option value="kid">Kid</option><option value="child">Child voice</option><option value="chipmunk">Chipmunk</option><option value="bee">Bee</option><option value="deep">Deep powerful voice</option><option value="sage">Elderly sage</option>
+          <optgroup label="Pitch filters · not AI character voices">
+            <option value="girl_voice">Pitch up · feminine tint</option><option value="boy_voice">Pitch slightly up · youthful tint</option><option value="kid">Higher pitch · cartoonish</option><option value="child">Child-like pitch filter</option><option value="chipmunk">Chipmunk · very high pitch</option><option value="bee">Bee · buzzy pitch</option>
+          </optgroup>
+          <optgroup label="Voice tone">
+            <option value="deep">Deep powerful voice</option><option value="sage">Elderly sage tone</option>
           </optgroup>
           <optgroup label="Voice transformations">
             <option value="telephone">Telephone</option><option value="helium">Helium</option><option value="hexafluoride">Hexa Fluoride</option><option value="underwater">Under water</option><option value="radio">Radio</option>
@@ -546,8 +551,11 @@ export default function VoiceoverStudio() {
           <div className="voice-section-title"><Sparkles size={17}/><strong>Character effects for your cloned voice</strong></div>
           <label className="field-label">USE THE SELECTED CHARACTER SOUND</label>
           <select className="text-input" value={effectPreset} onChange={e=>setEffectPreset(e.target.value)}>
-            <optgroup label="Character voices">
-              <option value="girl_voice">Girl voice</option><option value="boy_voice">Boy voice</option><option value="kid">Kid</option><option value="child">Child voice</option><option value="chipmunk">Chipmunk</option><option value="bee">Bee</option><option value="deep">Deep powerful voice</option><option value="sage">Elderly sage</option>
+            <optgroup label="Pitch filters · not AI character voices">
+              <option value="girl_voice">Pitch up · feminine tint</option><option value="boy_voice">Pitch slightly up · youthful tint</option><option value="kid">Higher pitch · cartoonish</option><option value="child">Child-like pitch filter</option><option value="chipmunk">Chipmunk · very high pitch</option><option value="bee">Bee · buzzy pitch</option>
+            </optgroup>
+            <optgroup label="Voice tone">
+              <option value="deep">Deep powerful voice</option><option value="sage">Elderly sage</option>
             </optgroup>
             <optgroup label="Voice transformations">
               <option value="telephone">Telephone</option><option value="helium">Helium</option><option value="hexafluoride">Hexa Fluoride</option><option value="underwater">Under water</option><option value="radio">Radio</option>
