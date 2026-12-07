@@ -1084,6 +1084,54 @@ class VoiceoverRequest(BaseModel):
     accent: Literal["Indian Hindi", "Neutral Hindi"] = "Indian Hindi"
 
 
+def _nvidia_nim_api_keys() -> list[str]:
+    """Read configured NVIDIA NIM keys without ever exposing their values."""
+    keys: list[str] = []
+    for raw in (os.getenv("NVIDIA_API_KEYS", ""), os.getenv("NVIDIA_API_KEY", "")):
+        for item in re.split(r"[,;\\s]+", raw.strip()):
+            key = item.strip()
+            if key and key not in keys:
+                keys.append(key)
+    return keys
+
+
+NVIDIA_MAGPIE_TTS_URL = "https://877104f7-e885-42b9-8de8-f6e4c6303969.invocation.api.nvcf.nvidia.com"
+
+
+@app.get("/api/voiceover/nvidia/voices")
+async def list_nvidia_magpie_voices() -> dict:
+    """Verify configured NVIDIA NIM credentials and return Magpie's real voice catalog."""
+    keys = _nvidia_nim_api_keys()
+    if not keys:
+        raise HTTPException(status_code=503, detail="No NVIDIA NIM key is configured. Add NVIDIA_API_KEYS in Render.")
+    failures = []
+    async with httpx.AsyncClient(timeout=35.0) as client:
+        for index, key in enumerate(keys, start=1):
+            try:
+                response = await client.get(
+                    f"{NVIDIA_MAGPIE_TTS_URL}/v1/audio/list_voices",
+                    headers={"Authorization": f"Bearer {key}"},
+                )
+                if response.status_code == 200:
+                    catalog = response.json()
+                    return {
+                        "provider": "NVIDIA Magpie TTS",
+                        "authenticated": True,
+                        "configured_key_count": len(keys),
+                        "working_key_slot": index,
+                        "catalog": catalog,
+                    }
+                failures.append(f"key slot {index}: HTTP {response.status_code}")
+                if response.status_code not in (401, 403, 429):
+                    break
+            except httpx.HTTPError as exc:
+                failures.append(f"key slot {index}: {type(exc).__name__}")
+    raise HTTPException(
+        status_code=502,
+        detail="NVIDIA Magpie voice catalog could not be loaded (" + "; ".join(failures) + "). Check key access to this NIM model.",
+    )
+
+
 @app.post("/api/voiceover/gemini")
 async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dict:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
