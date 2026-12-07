@@ -14,6 +14,13 @@ function audioFileStamp() {
   const d=new Date();
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}-${String(d.getMinutes()).padStart(2,"0")}-${String(d.getSeconds()).padStart(2,"0")}`;
 }
+function nvidiaVoiceGender(name) {
+  const parts=String(name||"").toLowerCase().split(/[.\\-_]/);
+  if(parts.includes("female"))return "Female";
+  if(parts.includes("male"))return "Male";
+  return "Unknown";
+}
+
 const voices = [
   ["Zephyr","Bright · clear"],["Puck","Upbeat · lively"],["Charon","Informative · deep"],["Kore","Firm · confident"],
   ["Fenrir","Excitable · energetic"],["Leda","Youthful · warm"],["Orus","Firm · steady"],["Aoede","Breezy · expressive"],
@@ -451,10 +458,10 @@ export default function VoiceoverStudio() {
         <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>{setLanguage(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");setMessage("");}}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
         <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);if(g==="Male")setVoice("Charon");else if(g==="Female")setVoice("Gacrux");}}><option value="None">Auto / None — don't filter by gender</option><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
       </div>
-      {voiceProvider==="nvidia"&&<p className="voice-hint">{nvidiaVoiceStatus||"NVIDIA voice catalog has not loaded yet."} Full provider catalog is shown below; each option includes its language code. Choose a voice matching your narration language for the best result.</p>}
+      {voiceProvider==="nvidia"&&<p className="voice-hint">{nvidiaVoiceStatus||"NVIDIA voice catalog has not loaded yet."} Male/Female filters apply only when NVIDIA explicitly labels a voice gender; otherwise all voices remain visible rather than guessing.</p>}
       <label className="field-label">{voiceProvider==="nvidia"?"NVIDIA MAGPIE VOICE ID":"VOICE CHARACTER ("+(gender==="None"?"ALL SPEAKERS":gender.toUpperCase()+"-SOUNDING OPTIONS")+")"}</label>
       <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
-        {voiceProvider==="nvidia"?nvidiaVoices.map(item=><option key={item.name} value={item.name}>{item.speaker} · {item.emotion} · {item.locale.toUpperCase()}</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
+        {voiceProvider==="nvidia"?(gender==="None"||!nvidiaVoices.some(item=>nvidiaVoiceGender(item.name)!=="Unknown")?nvidiaVoices:nvidiaVoices.filter(item=>nvidiaVoiceGender(item.name)===gender)).map(item=><option key={item.name} value={item.name}>{item.speaker} · {item.emotion} · {item.locale.toUpperCase()}{nvidiaVoiceGender(item.name)==="Unknown"?" · gender not specified":""}</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
       <>
         <label className="field-label">VOICE PERSONA · CHARACTER STYLE {voiceProvider==="nvidia"?"(GEMINI ONLY)":""}</label>
