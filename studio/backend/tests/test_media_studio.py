@@ -166,11 +166,16 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("parameters", hf_attempts[3][2])
         self.assertEqual(list(hf_attempts[4][2].keys()), ["inputs"])
 
-        # 3. auto_best runs HF first; when all serverless HF Inference fails, tries HF ZeroGPU Space BEFORE Cloudflare
-        def fake_hf_404_post(url, headers=None, data=None, files=None, timeout=None, json=None):
+        # 3. auto_best runs Qwen ZeroGPU first; when Qwen fails, tries FLUX.1-dev -> SD 3.5 -> FLUX.1-schnell (last resort) BEFORE Cloudflare
+        hf_stage_models = []
+
+        def fake_hd_before_schnell(url, headers=None, data=None, files=None, timeout=None, json=None):
             if "api.cloudflare.com" in url:
-                raise AssertionError("Cloudflare should not run before HF ZeroGPU Space succeeds")
-            return _FakeHttpxResponse(status_code=404, text="Model not served on hf-inference")
+                raise AssertionError("Cloudflare should not run before HF Schnell last resort")
+            hf_stage_models.append(url.rsplit("/", 1)[-1])
+            if "FLUX.1-schnell" in url:
+                return _FakeHttpxResponse(status_code=200, content=fake_png, headers={"content-type": "image/png"})
+            return _FakeHttpxResponse(status_code=503, text="Model loading")
 
         with patch.dict(
             os.environ,
@@ -178,29 +183,27 @@ class MediaStudioUnitTests(unittest.TestCase):
                 "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
                 "CLOUDFLARE_API_TOKEN": "cf_tok",
                 "HF_TOKENS": "hf_1,hf_2",
+                "HF_IMAGE_MODELS": "",
             },
             clear=False,
         ):
-            with patch("app.media_studio.httpx.post", side_effect=fake_hf_404_post):
+            with patch("app.media_studio.httpx.post", side_effect=fake_hd_before_schnell):
                 with patch(
                     "app.media_studio._try_hf_space_image",
-                    return_value={
-                        "image_base64": "data:image/png;base64," + base64.b64encode(fake_png).decode("ascii"),
-                        "provider": "Hugging Face ZeroGPU",
-                        "model": "Qwen/Qwen-Image-2512",
-                        "fallback_used": True,
-                    },
+                    side_effect=RuntimeError("ZeroGPU busy"),
                 ) as mock_space:
-                    res_space = media_studio.generate_studio_image(
+                    res_schnell_last = media_studio.generate_studio_image(
                         prompt="Lord Shiva meditating at Mount Kailash",
                         aspect_ratio="9:16",
                         model_choice="auto_best",
                     )
 
-        mock_space.assert_called_once()
-        self.assertEqual(res_space["provider"], "Hugging Face ZeroGPU")
-        self.assertEqual(res_space["model"], "Qwen/Qwen-Image-2512")
-        self.assertTrue(res_space["fallback_used"])
+        self.assertGreaterEqual(mock_space.call_count, 2)
+        self.assertEqual(res_schnell_last["provider"], "Hugging Face Inference")
+        self.assertEqual(res_schnell_last["model"], "black-forest-labs/FLUX.1-schnell")
+        self.assertTrue(res_schnell_last["fallback_used"])
+        self.assertLess(hf_stage_models.index("FLUX.1-dev"), hf_stage_models.index("FLUX.1-schnell"))
+        self.assertLess(hf_stage_models.index("stable-diffusion-3.5-large"), hf_stage_models.index("FLUX.1-schnell"))
 
     def test_prompt_enhancer_uses_gemini_or_template_fallback(self):
         # 1. Gemini API path
@@ -354,22 +357,30 @@ class MediaStudioUnitTests(unittest.TestCase):
         fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\xcc" * 2048
         img_b64 = "data:image/png;base64," + base64.b64encode(fake_png).decode("ascii")
 
-        # 1. Verify verified free serverless HF image model pool + ZeroGPU Qwen priority routing
+        # 1. Verify high-detail HF image models + ZeroGPU Qwen priority ahead of FLUX.1-schnell
         with patch.dict(os.environ, {"HF_IMAGE_MODELS": "", "HF_IMAGE_SPACES": "", "HF_TOKENS": "hf_a,hf_b"}, clear=False):
             default_chain = media_studio.hf_image_models()
             self.assertEqual(
                 default_chain,
                 [
                     "black-forest-labs/FLUX.1-dev",
-                    "black-forest-labs/FLUX.1-schnell",
                     "stabilityai/stable-diffusion-3.5-large",
                     "stabilityai/stable-diffusion-xl-base-1.0",
+                    "black-forest-labs/FLUX.1-schnell",
                 ],
             )
-            self.assertEqual(media_studio.hf_image_spaces("qwen_image_2512")[0], "Qwen/Qwen-Image-2512")
+            self.assertEqual(
+                media_studio.hf_image_spaces("auto_best"),
+                [
+                    "Qwen/Qwen-Image-2512",
+                    "Qwen/Qwen-Image",
+                    "black-forest-labs/FLUX.1-dev",
+                    "black-forest-labs/FLUX.1-schnell",
+                ],
+            )
             self.assertEqual(
                 media_studio.hf_image_models("flux_2_dev")[:2],
-                ["black-forest-labs/FLUX.1-dev", "black-forest-labs/FLUX.1-schnell"],
+                ["black-forest-labs/FLUX.1-dev", "stabilityai/stable-diffusion-3.5-large"],
             )
 
             called_urls = []
@@ -378,29 +389,67 @@ class MediaStudioUnitTests(unittest.TestCase):
                 called_urls.append(url)
                 return _FakeHttpxResponse(status_code=200, content=fake_png, headers={"content-type": "image/png"})
 
-            with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "cf_acc", "CLOUDFLARE_API_TOKEN": "cf_tok"}, clear=False):
-                with patch(
-                    "app.media_studio._try_hf_space_image",
-                    return_value={
-                        "image_base64": img_b64,
-                        "provider": "Hugging Face ZeroGPU",
-                        "model": "Qwen/Qwen-Image-2512",
-                        "fallback_used": False,
-                    },
-                ) as mock_qwen_space:
-                    res_qwen = media_studio.generate_studio_image(
-                        prompt="Ganesha writing Mahabharata",
-                        model_choice="qwen_image_2512",
-                    )
-                with patch("app.media_studio.httpx.post", side_effect=fake_hf_direct):
-                    res_flux2 = media_studio.generate_studio_image(
-                        prompt="Kailash dawn",
-                        model_choice="flux_2_dev",
-                    )
-        mock_qwen_space.assert_called_once()
+            import tempfile
+
+            qwen_schema = {
+                "named_endpoints": {
+                    "/infer": {
+                        "parameters": [
+                            {"parameter_name": "prompt", "label": "Prompt", "component": "Textbox", "python_type": {"type": "str"}},
+                            {"parameter_name": "seed", "label": "Seed", "component": "Slider", "parameter_has_default": True, "parameter_default": 0, "python_type": {"type": "float"}},
+                            {"parameter_name": "randomize_seed", "label": "Randomize seed", "component": "Checkbox", "parameter_has_default": True, "parameter_default": True, "python_type": {"type": "bool"}},
+                            {"parameter_name": "aspect_ratio", "label": "Aspect ratio (width:height)", "component": "Radio", "parameter_has_default": True, "parameter_default": "16:9", "type": {"enum": ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]}},
+                            {"parameter_name": "guidance_scale", "label": "Guidance scale", "component": "Slider", "parameter_has_default": True, "parameter_default": 4.0, "python_type": {"type": "float"}},
+                            {"parameter_name": "num_inference_steps", "label": "Number of inference steps", "component": "Slider", "parameter_has_default": True, "parameter_default": 50, "python_type": {"type": "float"}},
+                            {"parameter_name": "prompt_enhance", "label": "Prompt Enhance", "component": "Checkbox", "parameter_has_default": True, "parameter_default": True, "python_type": {"type": "bool"}},
+                        ]
+                    }
+                }
+            }
+            qwen_submits = []
+            with tempfile.TemporaryDirectory() as qtmp:
+                out_qwen_png = Path(qtmp) / "qwen_out.png"
+                out_qwen_png.write_bytes(fake_png)
+
+                class FakeQwenClient:
+                    def __init__(self, space_id="", token=None):
+                        self.space_id = space_id
+
+                    def view_api(self, return_format="dict"):
+                        return qwen_schema
+
+                    def submit(self, *args, api_name=None):
+                        qwen_submits.append((self.space_id, api_name, args))
+                        return SimpleNamespace(done=lambda: True, result=lambda timeout=None: (str(out_qwen_png), 42))
+
+                    def close(self):
+                        pass
+
+                with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "cf_acc", "CLOUDFLARE_API_TOKEN": "cf_tok"}, clear=False):
+                    with patch(
+                        "app.media_studio.create_gradio_client",
+                        side_effect=lambda space_id, hf_token=None: FakeQwenClient(space_id, hf_token),
+                    ):
+                        res_qwen = media_studio.generate_studio_image(
+                            prompt="Ganesha writing Mahabharata",
+                            aspect_ratio="4:5",
+                            seed=108,
+                            model_choice="auto_best",
+                        )
+                    with patch("app.media_studio.httpx.post", side_effect=fake_hf_direct):
+                        res_flux2 = media_studio.generate_studio_image(
+                            prompt="Kailash dawn",
+                            model_choice="flux_2_dev",
+                        )
         self.assertEqual(res_qwen["model"], "Qwen/Qwen-Image-2512")
         self.assertEqual(res_qwen["provider"], "Hugging Face ZeroGPU")
         self.assertFalse(res_qwen["fallback_used"])
+        self.assertEqual(qwen_submits[0][0], "Qwen/Qwen-Image-2512")
+        self.assertEqual(qwen_submits[0][1], "/infer")
+        self.assertIn("Ganesha writing Mahabharata", qwen_submits[0][2][0])
+        self.assertEqual(qwen_submits[0][2][3], "3:4")
+        self.assertLessEqual(qwen_submits[0][2][5], 28)
+        self.assertIs(qwen_submits[0][2][6], False)
         self.assertEqual(res_flux2["model"], "black-forest-labs/FLUX.1-dev")
         self.assertFalse(res_flux2["fallback_used"])
         self.assertIn("black-forest-labs/FLUX.1-dev", called_urls[0])
