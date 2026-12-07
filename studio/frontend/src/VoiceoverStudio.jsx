@@ -126,6 +126,9 @@ export default function VoiceoverStudio() {
   const [language,setLanguage]=useState("Hindi");
   const [gender,setGender]=useState("None");
   const [voice,setVoice]=useState("Charon");
+  const [voiceProvider,setVoiceProvider]=useState("gemini");
+  const [nvidiaVoices,setNvidiaVoices]=useState([]);
+  const [nvidiaVoiceStatus,setNvidiaVoiceStatus]=useState("");
   const [voicePersona,setVoicePersona]=useState("natural");
   const [savedCharacterProfiles,setSavedCharacterProfiles]=useState([]);
   const [characterProfileName,setCharacterProfileName]=useState("");
@@ -172,6 +175,20 @@ export default function VoiceoverStudio() {
   const [accessInput,setAccessInput]=useState("");
   const [accessUnlocked,setAccessUnlocked]=useState(false);
   const [accessStorageReady,setAccessStorageReady]=useState(false);
+
+  useEffect(()=>{
+    if(voiceProvider!=="nvidia")return;
+    let active=true;
+    setNvidiaVoiceStatus("Loading NVIDIA Magpie voice catalog…");
+    studioFetch(API+"/api/voiceover/nvidia/voices")
+      .then(async response=>{const data=await response.json();if(!response.ok)throw new Error(data.detail||"Could not load NVIDIA voices.");
+        const catalog=data.catalog||{};
+        const found=Object.entries(catalog).flatMap(([locale,entry])=>(entry?.voices||[]).map(name=>({name,locale})));
+        if(!found.length)throw new Error("NVIDIA returned an empty voice catalog.");
+        if(active){setNvidiaVoices(found);setVoice(current=>found.some(v=>v.name===current)?current:(found.find(v=>v.locale==="hi-IN")||found[0]).name);setNvidiaVoiceStatus(found.length+" live Magpie voices loaded.");}
+      }).catch(error=>{if(active)setNvidiaVoiceStatus(error.message||"NVIDIA voice catalog unavailable.");});
+    return ()=>{active=false;};
+  },[voiceProvider]);
 
   useEffect(()=>{
     try {
@@ -368,7 +385,7 @@ export default function VoiceoverStudio() {
         English:"Welcome to Sanatan Decoded. Let us explore a timeless story with clarity, warmth and understanding.",
         Hinglish:"Namaskar. Aaj hum Sanatan parampara ke ek rochak aur gyaanvardhak vishay ko samjhenge."
       };
-      const response=await studioFetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:samples[language]||samples.Hindi,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
+      const response=await studioFetch(API+(voiceProvider==="nvidia"?"/api/voiceover/nvidia":"/api/voiceover/gemini"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(voiceProvider==="nvidia"?{text:samples[language]||samples.Hindi,language,voice}:{text:samples[language]||samples.Hindi,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
       const data=await response.json();
       if(!response.ok)throw new Error(data.detail||"Could not preview this voice.");
       if(!data.audio_data)throw new Error("Voice preview returned no audio.");
@@ -381,11 +398,11 @@ export default function VoiceoverStudio() {
     if(!textValue.trim()) return;
     setBusy(true);setError("");setMessage("");setAudioUrl("");setEffectError("");if(effectAudioUrl)URL.revokeObjectURL(effectAudioUrl);setEffectAudioUrl("");
     try{
-      const response=await studioFetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:textValue,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
+      const response=await studioFetch(API+(voiceProvider==="nvidia"?"/api/voiceover/nvidia":"/api/voiceover/gemini"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(voiceProvider==="nvidia"?{text:textValue,language,voice}:{text:textValue,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
       const data=await response.json();
       if(!response.ok) throw new Error(data.detail||"Voice generation failed.");
       setAudioUrl("data:"+data.mime_type+";base64,"+data.audio_data);
-      setMessage("Voice-over ready. Provider: Gemini TTS.");
+      setMessage("Voice-over ready. Provider: "+(data.provider||(voiceProvider==="nvidia"?"NVIDIA Magpie TTS":"Gemini TTS"))+".");
     }catch(e){setError(e.message||"Could not generate audio.");}
     finally{setBusy(false);}
   }
@@ -422,12 +439,14 @@ export default function VoiceoverStudio() {
         </div>
       </div>
       <div className="two-fields">
+        <div><label className="field-label">VOICE ENGINE</label><select className="text-input" value={voiceProvider} onChange={e=>{setVoiceProvider(e.target.value);setVoicePreviewUrl("");setAudioUrl("");setEffectAudioUrl("");}}><option value="gemini">Gemini TTS · current</option><option value="nvidia">NVIDIA Magpie TTS · live voice IDs</option></select></div>
         <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>setLanguage(e.target.value)}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
         <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);if(g==="Male")setVoice("Charon");else if(g==="Female")setVoice("Gacrux");}}><option value="None">Auto / None — don't filter by gender</option><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
       </div>
-      <label className="field-label">VOICE CHARACTER ({gender==="None"?"ALL SPEAKERS":gender.toUpperCase()+"-SOUNDING OPTIONS"})</label>
+      {voiceProvider==="nvidia"&&<p className="voice-hint">{nvidiaVoiceStatus||"NVIDIA voice catalog has not loaded yet."} These are real provider voice IDs, not pitch-shifted effects.</p>}
+      <label className="field-label">{voiceProvider==="nvidia"?"NVIDIA MAGPIE VOICE ID":"VOICE CHARACTER ("+(gender==="None"?"ALL SPEAKERS":gender.toUpperCase()+"-SOUNDING OPTIONS")+")"}</label>
       <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
-        {voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
+        {voiceProvider==="nvidia"?nvidiaVoices.map(item=><option key={item.name} value={item.name}>{item.locale} · {item.name}</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
       <label className="field-label">VOICE PERSONA · NATURAL CHARACTER</label>
       <select className="text-input" value={voicePersona} onChange={e=>{setVoicePersona(e.target.value);setGender("None");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>
@@ -441,7 +460,7 @@ export default function VoiceoverStudio() {
         <option value="rakshas">Rakshas · deep, rough, powerful, intelligible</option>
         <option value="friendly_adult">Friendly adult · relaxed conversational</option>
       </select>
-      <p className="voice-hint"><strong>Character voice modes:</strong> Baby Girl, Baby Boy, Elderly Man and Rakshas use a dedicated designed voice when configured. Until then, Gemini will attempt an experimental prompt-directed performance using the selected speaker; this is not a separate stored voice and may not fully change vocal identity. Natural voices remain unchanged. No paid voice creation is triggered.</p>
+      {voiceProvider==="gemini"&&<p className="voice-hint"><strong>Character voice modes:</strong> Baby Girl, Baby Boy, Elderly Man and Rakshas use a dedicated designed voice when configured. Until then, Gemini will attempt an experimental prompt-directed performance using the selected speaker; this is not a separate stored voice and may not fully change vocal identity. Natural voices remain unchanged. No paid voice creation is triggered.</p>}
       <div className="voice-character-library">
         <div className="voice-section-title"><Sparkles size={16}/><strong>VOICE CHARACTER LIBRARY</strong></div>
         <p className="voice-hint">Save a complete character setup on this device and reuse it in future stories. This stores voice settings, not an audio recording or a cloned person's voice.</p>
@@ -460,7 +479,7 @@ export default function VoiceoverStudio() {
       </div>
       <div className="voice-preview-actions">
         <button className="secondary-btn voice-preview-btn" type="button" onClick={previewSelectedVoice} disabled={voicePreviewBusy}>{voicePreviewBusy?<LoaderCircle className="spin" size={15}/>:<Play size={15}/>} {voicePreviewBusy?"Creating preview…":"Preview selected voice"}</button>
-        <span>Short sample · Uses Gemini quota</span>
+        <span>{voiceProvider==="nvidia"?"Short sample · NVIDIA API quota may apply":"Short sample · Uses Gemini quota"}</span>
       </div>
       {voicePreviewUrl&&<div className="voice-preview-player"><strong>{voicePreviewName} · Voice sample</strong><audio controls src={voicePreviewUrl} preload="metadata"/></div>}
       <div className="two-fields">
