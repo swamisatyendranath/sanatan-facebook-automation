@@ -325,6 +325,46 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     link.remove();
   }
 
+  async function handleChatGPTImport(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!/^image\\/(png|jpeg|webp|gif)$/i.test(file.type)) {
+      setImageError("Please choose a PNG, JPG, WEBP or GIF image.");
+      return;
+    }
+    setImageError("");
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const now = new Date();
+      const pad = value => String(value).padStart(2, "0");
+      const dateFolder = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const timeStamp = `${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+      const extension = file.name.split(".").pop()?.toLowerCase() || "png";
+      const record = {
+        id: `chatgpt-${now.getTime()}`,
+        dataUrl,
+        prompt: "Imported from ChatGPT",
+        stylePreset: "chatgpt_import",
+        aspectRatio: "original",
+        provider: "ChatGPT (manual import)",
+        model: "Downloaded image",
+        imageSize: `${file.type || "image"} · ${Math.round(file.size / 1024)} KB`,
+        sourceFileName: file.name,
+        folderDate,
+        fileName: `${timeStamp}_chatgpt-image.${extension}`,
+        createdAt: now.getTime(),
+      };
+      await persistGalleryItem(record);
+      setGallery(curr => [record, ...curr].slice(0, 24));
+      setActiveImage(record);
+      setAnimSourceUrl(dataUrl);
+      setAnimError("");
+    } catch (err) {
+      setImageError(err.message || "Could not import this ChatGPT image.");
+    }
+  }
+
   async function handleAnimSourceUpload(event) {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -401,6 +441,30 @@ export default function VisualAnimationStudio({ mediaStatus }) {
 
   return (
     <section className="content visual-studio-page">
+      <div className="form-panel" style={{ marginBottom: 22 }}>
+        <div className="voice-section-title">
+          <Sparkles size={18} />
+          <strong>GENERATE WITH GPT — ChatGPT Web Workspace</strong>
+        </div>
+        <p className="muted-copy">ChatGPT को इस workspace में खोलने का प्रयास करें। अगर browser सुरक्षा के कारण embedded login उपलब्ध न हो, तो Open ChatGPT दबाकर उसी account में login करें।</p>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0" }}>
+          <a className="primary-btn" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Open ChatGPT <span aria-hidden="true">↗</span></a>
+          <label className="secondary-btn" style={{ cursor: "pointer" }}>
+            <Upload size={14} /> IMPORT FROM CHATGPT
+            <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={handleChatGPTImport} style={{ display: "none" }} />
+          </label>
+        </div>
+        <div style={{ border: "1px solid rgba(214,168,75,.28)", borderRadius: 12, overflow: "hidden", background: "#111" }}>
+          <iframe
+            title="ChatGPT Web Workspace"
+            src="https://chatgpt.com/"
+            style={{ display: "block", width: "100%", height: "min(72vh, 760px)", minHeight: 460, border: 0, background: "#111" }}
+            allow="clipboard-read; clipboard-write"
+            referrerPolicy="strict-origin-when-cross-origin"
+          />
+        </div>
+        <p className="muted-copy" style={{ marginTop: 10 }}>अगर ChatGPT iframe में load न हो या login न खुले, यह ChatGPT की सुरक्षा नीति है—ऊपर Open ChatGPT link इस्तेमाल करें। डाउनलोड की हुई image को Import From ChatGPT से Gallery में सुरक्षित करें।</p>
+      </div>
       <div className="page-heading">
         <div className="eyebrow"><span /> STANDALONE VISUAL &amp; MOTION ENGINE</div>
         <h1>Visual &amp; <em>Animation Studio.</em></h1>
