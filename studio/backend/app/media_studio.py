@@ -1706,12 +1706,17 @@ def generate_studio_image(
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
         pipeline.append(("Pollinations AI", _run_pollinations))
     elif choice == "qwen_image_2512":
-        # Try the selected Qwen model across all configured HF accounts first.
-        # If every HF account/ZeroGPU attempt fails, use NVIDIA FLUX as an explicit
-        # provider fallback rather than leaving the user with a hard failure.
+        # Try the selected Qwen model first, but never make its ZeroGPU quota a
+        # single point of failure. If HF quota is exhausted, continue through
+        # independent providers; NVIDIA output is validated and rejected if black.
         pipeline = [("Hugging Face Qwen Image 2512", _run_hf)]
         if nvidia_ready:
             pipeline.append(("NVIDIA NIM fallback (FLUX)", _run_nvidia))
+        if cf_ready:
+            pipeline.append(("Cloudflare Workers AI fallback", _run_cloudflare))
+        if gemini_ready:
+            pipeline.append(("Google Gemini / Imagen fallback", _run_gemini))
+        pipeline.append(("Pollinations AI fallback", _run_pollinations))
     elif choice in ("flux_2_dev", "flux_1_schnell"):
         pipeline = [("Hugging Face", _run_hf)]
         if nvidia_ready:
