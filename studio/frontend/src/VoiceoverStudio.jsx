@@ -54,8 +54,8 @@ async function renderVoiceEffect(dataUrl,preset,intensity=1) {
     const settings={
       clean:{cents:0,filter:"peaking",freq:180,db:0,echo:0,reverb:0,drive:0},
       deep:{cents:-420,filter:"lowshelf",freq:220,db:6,echo:0.02,reverb:0.02,drive:0},
-      child:{cents:520,filter:"highshelf",freq:2400,db:4,echo:0,reverb:0,drive:0},
-      sage:{cents:-170,filter:"peaking",freq:300,db:2,echo:0.13,reverb:0.16,drive:0},
+      child:{cents:0,filter:"peaking",freq:2600,db:1,echo:0,reverb:0,drive:0},
+      sage:{cents:0,filter:"peaking",freq:260,db:1.5,echo:0,reverb:0,drive:0},
       demon:{cents:-650,filter:"lowshelf",freq:170,db:8,echo:0.26,reverb:0.22,drive:0.22},
       divine:{cents:0,filter:"highshelf",freq:3800,db:2,echo:0.32,reverb:0.38,drive:0}
     };
@@ -103,6 +103,7 @@ export default function VoiceoverStudio() {
   const [language,setLanguage]=useState("Hindi");
   const [gender,setGender]=useState("Male");
   const [voice,setVoice]=useState("Charon");
+  const [voicePersona,setVoicePersona]=useState("natural");
   const [delivery,setDelivery]=useState("documentary");
   const [pace,setPace]=useState("measured");
   const [emotion,setEmotion]=useState("warm");
@@ -308,7 +309,7 @@ export default function VoiceoverStudio() {
         English:"Welcome to Sanatan Decoded. Let us explore a timeless story with clarity, warmth and understanding.",
         Hinglish:"Namaskar. Aaj hum Sanatan parampara ke ek rochak aur gyaanvardhak vishay ko samjhenge."
       };
-      const response=await studioFetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:samples[language]||samples.Hindi,language,voice,delivery_style:delivery,pace,emotion,accent})});
+      const response=await studioFetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:samples[language]||samples.Hindi,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
       const data=await response.json();
       if(!response.ok)throw new Error(data.detail||"Could not preview this voice.");
       if(!data.audio_data)throw new Error("Voice preview returned no audio.");
@@ -321,7 +322,7 @@ export default function VoiceoverStudio() {
     if(!textValue.trim()) return;
     setBusy(true);setError("");setMessage("");setAudioUrl("");
     try{
-      const response=await studioFetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:textValue,language,voice,delivery_style:delivery,pace,emotion,accent})});
+      const response=await studioFetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:textValue,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
       const data=await response.json();
       if(!response.ok) throw new Error(data.detail||"Voice generation failed.");
       setAudioUrl("data:"+data.mime_type+";base64,"+data.audio_data);
@@ -368,6 +369,18 @@ export default function VoiceoverStudio() {
       <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
         {voices.filter(([name])=>(gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
+      <label className="field-label">VOICE PERSONA · NATURAL CHARACTER</label>
+      <select className="text-input" value={voicePersona} onChange={e=>setVoicePersona(e.target.value)}>
+        <option value="natural">Natural voice · no character processing</option>
+        <option value="baby_boy">Baby boy · young, playful, naturally spoken</option>
+        <option value="baby_girl">Baby girl · sweet, lively, naturally spoken</option>
+        <option value="child">Child narrator · curious, clear, expressive</option>
+        <option value="whisper">Whisper · very soft, close-mic, no echo</option>
+        <option value="rishi">Rishi / sage · mature, calm, resonant, natural</option>
+        <option value="elder">Elder storyteller · warm, aged, measured</option>
+        <option value="friendly_adult">Friendly adult · relaxed conversational</option>
+      </select>
+      <p className="voice-hint">These are performance directions for the TTS model, not pitch-shift filters. Actual voice character depends on the selected Gemini voice and model.</p>
       <div className="voice-preview-actions">
         <button className="secondary-btn voice-preview-btn" type="button" onClick={previewSelectedVoice} disabled={voicePreviewBusy}>{voicePreviewBusy?<LoaderCircle className="spin" size={15}/>:<Play size={15}/>} {voicePreviewBusy?"Creating preview…":"Preview selected voice"}</button>
         <span>Short sample · Uses Gemini quota</span>
