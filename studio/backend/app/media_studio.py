@@ -44,8 +44,8 @@ DEFAULT_GEMINI_ENHANCE_MODELS = (
     "gemini-2.5-flash",
 )
 DEFAULT_POLLINATIONS_IMAGE_MODELS = (
-    "flux",
     "gptimage",
+    "flux",
 )
 DEFAULT_HF_HIGH_DETAIL_MODELS = (
     "black-forest-labs/FLUX.1-dev",
@@ -765,34 +765,24 @@ def _pollinations_image_models() -> list[str]:
     return list(DEFAULT_POLLINATIONS_IMAGE_MODELS)
 
 
-_MALE_DEITY_PATTERN = re.compile(
-    r"\b(?:shiva|mahadev|bholenath|shankar|rudra|rama?|shri\s+ram|krishna|kanha|govinda|"
-    r"hanuman|bajrangbali|ganesh|ganesha|ganpati|vishnu|narayan|brahma|kartikeya|murugan|surya|indra)\b",
-    re.IGNORECASE,
-)
-_FEMALE_DEITY_PATTERN = re.compile(
-    r"\b(?:durga|kali|lakshmi|saraswati|parvati|sita|radha|devi|goddess|maa)\b",
-    re.IGNORECASE,
-)
-
-
-def _apply_pollinations_deity_guardrails(full_prompt: str, merged_negative: str) -> tuple[str, str]:
-    """Append Indian deity iconography & anatomy guardrails for Pollinations without overriding female scenes."""
-    prompt_out = full_prompt
-    neg_items = [item.strip() for item in (merged_negative or "").split(",") if item.strip()]
-    if _MALE_DEITY_PATTERN.search(full_prompt or ""):
-        guard = "masculine Indian Hindu deity, traditional dhoti/tiger-skin attire, photorealistic Indian epic cinema, anatomically accurate"
-        if "masculine Indian Hindu deity" not in prompt_out:
-            prompt_out = f"{prompt_out}, {guard}"
-        male_neg = (
-            ["anime", "cartoon", "semi-realistic 3d doll", "deformed hands", "extra arms"]
-            if _FEMALE_DEITY_PATTERN.search(full_prompt or "")
-            else ["female", "woman", "girl", "anime", "cartoon", "semi-realistic 3d doll", "shirtless female", "deformed hands", "extra arms"]
-        )
-        for term in male_neg:
-            if term not in {x.lower() for x in neg_items}:
-                neg_items.append(term)
-    return prompt_out, ", ".join(neg_items)
+def _summarize_pollinations_prompt(text: str, max_chars: int = 275) -> str:
+    """Keep Pollinations prompt concise and cleanly under 280 chars without mid-word truncation."""
+    cleaned = " ".join((text or "").split())
+    # Strip appended reference/watermark tail so URL carries the core visual scene cleanly.
+    core = re.split(r"\s+Style:\s+", cleaned, maxsplit=1)[0].strip() or cleaned
+    style_tail = ""
+    if " Style: " in cleaned:
+        after_style = cleaned.split(" Style: ", 1)[1].split(" No text,", 1)[0].strip()
+        first_clause = after_style.split(",", 1)[0].strip()
+        if first_clause and len(core) + len(first_clause) + 2 <= max_chars:
+            style_tail = f", {first_clause}"
+    candidate = f"{core}{style_tail}".strip()
+    if len(candidate) <= max_chars:
+        return candidate
+    if len(core) <= max_chars:
+        return core
+    clipped = core[:max_chars].rsplit(" ", 1)[0].rstrip(",;:- ")
+    return clipped or core[:max_chars]
 
 
 def _try_gemini_image(
@@ -940,20 +930,17 @@ def _try_gemini_image(
 def _try_pollinations_image(
     *,
     full_prompt: str,
-    merged_negative: str = "",
     width: int,
     height: int,
     seed: int | None,
     fallback_used: bool = True,
 ) -> dict[str, Any]:
-    """Generate image via zero-quota Pollinations AI with enhance=false, negative_prompt, and iconography guardrails."""
+    """Generate image via Pollinations AI (gptimage -> flux) with clean <280-char prompts and no negative_prompt params."""
     pol_w = max(512, (int(width) // 8) * 8)
     pol_h = max(512, (int(height) // 8) * 8)
     eff_seed = int(seed) if seed is not None else 108
-    guarded_prompt, guarded_neg = _apply_pollinations_deity_guardrails(full_prompt, merged_negative)
-    encoded_prompt = quote(guarded_prompt[:950], safe="")
-    encoded_neg = quote(guarded_neg[:300], safe="")
-    neg_qs = f"&negative_prompt={encoded_neg}" if encoded_neg else ""
+    short_prompt = _summarize_pollinations_prompt(full_prompt, max_chars=275)
+    encoded_prompt = quote(short_prompt, safe="")
     headers = {
         "Accept": "image/*",
         "User-Agent": (
@@ -962,22 +949,23 @@ def _try_pollinations_image(
         ),
     }
 
-    targets: list[tuple[str, str]] = []
-    for pol_model in _pollinations_image_models():
-        targets.append(
-            (
-                f"pollinations/{pol_model}",
-                f"https://gen.pollinations.ai/image/{encoded_prompt}"
-                f"?model={pol_model}&width={pol_w}&height={pol_h}&seed={eff_seed}&nologo=true&enhance=false{neg_qs}",
-            )
+    models = _pollinations_image_models()
+    targets: list[tuple[str, str]] = [
+        (
+            f"pollinations/{pol_model}",
+            f"https://gen.pollinations.ai/image/{encoded_prompt}"
+            f"?model={pol_model}&width={pol_w}&height={pol_h}&seed={eff_seed}&nologo=true",
         )
-        targets.append(
-            (
-                f"pollinations/{pol_model}",
-                f"https://image.pollinations.ai/prompt/{encoded_prompt}"
-                f"?width={pol_w}&height={pol_h}&seed={eff_seed}&model={pol_model}&nologo=true&enhance=false{neg_qs}",
-            )
+        for pol_model in models
+    ]
+    targets.extend(
+        (
+            f"pollinations/{pol_model}",
+            f"https://image.pollinations.ai/prompt/{encoded_prompt}"
+            f"?width={pol_w}&height={pol_h}&seed={eff_seed}&model={pol_model}&nologo=true",
         )
+        for pol_model in models
+    )
 
     errors: list[str] = []
     for model_label, url in targets:
@@ -1117,7 +1105,6 @@ def generate_studio_image(
     def _run_pollinations(is_fb: bool) -> dict[str, Any]:
         return _try_pollinations_image(
             full_prompt=full_prompt,
-            merged_negative=merged_neg,
             width=width,
             height=height,
             seed=seed,
