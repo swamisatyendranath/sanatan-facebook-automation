@@ -101,7 +101,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     "Lord Shiva seated calmly in deep meditation on snow-clad Mount Kailash at dawn, golden diya rays illuminating crescent moon and trishula beside him"
   );
   const [stylePreset, setStylePreset] = useState("photorealistic_mythology");
-  const [modelChoice, setModelChoice] = useState("auto_best");
+  const [modelChoice, setModelChoice] = useState("auto");
   const [aspectRatio, setAspectRatio] = useState("9:16");
   const [guidance, setGuidance] = useState(4.5);
   const [negativePrompt, setNegativePrompt] = useState("");
@@ -372,17 +372,14 @@ export default function VisualAnimationStudio({ mediaStatus }) {
             <div>
               <strong>
                 {mediaStatus.nvidia_configured
-                  ? "NVIDIA NIM FLUX.1-dev Primary"
-                  : mediaStatus.hf_tokens_configured
-                    ? "HF Router FLUX.1-dev Primary"
-                    : mediaStatus.gemini_image_configured
-                      ? "Google Gemini / Imagen Primary"
-                      : "Pollinations / Cloudflare Primary"}
-                {mediaStatus.cloudflare_configured ? " · Cloudflare Backup" : ""}
-                {mediaStatus.hf_tokens_count ? ` · ${mediaStatus.hf_tokens_count} HF Token Pool Ready` : ""}
+                  ? "NVIDIA NIM · FLUX.1-dev Primary"
+                  : mediaStatus.cloudflare_configured
+                    ? "Cloudflare · FLUX.2-dev Primary"
+                    : "Pollinations AI · GPTImage / FLUX Primary"}
+                {mediaStatus.cloudflare_configured && mediaStatus.nvidia_configured ? " · Cloudflare Backup" : ""}
               </strong>
               <span>
-                Fallback: {(mediaStatus.hf_image_models || []).join(" -> ")} · Animation: {mediaStatus.ai_video_model || "Wan 2.2"}
+                Chain: NVIDIA NIM FLUX.1-dev -&gt; Cloudflare FLUX.2-dev -&gt; Pollinations · Animation: {mediaStatus.ai_video_model || "LTX-2.5 / Wan 2.2"}
               </span>
             </div>
           </div>

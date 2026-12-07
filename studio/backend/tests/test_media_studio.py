@@ -120,15 +120,13 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(cf_calls[0][1]["seed"], "777")
         self.assertEqual(cf_calls[0][1]["guidance"], "6.0")
 
-        # 2. Cloudflare hits 429 quota -> automatic failover across HF_TOKENS pool + 422 parameter-strip retry
+        # 2. Explicit HF route (flux_2_dev) hits 429 quota across HF_TOKENS pool + 422 parameter-strip retry (20s timeout)
         hf_attempts = []
 
         def fake_failover_post(url, headers=None, data=None, files=None, timeout=None, json=None):
-            if "api.cloudflare.com" in url:
-                return _FakeHttpxResponse(status_code=429, text="Daily neuron limit reached")
             auth = (headers or {}).get("Authorization", "")
-            hf_attempts.append((url, auth, json))
-            # First two tokens hit 429 ZeroGPU/rate limit; 3rd token hits 422 with parameters, then succeeds with inputs-only
+            hf_attempts.append((url, auth, json, timeout))
+            # First two tokens hit 429 rate limit; 3rd token hits 422 with parameters, then succeeds with inputs-only
             if auth in ("Bearer hf_1", "Bearer hf_2"):
                 return _FakeHttpxResponse(status_code=429, text="Rate limit exceeded")
             if isinstance(json, dict) and "parameters" in json:
@@ -142,34 +140,35 @@ class MediaStudioUnitTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
+                "NVIDIA_API_KEYS": "",
+                "NVIDIA_API_KEY": "",
                 "GEMINI_API_KEY": "",
-                "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
-                "CLOUDFLARE_API_TOKEN": "cf_tok",
+                "CLOUDFLARE_ACCOUNT_ID": "",
+                "CLOUDFLARE_API_TOKEN": "",
                 "HF_TOKENS": "hf_1 hf_2;hf_3,hf_4\nhf_5",
-                "HF_IMAGE_MODELS": "black-forest-labs/FLUX.1-dev,stabilityai/stable-diffusion-xl-base-1.0",
+                "HF_IMAGE_MODELS": "black-forest-labs/FLUX.1-dev,stabilityai/stable-diffusion-3.5-large",
             },
             clear=False,
         ):
-            with patch("app.media_studio._try_pollinations_image", side_effect=RuntimeError("Pollinations busy")):
-                with patch("app.media_studio.httpx.post", side_effect=fake_failover_post):
-                    res_fb = media_studio.generate_studio_image(
-                        prompt="Krishna playing bansuri in Vrindavan",
-                        aspect_ratio="4:5",
-                        style_preset="devotional_oil_painting",
-                        seed=108,
-                        model_choice="cloudflare_flux",
-                    )
+            with patch("app.media_studio.httpx.post", side_effect=fake_failover_post):
+                res_fb = media_studio.generate_studio_image(
+                    prompt="Krishna playing bansuri in Vrindavan",
+                    aspect_ratio="4:5",
+                    style_preset="devotional_oil_painting",
+                    seed=108,
+                    model_choice="flux_2_dev",
+                )
 
         self.assertEqual(res_fb["provider"], "Hugging Face Inference")
         self.assertEqual(res_fb["model"], "black-forest-labs/FLUX.1-dev")
-        self.assertTrue(res_fb["fallback_used"])
         self.assertEqual(res_fb["image_size"], "896x1120")
         self.assertEqual(len(hf_attempts), 5)
         self.assertEqual(hf_attempts[2][1], "Bearer hf_3")
+        self.assertEqual(hf_attempts[2][3], 20.0)
         self.assertIn("parameters", hf_attempts[3][2])
         self.assertEqual(list(hf_attempts[4][2].keys()), ["inputs"])
 
-        # 3. auto_best runs Cinematic Art Director (gemini-3.5-flash) + NVIDIA NIM (#1 with NVIDIA_API_KEYS 429 rotation)
+        # 3. auto runs Cinematic Art Director (gemini-3.5-flash) + NVIDIA NIM (#1 FLUX.1-dev, 832x1216 / 1216x832 / 1024x1024, 25s timeout, 429 rotation)
         nvidia_calls = []
 
         def fake_nvidia_and_director(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
@@ -194,7 +193,7 @@ class MediaStudioUnitTests(unittest.TestCase):
                     },
                 )
             auth = (headers or {}).get("Authorization", "")
-            nvidia_calls.append((url, auth, json))
+            nvidia_calls.append((url, auth, json, timeout))
             if auth == "Bearer nv_1":
                 return _FakeHttpxResponse(status_code=429, text="NVIDIA credits rate limit")
             return _FakeHttpxResponse(
@@ -213,56 +212,87 @@ class MediaStudioUnitTests(unittest.TestCase):
             clear=False,
         ):
             with patch("app.media_studio.httpx.post", side_effect=fake_nvidia_and_director):
-                res_nv = media_studio.generate_studio_image(
+                res_nv_portrait = media_studio.generate_studio_image(
                     prompt="Lord Shiva meditating at Mount Kailash",
                     aspect_ratio="9:16",
-                    model_choice="auto_best",
+                    seed=108,
+                    model_choice="auto",
+                )
+                res_nv_land = media_studio.generate_studio_image(
+                    prompt="Lord Shiva meditating at Mount Kailash",
+                    aspect_ratio="16:9",
+                    model_choice="nvidia",
+                )
+                res_nv_sq = media_studio.generate_studio_image(
+                    prompt="Lord Shiva meditating at Mount Kailash",
+                    aspect_ratio="1:1",
+                    model_choice="nvidia",
                 )
 
-        self.assertEqual(res_nv["provider"], "NVIDIA NIM")
-        self.assertEqual(res_nv["model"], "black-forest-labs/flux.1-dev")
-        self.assertFalse(res_nv["fallback_used"])
+        self.assertEqual(res_nv_portrait["provider"], "NVIDIA NIM")
+        self.assertEqual(res_nv_portrait["model"], "black-forest-labs/flux.1-dev")
+        self.assertEqual(res_nv_portrait["image_size"], "832x1216")
+        self.assertEqual(res_nv_land["image_size"], "1216x832")
+        self.assertEqual(res_nv_sq["image_size"], "1024x1024")
+        self.assertFalse(res_nv_portrait["fallback_used"])
         self.assertEqual(nvidia_calls[0][1], "Bearer nv_1")
         self.assertEqual(nvidia_calls[1][1], "Bearer nv_2")
+        self.assertEqual(nvidia_calls[1][3], 25.0)
+        self.assertEqual(nvidia_calls[1][2]["mode"], "base")
+        self.assertEqual(nvidia_calls[1][2]["cfg_scale"], 3.5)
+        self.assertEqual(nvidia_calls[1][2]["steps"], 30)
         self.assertIn("ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev", nvidia_calls[1][0])
         self.assertIn("golden Om mandala halo", nvidia_calls[1][2]["prompt"])
-        self.assertEqual(nvidia_calls[1][2]["steps"], 28)
 
-        # 4. auto_best runs HF Router Serverless Inference (FLUX.1-dev -> Qwen/Qwen-Image) as #2 when NVIDIA unavailable
-        hf_router_calls = []
+        # 4. auto skips ZeroGPU/HF Router completely -> NVIDIA -> Cloudflare flux-2-dev (20s timeout, steps=28) -> Pollinations (12s timeout)
+        cf_chain_calls = []
+        pol_calls = []
+        fake_large_jpeg = b"\xff\xd8\xff\xe0" + b"\x11" * 2048
 
-        def fake_hf_router_qwen(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
-            if "generativelanguage.googleapis.com" in url:
-                return _FakeHttpxResponse(status_code=429, text="Gemini skip")
-            hf_router_calls.append((url, (headers or {}).get("Authorization", ""), json))
-            if "FLUX.1-dev" in url:
-                return _FakeHttpxResponse(status_code=503, text="FLUX loading")
-            return _FakeHttpxResponse(status_code=200, content=fake_png, headers={"content-type": "image/png"})
+        def fake_nv_to_cf(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
+            if "router.huggingface.co" in url:
+                raise AssertionError("auto chain should not stall on HF Router or ZeroGPU")
+            if "ai.api.nvidia.com" in url:
+                return _FakeHttpxResponse(status_code=429, text="NVIDIA quota exhausted")
+            if "api.cloudflare.com" in url:
+                cf_chain_calls.append((url, data, json, timeout))
+                if "flux-2-dev" in url:
+                    return _FakeHttpxResponse(status_code=404, text="Model unavailable on account")
+                if "lucid-origin" in url and data is not None:
+                    return _FakeHttpxResponse(status_code=400, text="Use JSON body")
+                return _FakeHttpxResponse(status_code=200, content=fake_png, headers={"content-type": "image/png"})
+            return _FakeHttpxResponse(status_code=500, text="Unexpected")
 
         with patch.dict(
             os.environ,
             {
-                "NVIDIA_API_KEYS": "",
+                "NVIDIA_API_KEYS": "nv_1",
                 "NVIDIA_API_KEY": "",
-                "HF_TOKENS": "hf_1,hf_2",
-                "HF_IMAGE_MODELS": "",
-                "GEMINI_API_KEY": "",
                 "GEMINI_API_KEYS": "",
+                "GEMINI_API_KEY": "",
+                "HF_TOKENS": "hf_1",
+                "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
+                "CLOUDFLARE_API_TOKEN": "cf_tok",
+                "CLOUDFLARE_IMAGE_MODEL": "",
+                "CLOUDFLARE_IMAGE_MODELS": "",
             },
             clear=False,
         ):
-            with patch("app.media_studio.httpx.post", side_effect=fake_hf_router_qwen):
-                res_hf_qwen = media_studio.generate_studio_image(
-                    prompt="Lord Shiva meditating at Mount Kailash",
-                    aspect_ratio="9:16",
-                    model_choice="auto_best",
-                )
+            with patch("app.media_studio.create_gradio_client", side_effect=AssertionError("ZeroGPU must not be called in auto")):
+                with patch("app.media_studio.httpx.post", side_effect=fake_nv_to_cf):
+                    res_cf_chain = media_studio.generate_studio_image(
+                        prompt="Ganga Aarti evening lamps",
+                        aspect_ratio="9:16",
+                        model_choice="auto",
+                    )
 
-        self.assertEqual(res_hf_qwen["provider"], "Hugging Face Inference")
-        self.assertEqual(res_hf_qwen["model"], "Qwen/Qwen-Image")
-        self.assertFalse(res_hf_qwen["fallback_used"])
-        self.assertIn("router.huggingface.co/hf-inference/models/Qwen/Qwen-Image", hf_router_calls[-1][0])
-        self.assertEqual(hf_router_calls[-1][2]["parameters"]["num_inference_steps"], 28)
+        self.assertEqual(res_cf_chain["provider"], "Cloudflare Workers AI")
+        self.assertEqual(res_cf_chain["model"], "@cf/leonardo/lucid-origin")
+        self.assertTrue(res_cf_chain["fallback_used"])
+        self.assertIn("NVIDIA quota exhausted", res_cf_chain["primary_error"])
+        self.assertIn("flux-2-dev", cf_chain_calls[0][0])
+        self.assertEqual(cf_chain_calls[0][1]["steps"], "28")
+        self.assertEqual(cf_chain_calls[0][3], 20.0)
 
         # 5. gemini_imagen tries gemini-2.5-flash-image -> imagen-4.0-generate-001 -> imagen-4.0-fast-generate-001
         imagen4_calls = []
@@ -328,12 +358,12 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(rot_keys[0][1], "gem_k1")
         self.assertEqual(rot_keys[1][1], "gem_k2")
 
-        # 7. Pollinations tries model=gptimage then model=flux cleanly (<280 chars, no negative_prompt/guardrails)
-        pol_calls = []
-        fake_large_jpeg = b"\xff\xd8\xff\xe0" + b"\x11" * 2048
+        # 7. When NVIDIA + Cloudflare fail, auto reaches Pollinations (12s timeout, <280 chars, gptimage -> flux)
+        pol_auth_headers = []
 
         def fake_pol_get(url, headers=None, timeout=None, follow_redirects=True):
             pol_calls.append((url, headers, timeout))
+            pol_auth_headers.append((headers or {}).get("Authorization", ""))
             if "model=gptimage" in url:
                 return _FakeHttpxResponse(status_code=503, text="GPTImage busy")
             return _FakeHttpxResponse(
@@ -347,51 +377,6 @@ class MediaStudioUnitTests(unittest.TestCase):
             "sacred ash vibhuti on forehead, tranquil Himalayan mist, warm amber sunlight, traditional tiger skin drape, "
             "detailed rocky mountain cave and sacred frozen lake Manasarovar reflecting sunrise light"
         )
-        with patch.dict(os.environ, {"NVIDIA_API_KEYS": "", "NVIDIA_API_KEY": "", "GEMINI_API_KEYS": "", "GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
-            with patch("app.media_studio._call_hf_image_model", side_effect=RuntimeError("HF busy")):
-                with patch("app.media_studio.httpx.post", return_value=_FakeHttpxResponse(status_code=429, text="Gemini limit")):
-                    with patch("app.media_studio.httpx.get", side_effect=fake_pol_get):
-                        res_pol = media_studio.generate_studio_image(
-                            prompt=long_prompt,
-                            aspect_ratio="9:16",
-                            seed=555,
-                            model_choice="auto_best",
-                        )
-
-        from urllib.parse import unquote
-
-        self.assertEqual(res_pol["provider"], "Pollinations AI")
-        self.assertEqual(res_pol["model"], "pollinations/flux")
-        self.assertTrue(res_pol["fallback_used"])
-        self.assertTrue(pol_calls[0][0].startswith("https://gen.pollinations.ai/image/"))
-        self.assertIn("?model=gptimage&width=768&height=1360&seed=555&nologo=true", pol_calls[0][0])
-        self.assertNotIn("negative_prompt", pol_calls[0][0])
-        self.assertNotIn("masculine", pol_calls[0][0])
-        encoded_seg = pol_calls[0][0].split("/image/", 1)[1].split("?", 1)[0]
-        self.assertLess(len(unquote(encoded_seg)), 280)
-        self.assertTrue(pol_calls[1][0].startswith("https://gen.pollinations.ai/image/"))
-        self.assertIn("?model=flux&width=768&height=1360&seed=555&nologo=true", pol_calls[1][0])
-        self.assertEqual(pol_calls[1][2], 45.0)
-        self.assertIn("Mozilla/5.0", pol_calls[1][1]["User-Agent"])
-
-        # 8. POLLINATIONS_API_KEY header + exact HTTP error surfacing + Cloudflare higher-detail chain (flux-2-dev steps=28 -> lucid-origin)
-        pol_auth_headers = []
-        cf_chain_calls = []
-
-        def fake_pol_auth_fail(url, headers=None, timeout=None, follow_redirects=True):
-            pol_auth_headers.append((headers or {}).get("Authorization", ""))
-            return _FakeHttpxResponse(status_code=402, text="Pollen balance exhausted")
-
-        def fake_cf_chain_post(url, headers=None, data=None, files=None, timeout=None, json=None):
-            cf_chain_calls.append((url, data, json))
-            if "flux-2-dev" in url:
-                return _FakeHttpxResponse(status_code=404, text="Model unavailable on account")
-            if "lucid-origin" in url and data is not None:
-                return _FakeHttpxResponse(status_code=400, text="Use JSON body")
-            if "lucid-origin" in url and json is not None:
-                return _FakeHttpxResponse(status_code=200, content=fake_png, headers={"content-type": "image/png"})
-            return _FakeHttpxResponse(status_code=500, text="Unexpected")
-
         with patch.dict(
             os.environ,
             {
@@ -401,30 +386,34 @@ class MediaStudioUnitTests(unittest.TestCase):
                 "GEMINI_API_KEY": "",
                 "HF_TOKENS": "",
                 "POLLINATIONS_API_KEY": "pol_secret_key",
-                "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
-                "CLOUDFLARE_API_TOKEN": "cf_tok",
-                "CLOUDFLARE_IMAGE_MODEL": "",
-                "CLOUDFLARE_IMAGE_MODELS": "",
+                "CLOUDFLARE_ACCOUNT_ID": "",
+                "CLOUDFLARE_API_TOKEN": "",
             },
             clear=False,
         ):
-            with patch("app.media_studio.httpx.get", side_effect=fake_pol_auth_fail):
-                with patch("app.media_studio.httpx.post", side_effect=fake_cf_chain_post):
-                    res_cf_chain = media_studio.generate_studio_image(
-                        prompt="Ganga Aarti evening lamps",
-                        aspect_ratio="9:16",
-                        model_choice="auto_best",
-                    )
+            with patch("app.media_studio.httpx.get", side_effect=fake_pol_get):
+                res_pol = media_studio.generate_studio_image(
+                    prompt=long_prompt,
+                    aspect_ratio="9:16",
+                    seed=555,
+                    model_choice="auto",
+                )
+
+        from urllib.parse import unquote
 
         self.assertEqual(pol_auth_headers[0], "Bearer pol_secret_key")
-        self.assertEqual(res_cf_chain["provider"], "Cloudflare Workers AI")
-        self.assertEqual(res_cf_chain["model"], "@cf/leonardo/lucid-origin")
-        self.assertTrue(res_cf_chain["fallback_used"])
-        self.assertIn("HTTP 402: Pollen balance exhausted", res_cf_chain["primary_error"])
-        self.assertIn("flux-2-dev", cf_chain_calls[0][0])
-        self.assertEqual(cf_chain_calls[0][1]["steps"], "28")
-        self.assertEqual(cf_chain_calls[0][1]["guidance"], "4.5")
-        self.assertEqual(cf_chain_calls[-1][2]["steps"], 28)
+        self.assertEqual(res_pol["provider"], "Pollinations AI")
+        self.assertEqual(res_pol["model"], "pollinations/flux")
+        self.assertTrue(res_pol["fallback_used"])
+        self.assertTrue(pol_calls[0][0].startswith("https://gen.pollinations.ai/image/"))
+        self.assertIn("?model=gptimage&width=768&height=1360&seed=555&nologo=true", pol_calls[0][0])
+        self.assertNotIn("negative_prompt", pol_calls[0][0])
+        encoded_seg = pol_calls[0][0].split("/image/", 1)[1].split("?", 1)[0]
+        self.assertLess(len(unquote(encoded_seg)), 280)
+        self.assertTrue(pol_calls[1][0].startswith("https://gen.pollinations.ai/image/"))
+        self.assertIn("?model=flux&width=768&height=1360&seed=555&nologo=true", pol_calls[1][0])
+        self.assertEqual(pol_calls[1][2], 12.0)
+        self.assertIn("Mozilla/5.0", pol_calls[1][1]["User-Agent"])
 
     def test_prompt_enhancer_uses_gemini_or_template_fallback(self):
         # 1. Gemini API path: tries gemini-3.5-flash across GEMINI_API_KEYS -> falls back to gemini-2.5-flash on 404/429
@@ -582,7 +571,7 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertTrue(status["pollinations_configured"])
         self.assertTrue(status["hf_tokens_configured"])
         self.assertEqual(status["provider"], "NVIDIA NIM")
-        self.assertEqual([c["id"] for c in status["image_model_choices"]], ["auto_best", "nvidia_nim", "gemini_imagen", "pollinations_flux", "cloudflare_flux"])
+        self.assertEqual([c["id"] for c in status["image_model_choices"]], ["auto", "nvidia", "cloudflare", "pollinations", "gemini_imagen"])
         self.assertEqual(len(status["hf_image_spaces"]), 3)
         self.assertEqual(len(status["style_presets"]), 6)
         self.assertEqual(status["aspect_ratios"], ["9:16", "16:9", "1:1", "4:5"])
@@ -594,7 +583,7 @@ class MediaStudioUnitTests(unittest.TestCase):
         fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\xcc" * 2048
         img_b64 = "data:image/png;base64," + base64.b64encode(fake_png).decode("ascii")
 
-        # 1. Verify FLUX.1-schnell is disabled unless explicitly requested & ZeroGPU Qwen schema works cleanly
+        # 1. Verify FLUX.1-schnell and deprecated SDXL-base-1.0 are excluded from HF Router default chain
         with patch.dict(os.environ, {"HF_IMAGE_MODELS": "black-forest-labs/FLUX.1-schnell,black-forest-labs/FLUX.1-dev", "HF_IMAGE_SPACES": "", "HF_TOKENS": "hf_a,hf_b"}, clear=False):
             self.assertNotIn("black-forest-labs/FLUX.1-schnell", media_studio.hf_image_models("auto_best"))
             self.assertIn("black-forest-labs/FLUX.1-schnell", media_studio.hf_image_models("flux_1_schnell"))
@@ -606,9 +595,9 @@ class MediaStudioUnitTests(unittest.TestCase):
                     "black-forest-labs/FLUX.1-dev",
                     "Qwen/Qwen-Image",
                     "stabilityai/stable-diffusion-3.5-large",
-                    "stabilityai/stable-diffusion-xl-base-1.0",
                 ],
             )
+            self.assertNotIn("stabilityai/stable-diffusion-xl-base-1.0", default_chain)
             self.assertEqual(
                 media_studio.hf_image_spaces("auto_best"),
                 [
