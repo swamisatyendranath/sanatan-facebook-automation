@@ -168,42 +168,11 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("parameters", hf_attempts[3][2])
         self.assertEqual(list(hf_attempts[4][2].keys()), ["inputs"])
 
-        # 3. auto_best uses Gemini Imagen (#1) -> Gemini Flash Image -> Pollinations FLUX/GPTImage (#2) -> HF/Cloudflare (no FLUX.1-schnell)
+        # 3. auto_best runs active Gemini Flash Image (#1) via generateContent (responseModalities: ["IMAGE", "TEXT"])
         gemini_calls = []
 
-        def fake_gemini_imagen(url, params=None, json=None, timeout=None, headers=None):
+        def fake_gemini_flash_primary(url, params=None, json=None, timeout=None, headers=None):
             gemini_calls.append((url, json))
-            if "imagen-3.0-generate-002:predict" in url:
-                return _FakeHttpxResponse(
-                    status_code=200,
-                    json_data={
-                        "predictions": [
-                            {"bytesBase64Encoded": base64.b64encode(fake_png).decode("ascii"), "mimeType": "image/png"}
-                        ]
-                    },
-                )
-            raise AssertionError(f"Unexpected call after Imagen succeeded: {url}")
-
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
-            with patch("app.media_studio.httpx.post", side_effect=fake_gemini_imagen):
-                res_gem = media_studio.generate_studio_image(
-                    prompt="Lord Shiva meditating at Mount Kailash",
-                    aspect_ratio="4:5",
-                    model_choice="auto_best",
-                )
-
-        self.assertEqual(res_gem["provider"], "Google Gemini / Imagen")
-        self.assertEqual(res_gem["model"], "imagen-3.0-generate-002")
-        self.assertFalse(res_gem["fallback_used"])
-        self.assertEqual(gemini_calls[0][1]["parameters"]["aspectRatio"], "3:4")
-
-        # 4. Imagen 404/403 falls through to gemini-2.5-flash-image generateContent; if Gemini fails, Pollinations AI runs BEFORE HF/Cloudflare
-        flash_calls = []
-
-        def fake_flash_image(url, params=None, json=None, timeout=None, headers=None):
-            flash_calls.append((url, json))
-            if "imagen-3.0-generate-002:predict" in url:
-                return _FakeHttpxResponse(status_code=403, text="Imagen quota reached")
             if "gemini-2.5-flash-image:generateContent" in url:
                 return _FakeHttpxResponse(
                     status_code=200,
@@ -219,26 +188,61 @@ class MediaStudioUnitTests(unittest.TestCase):
                         ]
                     },
                 )
+            raise AssertionError(f"Unexpected call after gemini-2.5-flash-image succeeded: {url}")
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
+            with patch("app.media_studio.httpx.post", side_effect=fake_gemini_flash_primary):
+                res_gem = media_studio.generate_studio_image(
+                    prompt="Lord Shiva meditating at Mount Kailash",
+                    aspect_ratio="4:5",
+                    model_choice="auto_best",
+                )
+
+        self.assertEqual(res_gem["provider"], "Google Gemini / Imagen")
+        self.assertEqual(res_gem["model"], "gemini-2.5-flash-image")
+        self.assertFalse(res_gem["fallback_used"])
+        self.assertEqual(gemini_calls[0][1]["generationConfig"]["responseModalities"], ["IMAGE", "TEXT"])
+
+        # 4. Deprecated/404 Gemini IDs never abort loop: falls through Flash models -> imagen-4.0-generate-001 -> imagen-4.0-fast-generate-001
+        imagen4_calls = []
+
+        def fake_imagen4_fallback(url, params=None, json=None, timeout=None, headers=None):
+            imagen4_calls.append((url, json))
+            if "gemini-2.5-flash-image" in url or "gemini-2.0-flash-exp-image-generation" in url:
+                return _FakeHttpxResponse(status_code=400, text="Model image modality unavailable")
+            if "imagen-4.0-generate-001:predict" in url:
+                return _FakeHttpxResponse(status_code=404, text="Model not found in region")
+            if "imagen-4.0-fast-generate-001:predict" in url:
+                return _FakeHttpxResponse(
+                    status_code=200,
+                    json_data={
+                        "predictions": [
+                            {"bytesBase64Encoded": base64.b64encode(fake_png).decode("ascii"), "mimeType": "image/png"}
+                        ]
+                    },
+                )
             return _FakeHttpxResponse(status_code=500, text="Unexpected")
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_img_key"}, clear=False):
-            with patch("app.media_studio.httpx.post", side_effect=fake_flash_image):
-                res_flash = media_studio.generate_studio_image(
+            with patch("app.media_studio.httpx.post", side_effect=fake_imagen4_fallback):
+                res_img4 = media_studio.generate_studio_image(
                     prompt="Radha Krishna rasleela temple mural",
-                    aspect_ratio="9:16",
+                    aspect_ratio="4:5",
                     model_choice="gemini_imagen",
                 )
-        self.assertEqual(res_flash["provider"], "Google Gemini / Imagen")
-        self.assertEqual(res_flash["model"], "gemini-2.5-flash-image")
-        self.assertEqual(flash_calls[1][1]["generationConfig"]["responseModalities"], ["IMAGE"])
+        self.assertEqual(res_img4["provider"], "Google Gemini / Imagen")
+        self.assertEqual(res_img4["model"], "imagen-4.0-fast-generate-001")
+        self.assertEqual(len(imagen4_calls), 4)
+        self.assertEqual(imagen4_calls[3][1]["parameters"]["aspectRatio"], "3:4")
 
-        pol_urls = []
+        # 5. If Gemini fails, Pollinations tries gen.pollinations.ai then image.pollinations.ai with 45s timeout and Chrome User-Agent
+        pol_calls = []
         fake_large_jpeg = b"\xff\xd8\xff\xe0" + b"\x11" * 2048
 
         def fake_pol_get(url, headers=None, timeout=None, follow_redirects=True):
-            pol_urls.append(url)
-            if "model=flux" in url:
-                return _FakeHttpxResponse(status_code=503, text="Busy")
+            pol_calls.append((url, headers, timeout))
+            if "gen.pollinations.ai" in url:
+                return _FakeHttpxResponse(status_code=503, text="Gateway busy")
             return _FakeHttpxResponse(
                 status_code=200,
                 content=fake_large_jpeg,
@@ -256,10 +260,14 @@ class MediaStudioUnitTests(unittest.TestCase):
                     )
 
         self.assertEqual(res_pol["provider"], "Pollinations AI")
-        self.assertEqual(res_pol["model"], "pollinations/gptimage")
+        self.assertEqual(res_pol["model"], "pollinations/flux")
         self.assertTrue(res_pol["fallback_used"])
-        self.assertIn("seed=555&model=flux&nologo=true&enhance=true", pol_urls[0])
-        self.assertIn("seed=555&model=gptimage&nologo=true&enhance=true", pol_urls[1])
+        self.assertTrue(pol_calls[0][0].startswith("https://gen.pollinations.ai/image/"))
+        self.assertIn("seed=555&nologo=true&enhance=true", pol_calls[0][0])
+        self.assertTrue(pol_calls[1][0].startswith("https://image.pollinations.ai/prompt/"))
+        self.assertIn("seed=555&model=flux&nologo=true", pol_calls[1][0])
+        self.assertEqual(pol_calls[1][2], 45.0)
+        self.assertIn("Mozilla/5.0", pol_calls[1][1]["User-Agent"])
 
     def test_prompt_enhancer_uses_gemini_or_template_fallback(self):
         # 1. Gemini API path
