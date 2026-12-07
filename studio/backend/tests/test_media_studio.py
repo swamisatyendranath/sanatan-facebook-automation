@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import sys
 import time
 import unittest
@@ -85,7 +86,7 @@ class MediaStudioUnitTests(unittest.TestCase):
         from PIL import Image
 
         png_buffer = io.BytesIO()
-        pixels = bytes((index * 37) % 256 for index in range(64 * 64 * 3))
+        pixels = random.Random(12345).randbytes(64 * 64 * 3)
         Image.frombytes("RGB", (64, 64), pixels).save(png_buffer, format="PNG")
         fake_png = png_buffer.getvalue()
 
