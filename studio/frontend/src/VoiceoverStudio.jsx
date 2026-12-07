@@ -124,7 +124,7 @@ async function renderVoiceEffect(dataUrl,preset,intensity=1) {
 export default function VoiceoverStudio() {
   const [textValue,setTextValue]=useState("");
   const [language,setLanguage]=useState("Hindi");
-  const [gender,setGender]=useState("Male");
+  const [gender,setGender]=useState("None");
   const [voice,setVoice]=useState("Charon");
   const [voicePersona,setVoicePersona]=useState("natural");
   const [savedCharacterProfiles,setSavedCharacterProfiles]=useState([]);
@@ -416,20 +416,21 @@ export default function VoiceoverStudio() {
       <div className="voice-gender-picker">
         <label className="field-label">CHOOSE VOICE GENDER</label>
         <div className="voice-gender-buttons">
-          <button type="button" className={gender==="Male"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Male");setVoice("Charon");}}>♂ MALE VOICE</button>
-          <button type="button" className={gender==="Female"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Female");setVoice("Gacrux");}}>♀ FEMALE VOICE</button>
+          <button type="button" className={gender==="Male"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Male");setVoice("Charon");}}>♂ MALE</button>
+          <button type="button" className={gender==="Female"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Female");setVoice("Gacrux");}}>♀ FEMALE</button>
+          <button type="button" className={gender==="None"?"gender-choice active":"gender-choice"} onClick={()=>setGender("None")}>AUTO / NONE</button>
         </div>
       </div>
       <div className="two-fields">
         <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>setLanguage(e.target.value)}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
-        <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);setVoice(g==="Male"?"Charon":"Gacrux");}}><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
+        <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);if(g==="Male")setVoice("Charon");else if(g==="Female")setVoice("Gacrux");}}><option value="None">Auto / None — don't filter by gender</option><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
       </div>
-      <label className="field-label">VOICE CHARACTER ({gender.toUpperCase()}-SOUNDING OPTIONS)</label>
+      <label className="field-label">VOICE CHARACTER ({gender==="None"?"ALL SPEAKERS":gender.toUpperCase()+"-SOUNDING OPTIONS"})</label>
       <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
-        {voices.filter(([name])=>(gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
+        {voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
       </select>
       <label className="field-label">VOICE PERSONA · NATURAL CHARACTER</label>
-      <select className="text-input" value={voicePersona} onChange={e=>{setVoicePersona(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>
+      <select className="text-input" value={voicePersona} onChange={e=>{setVoicePersona(e.target.value);setGender("None");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>
         <option value="natural">Natural voice · no character processing</option>
         <option value="baby_boy">Baby boy · young, playful, naturally spoken</option>
         <option value="baby_girl">Baby girl · sweet, lively, naturally spoken</option>
