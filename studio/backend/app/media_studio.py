@@ -58,8 +58,8 @@ DEFAULT_POLLINATIONS_IMAGE_MODELS = (
     "flux",
 )
 DEFAULT_NVIDIA_IMAGE_MODELS = (
-    "black-forest-labs/flux.1-dev",
     "black-forest-labs/flux.1-schnell",
+    "black-forest-labs/flux.1-dev",
 )
 DEFAULT_HF_HIGH_DETAIL_MODELS = (
     "black-forest-labs/FLUX.1-dev",
@@ -1246,7 +1246,7 @@ def _try_nvidia_image(
         if is_schnell:
             full_payload: dict[str, Any] = {
                 "prompt": full_prompt,
-                "cfg_scale": 1.0,
+                "cfg_scale": 0,
                 "width": nim_w,
                 "height": nim_h,
                 "steps": 4,
@@ -1273,7 +1273,7 @@ def _try_nvidia_image(
                 "height": nim_h,
                 "steps": 20,
             }
-            nv_timeout = httpx.Timeout(55.0, connect=10.0)
+            nv_timeout = httpx.Timeout(20.0, connect=10.0)
         else:
             full_payload = {
                 "prompt": full_prompt,
