@@ -137,6 +137,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   const [imageBusy, setImageBusy] = useState(false);
   const [upscaleBusy, setUpscaleBusy] = useState(false);
   const [imageError, setImageError] = useState("");
+  const [hfTokenStatus, setHfTokenStatus] = useState(null);
   const [activeImage, setActiveImage] = useState(null);
   const [gallery, setGallery] = useState([]);
 
@@ -164,6 +165,21 @@ export default function VisualAnimationStudio({ mediaStatus }) {
       }
     });
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    let timer;
+    const refresh = async () => {
+      try {
+        const response = await studioFetch(`${API}/api/media/tokens-status`);
+        const data = await response.json().catch(() => ({}));
+        if (response.ok && alive) setHfTokenStatus(data);
+      } catch { /* keep the last known status */ }
+    };
+    refresh();
+    timer = window.setInterval(refresh, imageBusy ? 1800 : 12000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [imageBusy]);
 
   async function handleReferenceUpload(event) {
     const files = Array.from(event.target.files || []).slice(0, Math.max(0, 4 - referenceImages.length));
@@ -471,6 +487,25 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         </p>
       </div>
 
+      {hfTokenStatus?.configured && (
+        <div className="notice" style={{display:"grid",gap:8,marginBottom:12}}>
+          <strong>Hugging Face account rotation · {hfTokenStatus.token_count} accounts</strong>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:7}}>
+            {(hfTokenStatus.tokens || []).map(token => (
+              <div key={token.index} style={{padding:"8px 10px",border:"1px solid var(--border, #444)",borderRadius:10}}>
+                <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
+                  <strong>HF {token.index}</strong>
+                  <small>{token.status === "cooldown" || token.status === "quota_limited" ? "Quota / cooldown" : token.status === "active" ? "Last success" : "Ready / untested"}</small>
+                </div>
+                <small>{token.masked}</small>
+                {token.cooldown_remaining_seconds > 0 && <small> · Retry in {Math.ceil(token.cooldown_remaining_seconds / 60)} min</small>}
+                {token.last_error && <small style={{display:"block",opacity:.75,marginTop:3}}>{token.last_error.slice(0,110)}</small>}
+              </div>
+            ))}
+          </div>
+          <small>Account status is based on recent generation attempts (same tracker as Songs Studio); it is not a live GPU-seconds balance.</small>
+        </div>
+      )}
       {mediaStatus && (
         <div className="voice-status-row">
           <div>
