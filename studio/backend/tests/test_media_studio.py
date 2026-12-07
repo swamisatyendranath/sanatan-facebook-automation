@@ -786,6 +786,8 @@ class MediaStudioUnitTests(unittest.TestCase):
                     "black-forest-labs/FLUX.1-dev",
                 ],
             )
+            self.assertEqual(media_studio.hf_image_spaces("qwen_image_2512"), ["Qwen/Qwen-Image-2512"])
+            self.assertEqual(media_studio.hf_image_models("qwen_image_2512"), [])
             self.assertEqual(
                 media_studio.hf_image_models("flux_2_dev")[:2],
                 ["black-forest-labs/FLUX.1-dev", "stabilityai/stable-diffusion-3.5-large"],
