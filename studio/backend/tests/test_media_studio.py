@@ -112,6 +112,7 @@ class MediaStudioUnitTests(unittest.TestCase):
                 )
 
         self.assertEqual(res["provider"], "Cloudflare Workers AI")
+        self.assertEqual(res["model"], "@cf/black-forest-labs/flux-2-dev")
         self.assertEqual(res["image_size"], "1024x1024")
         self.assertEqual(res["style_preset"], "divine_watercolor")
         self.assertEqual(res["seed"], 777)
@@ -308,6 +309,54 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("?model=flux&width=768&height=1360&seed=555&nologo=true", pol_calls[1][0])
         self.assertEqual(pol_calls[1][2], 45.0)
         self.assertIn("Mozilla/5.0", pol_calls[1][1]["User-Agent"])
+
+        # 7. POLLINATIONS_API_KEY header + exact HTTP error surfacing + Cloudflare higher-detail chain (flux-2-dev -> lucid-origin)
+        pol_auth_headers = []
+        cf_chain_calls = []
+
+        def fake_pol_auth_fail(url, headers=None, timeout=None, follow_redirects=True):
+            pol_auth_headers.append((headers or {}).get("Authorization", ""))
+            return _FakeHttpxResponse(status_code=402, text="Pollen balance exhausted")
+
+        def fake_cf_chain_post(url, headers=None, data=None, files=None, timeout=None, json=None):
+            cf_chain_calls.append((url, bool(data), bool(json)))
+            if "flux-2-dev" in url:
+                return _FakeHttpxResponse(status_code=404, text="Model unavailable on account")
+            if "lucid-origin" in url and data is not None:
+                return _FakeHttpxResponse(status_code=400, text="Use JSON body")
+            if "lucid-origin" in url and json is not None:
+                return _FakeHttpxResponse(status_code=200, content=fake_png, headers={"content-type": "image/png"})
+            return _FakeHttpxResponse(status_code=500, text="Unexpected")
+
+        with patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEYS": "",
+                "GEMINI_API_KEY": "",
+                "HF_TOKENS": "",
+                "POLLINATIONS_API_KEY": "pol_secret_key",
+                "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
+                "CLOUDFLARE_API_TOKEN": "cf_tok",
+                "CLOUDFLARE_IMAGE_MODEL": "",
+                "CLOUDFLARE_IMAGE_MODELS": "",
+            },
+            clear=False,
+        ):
+            with patch("app.media_studio.httpx.get", side_effect=fake_pol_auth_fail):
+                with patch("app.media_studio.httpx.post", side_effect=fake_cf_chain_post):
+                    res_cf_chain = media_studio.generate_studio_image(
+                        prompt="Ganga Aarti evening lamps",
+                        aspect_ratio="9:16",
+                        model_choice="auto_best",
+                    )
+
+        self.assertEqual(pol_auth_headers[0], "Bearer pol_secret_key")
+        self.assertEqual(res_cf_chain["provider"], "Cloudflare Workers AI")
+        self.assertEqual(res_cf_chain["model"], "@cf/leonardo/lucid-origin")
+        self.assertTrue(res_cf_chain["fallback_used"])
+        self.assertIn("HTTP 402: Pollen balance exhausted", res_cf_chain["primary_error"])
+        self.assertIn("flux-2-dev", cf_chain_calls[0][0])
+        self.assertTrue(cf_chain_calls[-1][2])
 
     def test_prompt_enhancer_uses_gemini_or_template_fallback(self):
         # 1. Gemini API path: tries gemini-3.5-flash across GEMINI_API_KEYS -> falls back to gemini-2.5-flash on 404/429

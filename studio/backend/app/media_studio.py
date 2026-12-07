@@ -32,7 +32,13 @@ from .songs_studio import (
     hf_tokens_list,
 )
 
-DEFAULT_CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-9b"
+DEFAULT_CLOUDFLARE_IMAGE_MODELS = (
+    "@cf/black-forest-labs/flux-2-dev",
+    "@cf/leonardo/lucid-origin",
+    "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+    "@cf/black-forest-labs/flux-2-klein-9b",
+)
+DEFAULT_CLOUDFLARE_IMAGE_MODEL = DEFAULT_CLOUDFLARE_IMAGE_MODELS[0]
 DEFAULT_GEMINI_IMAGE_MODELS = (
     "gemini-2.5-flash-image",
     "gemini-2.0-flash-exp-image-generation",
@@ -157,11 +163,34 @@ _STUDIO_JOBS_LOCK = threading.Lock()
 _MAX_STUDIO_JOBS = 120
 
 
-def resolve_cloudflare_image_model() -> str:
+def resolve_cloudflare_image_models() -> list[str]:
+    """Return ordered Cloudflare Workers AI image models, keeping flux-2-klein-9b last behind higher-detail models."""
+    out: list[str] = []
+    override = os.getenv("CLOUDFLARE_IMAGE_MODELS", "").strip()
+    if override:
+        for item in re.split(r"[,;\s]+", override):
+            cleaned = item.strip()
+            if cleaned and cleaned != "@cf/black-forest-labs/flux-1-schnell" and cleaned not in out:
+                out.append(cleaned)
     configured = os.getenv("CLOUDFLARE_IMAGE_MODEL", "").strip()
-    if configured and configured != "@cf/black-forest-labs/flux-1-schnell":
-        return configured
-    return DEFAULT_CLOUDFLARE_IMAGE_MODEL
+    if (
+        configured
+        and configured not in ("@cf/black-forest-labs/flux-1-schnell", "@cf/black-forest-labs/flux-2-klein-9b")
+        and configured not in out
+    ):
+        out.insert(0, configured)
+    for model in DEFAULT_CLOUDFLARE_IMAGE_MODELS:
+        if model not in out:
+            out.append(model)
+    if "@cf/black-forest-labs/flux-2-klein-9b" in out:
+        out = [m for m in out if m != "@cf/black-forest-labs/flux-2-klein-9b"] + [
+            "@cf/black-forest-labs/flux-2-klein-9b"
+        ]
+    return out
+
+
+def resolve_cloudflare_image_model() -> str:
+    return resolve_cloudflare_image_models()[0]
 
 
 def _allow_flux_schnell(model_choice: str) -> bool:
@@ -266,8 +295,10 @@ def get_studio_media_status() -> dict[str, Any]:
         "gemini_image_models": list(DEFAULT_GEMINI_IMAGE_MODELS),
         "gemini_enhance_models": list(DEFAULT_GEMINI_ENHANCE_MODELS),
         "pollinations_configured": True,
+        "pollinations_api_key_configured": bool(os.getenv("POLLINATIONS_API_KEY", "").strip()),
         "pollinations_models": list(DEFAULT_POLLINATIONS_IMAGE_MODELS),
         "cloudflare_configured": cf_configured,
+        "cloudflare_models": resolve_cloudflare_image_models(),
         "hf_tokens_configured": bool(tokens),
         "hf_fallback_configured": bool(tokens),
         "hf_tokens_count": len(tokens),
@@ -396,10 +427,7 @@ def _try_cloudflare_image(
     if not account_id or not api_token:
         return None
 
-    model = resolve_cloudflare_image_model()
-    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
     files = _prepare_cf_reference_files(reference_images)
-
     base_data = {
         "prompt": full_prompt,
         "width": str(width),
@@ -412,33 +440,65 @@ def _try_cloudflare_image(
     if seed is not None:
         extended_data["seed"] = str(int(seed))
 
-    attempts = [extended_data] if (merged_negative or seed is not None) else []
-    attempts.append(base_data)
+    form_attempts = [extended_data] if (merged_negative or seed is not None) else []
+    form_attempts.append(base_data)
+    json_payload: dict[str, Any] = {
+        "prompt": full_prompt,
+        "width": int(width),
+        "height": int(height),
+        "guidance": round(float(guidance), 2),
+    }
+    if merged_negative:
+        json_payload["negative_prompt"] = merged_negative
+    if seed is not None:
+        json_payload["seed"] = int(seed)
 
-    for idx, form_data in enumerate(attempts):
-        resp = httpx.post(
-            url,
-            headers={"Authorization": f"Bearer {api_token}"},
-            data=form_data,
-            files=files if files else None,
-            timeout=240.0,
-        )
-        if resp.status_code == 400 and idx == 0 and len(attempts) > 1:
+    errors: list[str] = []
+    for model in resolve_cloudflare_image_models():
+        url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+        headers = {"Authorization": f"Bearer {api_token}"}
+        req_specs: list[dict[str, Any]] = [
+            {"data": form_data, "files": files if files else None} for form_data in form_attempts
+        ]
+        if not files and "flux-2" not in model:
+            req_specs.append({"json": json_payload})
+
+        resp = None
+        for idx, spec in enumerate(req_specs):
+            try:
+                resp = httpx.post(url, headers=headers, timeout=240.0, **spec)
+            except Exception as exc:
+                errors.append(f"{model}: {type(exc).__name__}: {str(exc)[:140]}")
+                resp = None
+                break
+            if resp.status_code in (400, 415, 422) and idx + 1 < len(req_specs):
+                continue
+            break
+
+        if resp is None:
             continue
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            err_msg = f"{model} HTTP {resp.status_code}: {' '.join((resp.text or '').split())[:160]}"
+            errors.append(err_msg)
+            if resp.status_code in (401, 403, 429):
+                break  # Account-level auth or daily neuron quota reached.
+            continue
+
         ct = (resp.headers.get("content-type") or "image/jpeg").lower()
         if "application/json" in ct:
             payload = resp.json()
             encoded = (payload.get("result") or {}).get("image") or payload.get("image")
             if not encoded:
-                raise ValueError("Cloudflare returned empty JSON image payload.")
+                errors.append(f"{model}: empty JSON image payload")
+                continue
             raw = base64.b64decode(encoded)
             image_b64 = encoded
             mime_out = _detect_image_mime(raw, "image/jpeg")
         else:
             raw = resp.content
             if not raw:
-                raise ValueError("Cloudflare returned empty binary image response.")
+                errors.append(f"{model}: empty binary image response")
+                continue
             image_b64 = base64.b64encode(raw).decode("ascii")
             mime_out = _detect_image_mime(raw, ct.split(";")[0].strip() or "image/jpeg")
 
@@ -451,7 +511,8 @@ def _try_cloudflare_image(
             "reference_images_used": bool(files),
             "image_size": f"{width}x{height}",
         }
-    return None
+
+    raise RuntimeError("; ".join(errors) or "Cloudflare Workers AI image generation failed.")
 
 
 def _try_hf_inference_image(
@@ -935,7 +996,7 @@ def _try_pollinations_image(
     seed: int | None,
     fallback_used: bool = True,
 ) -> dict[str, Any]:
-    """Generate image via Pollinations AI (gptimage -> flux) with clean <280-char prompts and no negative_prompt params."""
+    """Generate image via Pollinations AI (gptimage -> flux) with optional POLLINATIONS_API_KEY and detailed error reasons."""
     pol_w = max(512, (int(width) // 8) * 8)
     pol_h = max(512, (int(height) // 8) * 8)
     eff_seed = int(seed) if seed is not None else 108
@@ -948,11 +1009,15 @@ def _try_pollinations_image(
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
         ),
     }
+    pol_api_key = os.getenv("POLLINATIONS_API_KEY", "").strip()
+    if pol_api_key:
+        headers["Authorization"] = f"Bearer {pol_api_key}"
 
     models = _pollinations_image_models()
-    targets: list[tuple[str, str]] = [
+    targets: list[tuple[str, str, str]] = [
         (
             f"pollinations/{pol_model}",
+            "gen.pollinations.ai",
             f"https://gen.pollinations.ai/image/{encoded_prompt}"
             f"?model={pol_model}&width={pol_w}&height={pol_h}&seed={eff_seed}&nologo=true",
         )
@@ -961,6 +1026,7 @@ def _try_pollinations_image(
     targets.extend(
         (
             f"pollinations/{pol_model}",
+            "image.pollinations.ai",
             f"https://image.pollinations.ai/prompt/{encoded_prompt}"
             f"?width={pol_w}&height={pol_h}&seed={eff_seed}&model={pol_model}&nologo=true",
         )
@@ -968,16 +1034,24 @@ def _try_pollinations_image(
     )
 
     errors: list[str] = []
-    for model_label, url in targets:
+    for model_label, host_label, url in targets:
         try:
             resp = httpx.get(url, headers=headers, timeout=45.0, follow_redirects=True)
             if resp.status_code >= 400:
-                errors.append(f"{model_label} HTTP {resp.status_code}")
+                reason = " ".join((resp.text or "").split())[:180]
+                errors.append(
+                    f"{model_label}@{host_label} HTTP {resp.status_code}" + (f": {reason}" if reason else "")
+                )
                 continue
             ct = (resp.headers.get("content-type") or "").lower()
             raw = resp.content or b""
             if "text/html" in ct or "application/json" in ct or len(raw) < 1024:
-                errors.append(f"{model_label}: invalid or tiny image ({len(raw)} bytes, ct={ct})")
+                snippet = " ".join((resp.text or "").split())[:120] if "text" in ct or "json" in ct else ""
+                errors.append(
+                    f"{model_label}@{host_label}: invalid response ({len(raw)} bytes, ct={ct}"
+                    + (f", body={snippet}" if snippet else "")
+                    + ")"
+                )
                 continue
             mime_out = _detect_image_mime(raw, ct.split(";")[0].strip() or "image/jpeg")
             return {
@@ -990,7 +1064,7 @@ def _try_pollinations_image(
                 "image_size": f"{pol_w}x{pol_h}",
             }
         except Exception as exc:
-            errors.append(f"{model_label}: {type(exc).__name__}: {str(exc)[:140]}")
+            errors.append(f"{model_label}@{host_label}: {type(exc).__name__}: {str(exc)[:140]}")
 
     raise RuntimeError("; ".join(errors) or "Pollinations AI image generation failed.")
 
@@ -1187,10 +1261,10 @@ def generate_studio_image(
             result["seed"] = seed
             result["model_choice"] = choice
             if errors and not result.get("primary_error"):
-                result["primary_error"] = errors[0]
+                result["primary_error"] = " | ".join(errors)[:450]
             return result
         except Exception as exc:
-            errors.append(f"{label} ({type(exc).__name__}: {str(exc)[:200]})")
+            errors.append(f"{label} ({type(exc).__name__}: {str(exc)[:220]})")
 
     raise RuntimeError(f"All image providers failed: {'; '.join(errors)[:500]}")
 
