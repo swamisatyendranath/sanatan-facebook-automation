@@ -208,8 +208,12 @@ def _allow_flux_schnell(model_choice: str) -> bool:
 
 def hf_image_models(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_MODELS", "").strip()
-    base = [m.strip() for m in re.split(r"[,;\s]+", override) if m.strip()] if override else list(DEFAULT_HF_IMAGE_MODELS)
-    if model_choice in ("flux_2_dev", "qwen_image_2512"):
+    base = [m.strip() for m in re.split(r"[,;\\s]+", override) if m.strip()] if override else list(DEFAULT_HF_IMAGE_MODELS)
+    if model_choice == "qwen_image_2512":
+        # Qwen-Image-2512 is not currently served by HF's hf-inference provider.
+        # Use its official ZeroGPU Space only; never send it to the generic Router.
+        return []
+    if model_choice == "flux_2_dev":
         preferred = ["black-forest-labs/FLUX.1-dev", "stabilityai/stable-diffusion-3.5-large"]
     elif model_choice == "flux_1_schnell":
         preferred = ["black-forest-labs/FLUX.1-schnell"]
@@ -226,9 +230,11 @@ def hf_image_models(model_choice: str = "auto_best") -> list[str]:
 
 def hf_image_spaces(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_SPACES", "").strip()
-    base = [s.strip() for s in re.split(r"[,;\s]+", override) if s.strip()] if override else list(DEFAULT_HF_IMAGE_SPACES)
-    if model_choice == "flux_2_dev":
-        preferred = ["black-forest-labs/FLUX.1-dev", "Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]
+    base = [s.strip() for s in re.split(r"[,;\\s]+", override) if s.strip()] if override else list(DEFAULT_HF_IMAGE_SPACES)
+    if model_choice == "qwen_image_2512":
+        preferred = ["Qwen/Qwen-Image-2512"]
+    elif model_choice == "flux_2_dev":
+        preferred = ["black-forest-labs/FLUX.1-dev"]
     elif model_choice == "flux_1_schnell":
         preferred = ["black-forest-labs/FLUX.1-schnell"]
     else:
@@ -1250,12 +1256,11 @@ def _call_hf_image_model(
         if explicit_schnell_spaces:
             stages.append(("HF Schnell ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": explicit_schnell_spaces}))
     elif model_choice == "qwen_image_2512":
-        # A user-selected Qwen model must never silently downgrade to FLUX or SD 3.5.
-        qwen_inf = [m for m in all_inf_models if "qwen" in m.lower()]
+        # A user-selected Qwen model must never silently downgrade or call an
+        # unsupported hf-inference provider. The official 2512 ZeroGPU Space is
+        # the only configured hosted route for this model.
         if qwen_spaces:
-            stages.append(("Qwen ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
-        if qwen_inf:
-            stages.append(("Qwen Image Inference", _try_hf_inference_image, {**common, "models": qwen_inf}))
+            stages.append(("Qwen Image 2512 ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
     elif model_choice == "flux_2_dev":
         # FLUX is used only when explicitly selected. Try the direct inference
         # endpoint first so a successful primary route is not mislabeled as fallback.
@@ -1265,13 +1270,10 @@ def _call_hf_image_model(
         if other_hd_spaces:
             stages.append(("HF FLUX ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": other_hd_spaces}))
     else:
-        # Auto prioritizes Qwen-Image-2512 ZeroGPU and Qwen inference.
-        # It does not silently fall back to portrait-prone FLUX or unsupported SD 3.5 Router models.
-        qwen_inf = [m for m in all_inf_models if "qwen" in m.lower()]
+        # Auto may try the official Qwen ZeroGPU Space first. Do not call
+        # hf-inference for Qwen: the model has no supported provider there.
         if qwen_spaces:
             stages.append(("Qwen ZeroGPU (preferred)", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
-        if qwen_inf:
-            stages.append(("Qwen Image Inference", _try_hf_inference_image, {**common, "models": qwen_inf}))
 
     errors: list[str] = []
     for idx, (stage_label, fn, kwargs) in enumerate(stages):
