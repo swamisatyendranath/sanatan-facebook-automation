@@ -1091,9 +1091,9 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         raise HTTPException(status_code=503, detail="Gemini API key is not configured on the Studio backend.")
     model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
     voice = payload.voice.strip()
-    # Dedicated designed-voice IDs are configured server-side after they are
-    # created in the user's authorized Gemini Voice Design project. Never
-    # silently substitute an adult preset for a requested character.
+    # Prefer a dedicated designed voice when configured. Otherwise use the
+    # selected Gemini speaker with an explicitly identified prompt-directed
+    # character performance; never claim this is a separate stored voice.
     designed_voice_env = {
         "baby_girl": "GEMINI_VOICE_BABY_GIRL_ID",
         "baby_boy": "GEMINI_VOICE_BABY_BOY_ID",
@@ -1101,14 +1101,14 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         "rakshas": "GEMINI_VOICE_RAKSHAS_ID",
     }
     required_voice_env = designed_voice_env.get(payload.voice_persona)
+    character_mode = "natural"
     if required_voice_env:
         designed_voice_id = os.getenv(required_voice_env, "").strip()
-        if not designed_voice_id:
-            raise HTTPException(
-                status_code=503,
-                detail=f"{payload.voice_persona.replace('_', ' ').title()} is not configured yet. Add its dedicated Gemini Voice Design ID as {required_voice_env}; no adult voice will be substituted."
-            )
-        voice = designed_voice_id
+        if designed_voice_id:
+            voice = designed_voice_id
+            character_mode = "dedicated_designed_voice"
+        else:
+            character_mode = "prompt_directed_experimental"
     personas = {
         "natural": "Use the selected voice's natural identity and timbre. Do not imitate another age or alter pitch.",
         "baby_boy": "A genuinely youthful young boy character, playful and curious, with natural childlike articulation and lively expression. Do not create this effect by mechanically raising pitch; no echo, reverb, chorus or robotic processing.",
@@ -1181,7 +1181,12 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         if not audio_b64:
             raise ValueError("Gemini returned no audio data.")
         return {"mime_type": "audio/wav", "audio_data": audio_b64,
-                "provider": "Gemini TTS", "model": model, "voice": voice}
+                "provider": "Gemini TTS", "model": model, "voice": voice,
+                "character_mode": character_mode,
+                "character_note": ("Dedicated designed voice" if character_mode == "dedicated_designed_voice"
+                                   else "Prompt-directed experimental performance; not a separate stored voice"
+                                   if character_mode == "prompt_directed_experimental"
+                                   else "Natural selected voice")}
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         detail_text = exc.response.text[:500]
