@@ -246,6 +246,11 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(nvidia_calls[1][2]["mode"], "base")
         self.assertEqual(nvidia_calls[1][2]["cfg_scale"], 3.5)
         self.assertEqual(nvidia_calls[1][2]["steps"], 20)
+        self.assertNotIn("seed", nvidia_calls[1][2])
+        self.assertEqual(
+            set(nvidia_calls[1][2].keys()),
+            {"prompt", "mode", "cfg_scale", "width", "height", "steps"},
+        )
         self.assertIn("ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev", nvidia_calls[1][0])
         self.assertIn("golden Om mandala halo", nvidia_calls[1][2]["prompt"])
 
@@ -289,6 +294,11 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("flux.1-schnell", nv_schnell_calls[1][0])
         self.assertEqual(nv_schnell_calls[1][1]["steps"], 4)
         self.assertEqual(nv_schnell_calls[1][1]["cfg_scale"], 1.0)
+        self.assertNotIn("seed", nv_schnell_calls[1][1])
+        self.assertEqual(
+            set(nv_schnell_calls[1][1].keys()),
+            {"prompt", "cfg_scale", "width", "height", "steps"},
+        )
         self.assertEqual(nv_schnell_calls[1][2].read, 25.0)
 
         # 3c. When both NVIDIA models time out -> stops key retries immediately + Cloudflare 429 -> flux-1-schnell (num_steps=8)
