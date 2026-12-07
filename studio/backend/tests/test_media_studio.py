@@ -242,14 +242,56 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(nvidia_calls[0][1], "Bearer nv_1")
         self.assertEqual(nvidia_calls[1][1], "Bearer nv_2")
         self.assertEqual(nvidia_calls[1][3].connect, 10.0)
-        self.assertEqual(nvidia_calls[1][3].read, 45.0)
+        self.assertEqual(nvidia_calls[1][3].read, 55.0)
         self.assertEqual(nvidia_calls[1][2]["mode"], "base")
         self.assertEqual(nvidia_calls[1][2]["cfg_scale"], 3.5)
         self.assertEqual(nvidia_calls[1][2]["steps"], 20)
         self.assertIn("ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev", nvidia_calls[1][0])
         self.assertIn("golden Om mandala halo", nvidia_calls[1][2]["prompt"])
 
-        # 3b. ReadTimeout on NVIDIA NIM stops key retries immediately + Cloudflare 429 falls back to flux-1-schnell (num_steps=8)
+        # 3b. ReadTimeout on flux.1-dev immediately tries NVIDIA H100 flux.1-schnell (steps=4, cfg_scale=1.0, 25s timeout)
+        nv_schnell_calls = []
+
+        def fake_nv_dev_timeout_to_schnell(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
+            import httpx
+
+            nv_schnell_calls.append((url, json, timeout))
+            if "flux.1-dev" in url:
+                raise httpx.ReadTimeout("NVIDIA flux.1-dev read timeout")
+            return _FakeHttpxResponse(
+                status_code=200,
+                json_data={"artifacts": [{"base64": base64.b64encode(fake_png).decode("ascii")}]},
+            )
+
+        with patch.dict(
+            os.environ,
+            {
+                "NVIDIA_API_KEYS": "nv_1,nv_2",
+                "NVIDIA_API_KEY": "",
+                "GEMINI_API_KEYS": "",
+                "GEMINI_API_KEY": "",
+                "CLOUDFLARE_ACCOUNT_ID": "",
+                "CLOUDFLARE_API_TOKEN": "",
+            },
+            clear=False,
+        ):
+            with patch("app.media_studio.httpx.post", side_effect=fake_nv_dev_timeout_to_schnell):
+                res_nv_schnell = media_studio.generate_studio_image(
+                    prompt="Hanuman meditating silently",
+                    aspect_ratio="9:16",
+                    seed=77,
+                    model_choice="auto",
+                )
+
+        self.assertEqual(res_nv_schnell["provider"], "NVIDIA NIM")
+        self.assertEqual(res_nv_schnell["model"], "black-forest-labs/flux.1-schnell")
+        self.assertEqual(len(nv_schnell_calls), 2)
+        self.assertIn("flux.1-schnell", nv_schnell_calls[1][0])
+        self.assertEqual(nv_schnell_calls[1][1]["steps"], 4)
+        self.assertEqual(nv_schnell_calls[1][1]["cfg_scale"], 1.0)
+        self.assertEqual(nv_schnell_calls[1][2].read, 25.0)
+
+        # 3c. When both NVIDIA models time out -> stops key retries immediately + Cloudflare 429 -> flux-1-schnell (num_steps=8)
         nv_timeout_attempts = []
         cf_schnell_calls = []
 
@@ -257,7 +299,7 @@ class MediaStudioUnitTests(unittest.TestCase):
             import httpx
 
             if "ai.api.nvidia.com" in url:
-                nv_timeout_attempts.append((headers or {}).get("Authorization", ""))
+                nv_timeout_attempts.append((url, (headers or {}).get("Authorization", "")))
                 raise httpx.ReadTimeout("NVIDIA NIM read timeout")
             if "api.cloudflare.com" in url:
                 cf_schnell_calls.append((url, data, json))
@@ -288,7 +330,7 @@ class MediaStudioUnitTests(unittest.TestCase):
                     model_choice="auto",
                 )
 
-        self.assertEqual(len(nv_timeout_attempts), 1)
+        self.assertEqual(len(nv_timeout_attempts), 2)  # 1 timeout on dev + 1 timeout on schnell (never 3x retries per model)
         self.assertEqual(res_schnell_cf["provider"], "Cloudflare Workers AI")
         self.assertEqual(res_schnell_cf["model"], "@cf/black-forest-labs/flux-1-schnell")
         self.assertIn("flux-1-schnell", cf_schnell_calls[-1][0])
@@ -353,7 +395,7 @@ class MediaStudioUnitTests(unittest.TestCase):
                 return _FakeHttpxResponse(status_code=429, text="Skip art director in this subtest")
             if "gemini-2.5-flash-image" in url or "gemini-2.0-flash-exp-image-generation" in url:
                 return _FakeHttpxResponse(status_code=400, text="Model image modality unavailable")
-            if "imagen-4.0-generate-001:predict" in url:
+            if "imagen-3.0-generate-002:predict" in url or "imagen-4.0-generate-001:predict" in url:
                 return _FakeHttpxResponse(status_code=404, text="Model not found in region")
             if "imagen-4.0-fast-generate-001:predict" in url:
                 return _FakeHttpxResponse(
@@ -408,7 +450,41 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(rot_keys[0][1], "gem_k1")
         self.assertEqual(rot_keys[1][1], "gem_k2")
 
-        # 7. When NVIDIA + Cloudflare fail, auto reaches Pollinations (12s timeout, <280 chars, gptimage -> flux)
+        # 7. When POLLINATIONS_API_KEY is unset, skip gen.pollinations.ai and call keyless image.pollinations.ai/prompt/...&model=flux
+        keyless_pol_urls = []
+
+        def fake_pol_keyless(url, headers=None, timeout=None, follow_redirects=True):
+            keyless_pol_urls.append(url)
+            return _FakeHttpxResponse(status_code=200, content=fake_large_jpeg, headers={"content-type": "image/jpeg"})
+
+        with patch.dict(
+            os.environ,
+            {
+                "NVIDIA_API_KEYS": "",
+                "NVIDIA_API_KEY": "",
+                "GEMINI_API_KEYS": "",
+                "GEMINI_API_KEY": "",
+                "HF_TOKENS": "",
+                "POLLINATIONS_API_KEY": "",
+                "CLOUDFLARE_ACCOUNT_ID": "",
+                "CLOUDFLARE_API_TOKEN": "",
+            },
+            clear=False,
+        ):
+            with patch("app.media_studio.httpx.get", side_effect=fake_pol_keyless):
+                res_pol_keyless = media_studio.generate_studio_image(
+                    prompt="Surya Dev rising over Ganga",
+                    aspect_ratio="9:16",
+                    seed=777,
+                    model_choice="auto",
+                )
+        self.assertEqual(res_pol_keyless["provider"], "Pollinations AI")
+        self.assertEqual(res_pol_keyless["model"], "pollinations/flux")
+        self.assertTrue(keyless_pol_urls[0].startswith("https://image.pollinations.ai/prompt/"))
+        self.assertIn("?width=768&height=1360&seed=777&nologo=true&model=flux", keyless_pol_urls[0])
+        self.assertNotIn("gen.pollinations.ai", keyless_pol_urls[0])
+
+        # 8. With POLLINATIONS_API_KEY set, tries gen.pollinations.ai with bearer auth + 12s timeout + auto -> Gemini fallback on Cloudflare 429
         pol_auth_headers = []
 
         def fake_pol_get(url, headers=None, timeout=None, follow_redirects=True):
@@ -436,18 +512,19 @@ class MediaStudioUnitTests(unittest.TestCase):
                 "GEMINI_API_KEY": "",
                 "HF_TOKENS": "",
                 "POLLINATIONS_API_KEY": "pol_secret_key",
-                "CLOUDFLARE_ACCOUNT_ID": "",
-                "CLOUDFLARE_API_TOKEN": "",
+                "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
+                "CLOUDFLARE_API_TOKEN": "cf_tok",
             },
             clear=False,
         ):
-            with patch("app.media_studio.httpx.get", side_effect=fake_pol_get):
-                res_pol = media_studio.generate_studio_image(
-                    prompt=long_prompt,
-                    aspect_ratio="9:16",
-                    seed=555,
-                    model_choice="auto",
-                )
+            with patch("app.media_studio.httpx.post", return_value=_FakeHttpxResponse(status_code=429, text="CF exhausted")):
+                with patch("app.media_studio.httpx.get", side_effect=fake_pol_get):
+                    res_pol = media_studio.generate_studio_image(
+                        prompt=long_prompt,
+                        aspect_ratio="9:16",
+                        seed=555,
+                        model_choice="auto",
+                    )
 
         from urllib.parse import unquote
 
@@ -464,6 +541,41 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("?model=flux&width=768&height=1360&seed=555&nologo=true", pol_calls[1][0])
         self.assertEqual(pol_calls[1][2], 12.0)
         self.assertIn("Mozilla/5.0", pol_calls[1][1]["User-Agent"])
+
+        # 9. When Cloudflare hits 429 in auto, GEMINI_API_KEY succeeds right after NVIDIA + Cloudflare
+        def fake_cf_429_to_gemini(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
+            if "api.cloudflare.com" in url:
+                return _FakeHttpxResponse(status_code=429, text="Cloudflare daily neurons exhausted")
+            if "gemini-3.5-flash" in url or "gemini-2.5-flash:" in url:
+                return _FakeHttpxResponse(status_code=429, text="Skip art director")
+            if "imagen-3.0-generate-002:predict" in url:
+                return _FakeHttpxResponse(
+                    status_code=200,
+                    json_data={"predictions": [{"bytesBase64Encoded": base64.b64encode(fake_png).decode("ascii"), "mimeType": "image/png"}]},
+                )
+            return _FakeHttpxResponse(status_code=404, text="Skip earlier model")
+
+        with patch.dict(
+            os.environ,
+            {
+                "NVIDIA_API_KEYS": "",
+                "NVIDIA_API_KEY": "",
+                "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
+                "CLOUDFLARE_API_TOKEN": "cf_tok",
+                "GEMINI_API_KEYS": "",
+                "GEMINI_API_KEY": "gem_fb_key",
+            },
+            clear=False,
+        ):
+            with patch("app.media_studio.httpx.post", side_effect=fake_cf_429_to_gemini):
+                res_auto_gem = media_studio.generate_studio_image(
+                    prompt="Ram Darbar morning celebration",
+                    aspect_ratio="9:16",
+                    model_choice="auto",
+                )
+        self.assertEqual(res_auto_gem["provider"], "Google Gemini / Imagen")
+        self.assertEqual(res_auto_gem["model"], "imagen-3.0-generate-002")
+        self.assertTrue(res_auto_gem["fallback_used"])
 
     def test_prompt_enhancer_uses_gemini_or_template_fallback(self):
         # 1. Gemini API path: tries gemini-3.5-flash across GEMINI_API_KEYS -> falls back to gemini-2.5-flash on 404/429
