@@ -379,6 +379,16 @@ def _detect_image_mime(raw: bytes, fallback: str = "image/jpeg") -> str:
     return fallback
 
 
+_DEITY_ATTIRE_RE = re.compile(
+    r"\b(?:shiva|mahadev|bholenath|ram|rama|krishna|hanuman|ganesha|ganesh|vishnu|narayan|"
+    r"durga|kali|lakshmi|saraswati|parvati|sita|radha|surya|indra|deity|god|goddess)\b",
+    re.IGNORECASE,
+)
+_ATTIRE_NEGATIVE_GUARD = (
+    "nude, naked, bare anatomy, bare chest, shirtless, topless, nsfw, exposed skin, suggestive, partial nudity"
+)
+
+
 def _compose_styled_image_prompt(
     *,
     prompt: str,
@@ -412,11 +422,19 @@ def _compose_styled_image_prompt(
         ref_hint = f" {mode_phrase} from reference images (reference weight {reference_weight:.2f}). {labels}".strip()
 
     user_clean = " ".join((prompt or "").strip().split())
+    if _DEITY_ATTIRE_RE.search(user_clean) and not re.search(r"\b(?:dhoti|saree|robes|angavastram|attire)\b", user_clean, re.IGNORECASE):
+        user_clean = (
+            f"{user_clean}, modestly attired in traditional silk dhoti or sacred robes, angavastram drape, and rudraksha beads"
+        )
     style_suffix = f" {ratio_hint} Style: {preset_cfg['suffix']}. No text, no watermark.{ref_hint}"
     budget = max(200, 3200 - len(style_suffix))
     full_prompt = user_clean[:budget].rstrip() + style_suffix
 
-    neg_parts = [p.strip() for p in (negative_prompt or "", preset_cfg["negative"]) if p and p.strip()]
+    neg_parts = [
+        p.strip()
+        for p in (negative_prompt or "", _ATTIRE_NEGATIVE_GUARD, preset_cfg["negative"])
+        if p and p.strip()
+    ]
     merged_neg = ", ".join(dict.fromkeys(neg_parts))[:1000]
     return full_prompt, merged_neg
 
@@ -480,14 +498,24 @@ def _try_cloudflare_image(
         json_payload["seed"] = int(seed)
 
     errors: list[str] = []
-    for model in resolve_cloudflare_image_models():
+    cf_models = resolve_cloudflare_image_models()
+    idx_cursor = 0
+    while idx_cursor < len(cf_models):
+        model = cf_models[idx_cursor]
+        idx_cursor += 1
         url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
         headers = {"Authorization": f"Bearer {api_token}"}
-        req_specs: list[dict[str, Any]] = [
-            {"data": form_data, "files": files if files else None} for form_data in form_attempts
-        ]
-        if not files and "flux-2" not in model:
-            req_specs.append({"json": json_payload})
+        if model == "@cf/black-forest-labs/flux-1-schnell":
+            req_specs: list[dict[str, Any]] = [
+                {"json": {"prompt": full_prompt, "num_steps": 8}},
+                {"data": {"prompt": full_prompt, "num_steps": "8"}},
+            ]
+        else:
+            req_specs = [
+                {"data": form_data, "files": files if files else None} for form_data in form_attempts
+            ]
+            if not files and "flux-2" not in model:
+                req_specs.append({"json": json_payload})
 
         resp = None
         for idx, spec in enumerate(req_specs):
@@ -506,8 +534,13 @@ def _try_cloudflare_image(
         if resp.status_code >= 400:
             err_msg = f"{model} HTTP {resp.status_code}: {' '.join((resp.text or '').split())[:160]}"
             errors.append(err_msg)
+            if resp.status_code == 429 and model != "@cf/black-forest-labs/flux-1-schnell" and not files:
+                # Daily heavy-model neurons exhausted: try lightweight flux-1-schnell (num_steps=8) once before Pollinations.
+                cf_models = ["@cf/black-forest-labs/flux-1-schnell"]
+                idx_cursor = 0
+                continue
             if resp.status_code in (401, 403, 429):
-                break  # Account-level auth or daily neuron quota reached.
+                break
             continue
 
         ct = (resp.headers.get("content-type") or "image/jpeg").lower()
@@ -1210,26 +1243,27 @@ def _try_nvidia_image(
                 "width": nim_w,
                 "height": nim_h,
                 "seed": eff_seed,
-                "steps": 30,
+                "steps": 20,
             }
             min_payload: dict[str, Any] = {
                 "prompt": full_prompt,
                 "width": nim_w,
                 "height": nim_h,
-                "steps": 30,
+                "steps": 20,
             }
         else:
             full_payload = {
                 "prompt": full_prompt,
                 "cfg_scale": 3.5,
                 "aspect_ratio": nim_ratio,
-                "steps": 30,
+                "steps": 20,
                 "seed": eff_seed,
             }
             if merged_negative:
                 full_payload["negative_prompt"] = merged_negative[:500]
-            min_payload = {"prompt": full_prompt, "aspect_ratio": nim_ratio, "steps": 30}
+            min_payload = {"prompt": full_prompt, "aspect_ratio": nim_ratio, "steps": 20}
 
+        nv_timeout = httpx.Timeout(45.0, connect=10.0)
         ordered_keys = [k for k in keys if k not in rate_limited_keys] + [k for k in keys if k in rate_limited_keys]
         for key_idx, api_key in enumerate(ordered_keys):
             headers = {
@@ -1238,18 +1272,14 @@ def _try_nvidia_image(
                 "Content-Type": "application/json",
             }
             try:
-                resp = httpx.post(url, headers=headers, json=full_payload, timeout=25.0)
+                resp = httpx.post(url, headers=headers, json=full_payload, timeout=nv_timeout)
                 if resp.status_code in (400, 422):
-                    resp = httpx.post(url, headers=headers, json=min_payload, timeout=25.0)
-                if resp.status_code in (402, 429):
-                    rate_limited_keys.add(api_key)
+                    resp = httpx.post(url, headers=headers, json=min_payload, timeout=nv_timeout)
+                if resp.status_code in (401, 402, 403, 429) or resp.status_code >= 500:
+                    if resp.status_code in (402, 429):
+                        rate_limited_keys.add(api_key)
                     err_msg = f"{model_name} HTTP {resp.status_code}: {' '.join((resp.text or '').split())[:180]}"
-                    logger.warning("NVIDIA NIM %s key #%d rate-limited: %s", model_name, key_idx + 1, err_msg)
-                    errors.append(err_msg)
-                    continue
-                if resp.status_code in (401, 403):
-                    err_msg = f"{model_name} HTTP {resp.status_code}: {' '.join((resp.text or '').split())[:180]}"
-                    logger.warning("NVIDIA NIM %s key #%d auth failed: %s", model_name, key_idx + 1, err_msg)
+                    logger.warning("NVIDIA NIM %s key #%d retryable error: %s", model_name, key_idx + 1, err_msg)
                     errors.append(err_msg)
                     continue
                 if resp.status_code == 404:
@@ -1259,9 +1289,9 @@ def _try_nvidia_image(
                     break
                 if resp.status_code >= 400:
                     err_msg = f"{model_name} HTTP {resp.status_code}: {' '.join((resp.text or '').split())[:180]}"
-                    logger.warning("NVIDIA NIM %s key #%d HTTP error: %s", model_name, key_idx + 1, err_msg)
+                    logger.warning("NVIDIA NIM %s key #%d client error: %s", model_name, key_idx + 1, err_msg)
                     errors.append(err_msg)
-                    continue
+                    break
 
                 data = resp.json()
                 encoded: str | None = None
@@ -1287,11 +1317,17 @@ def _try_nvidia_image(
                         }
                 errors.append(f"{model_name}: empty image payload from NVIDIA NIM")
                 break
+            except (httpx.TimeoutException, TimeoutError) as exc:
+                # Do not retry remaining keys on ReadTimeout/connect timeout; fall through immediately.
+                err_msg = f"{model_name}: {type(exc).__name__}: {str(exc)[:180]}"
+                logger.warning("NVIDIA NIM %s key #%d timeout (stopping retries): %s", model_name, key_idx + 1, err_msg)
+                errors.append(err_msg)
+                break
             except Exception as exc:
                 err_msg = f"{model_name}: {type(exc).__name__}: {str(exc)[:180]}"
                 logger.warning("NVIDIA NIM %s key #%d exception: %s", model_name, key_idx + 1, err_msg)
                 errors.append(err_msg)
-                continue
+                break
 
     raise RuntimeError("; ".join(errors) or "NVIDIA NIM image generation failed.")
 

@@ -62,7 +62,11 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertNotIn("NOT A GENERIC YOGI", miniature_prompt)
         self.assertIn("Pahari, Kangra, and Rajasthani Indian miniature painting", miniature_prompt)
         self.assertIn("4:5", miniature_prompt)
+        self.assertIn("dhoti", miniature_prompt)
+        self.assertIn("rudraksha", miniature_prompt)
         self.assertIn("modern buildings", miniature_neg)
+        self.assertIn("shirtless", miniature_neg)
+        self.assertIn("nude", miniature_neg)
 
         oil_prompt, _ = media_studio._compose_styled_image_prompt(
             prompt="Ram Darbar morning aarti",
@@ -237,12 +241,58 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertFalse(res_nv_portrait["fallback_used"])
         self.assertEqual(nvidia_calls[0][1], "Bearer nv_1")
         self.assertEqual(nvidia_calls[1][1], "Bearer nv_2")
-        self.assertEqual(nvidia_calls[1][3], 25.0)
+        self.assertEqual(nvidia_calls[1][3].connect, 10.0)
+        self.assertEqual(nvidia_calls[1][3].read, 45.0)
         self.assertEqual(nvidia_calls[1][2]["mode"], "base")
         self.assertEqual(nvidia_calls[1][2]["cfg_scale"], 3.5)
-        self.assertEqual(nvidia_calls[1][2]["steps"], 30)
+        self.assertEqual(nvidia_calls[1][2]["steps"], 20)
         self.assertIn("ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev", nvidia_calls[1][0])
         self.assertIn("golden Om mandala halo", nvidia_calls[1][2]["prompt"])
+
+        # 3b. ReadTimeout on NVIDIA NIM stops key retries immediately + Cloudflare 429 falls back to flux-1-schnell (num_steps=8)
+        nv_timeout_attempts = []
+        cf_schnell_calls = []
+
+        def fake_nv_timeout_cf_429(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
+            import httpx
+
+            if "ai.api.nvidia.com" in url:
+                nv_timeout_attempts.append((headers or {}).get("Authorization", ""))
+                raise httpx.ReadTimeout("NVIDIA NIM read timeout")
+            if "api.cloudflare.com" in url:
+                cf_schnell_calls.append((url, data, json))
+                if "flux-2-dev" in url:
+                    return _FakeHttpxResponse(status_code=429, text="Daily 10000 neurons exhausted")
+                if "flux-1-schnell" in url:
+                    return _FakeHttpxResponse(status_code=200, content=fake_png, headers={"content-type": "image/png"})
+            return _FakeHttpxResponse(status_code=500, text="Unexpected")
+
+        with patch.dict(
+            os.environ,
+            {
+                "NVIDIA_API_KEYS": "nv_1,nv_2,nv_3",
+                "NVIDIA_API_KEY": "",
+                "GEMINI_API_KEYS": "",
+                "GEMINI_API_KEY": "",
+                "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
+                "CLOUDFLARE_API_TOKEN": "cf_tok",
+                "CLOUDFLARE_IMAGE_MODEL": "",
+                "CLOUDFLARE_IMAGE_MODELS": "",
+            },
+            clear=False,
+        ):
+            with patch("app.media_studio.httpx.post", side_effect=fake_nv_timeout_cf_429):
+                res_schnell_cf = media_studio.generate_studio_image(
+                    prompt="Hanuman meditating silently",
+                    aspect_ratio="9:16",
+                    model_choice="auto",
+                )
+
+        self.assertEqual(len(nv_timeout_attempts), 1)
+        self.assertEqual(res_schnell_cf["provider"], "Cloudflare Workers AI")
+        self.assertEqual(res_schnell_cf["model"], "@cf/black-forest-labs/flux-1-schnell")
+        self.assertIn("flux-1-schnell", cf_schnell_calls[-1][0])
+        self.assertEqual(cf_schnell_calls[-1][2]["num_steps"], 8)
 
         # 4. auto skips ZeroGPU/HF Router completely -> NVIDIA -> Cloudflare flux-2-dev (20s timeout, steps=28) -> Pollinations (12s timeout)
         cf_chain_calls = []
