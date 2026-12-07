@@ -1669,7 +1669,10 @@ def generate_studio_image(
         if gemini_ready:
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
         pipeline.append(("Pollinations AI", _run_pollinations))
-    elif choice in ("qwen_image_2512", "flux_2_dev", "flux_1_schnell"):
+    elif choice == "qwen_image_2512":
+        # Explicit Qwen selection is strict: never substitute another provider/model.
+        pipeline = [("Hugging Face Qwen Image 2512", _run_hf)]
+    elif choice in ("flux_2_dev", "flux_1_schnell"):
         pipeline = [("Hugging Face", _run_hf)]
         if nvidia_ready:
             pipeline.append(("NVIDIA NIM", _run_nvidia))
