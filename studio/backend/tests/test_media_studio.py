@@ -85,7 +85,8 @@ class MediaStudioUnitTests(unittest.TestCase):
         from PIL import Image
 
         png_buffer = io.BytesIO()
-        Image.new("RGB", (16, 16), (24, 48, 72)).save(png_buffer, format="PNG")
+        pixels = bytes((index * 37) % 256 for index in range(64 * 64 * 3))
+        Image.frombytes("RGB", (64, 64), pixels).save(png_buffer, format="PNG")
         fake_png = png_buffer.getvalue()
 
         # 1. Explicit cloudflare_flux succeeds directly with aspect ratio 1:1 & seed
