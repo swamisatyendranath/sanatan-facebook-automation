@@ -943,7 +943,7 @@ class MediaStudioFastAPITests(unittest.TestCase):
 
         for legacy_choice in ("flux_1_dev", "flux_1_schnell"):
             req = SceneImageRequest(prompt="Devotional sunrise diya", model_choice=legacy_choice)
-            self.assertEqual(req.model_choice, "auto_best")
+            self.assertEqual(req.model_choice, "auto")
 
 
 if __name__ == "__main__":
