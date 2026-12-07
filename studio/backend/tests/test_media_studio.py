@@ -172,7 +172,7 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("parameters", hf_attempts[3][2])
         self.assertEqual(list(hf_attempts[4][2].keys()), ["inputs"])
 
-        # 3. auto runs Cinematic Art Director (gemini-3.5-flash) + NVIDIA NIM (#1 flux.1-schnell with cfg_scale=0, never frontend guidance_scale=4.5, 832x1216 / 1216x832 / 1024x1024, 429 rotation)
+        # 3. auto runs Cinematic Art Director (gemini-3.5-flash) + NVIDIA NIM (#1 flux.1-dev steps=28 cfg_scale=3.5 90s timeout, 429 rotation)
         nvidia_calls = []
 
         def fake_nvidia_and_director(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
@@ -237,7 +237,7 @@ class MediaStudioUnitTests(unittest.TestCase):
                 )
 
         self.assertEqual(res_nv_portrait["provider"], "NVIDIA NIM")
-        self.assertEqual(res_nv_portrait["model"], "black-forest-labs/flux.1-schnell")
+        self.assertEqual(res_nv_portrait["model"], "black-forest-labs/flux.1-dev")
         self.assertEqual(res_nv_portrait["image_size"], "832x1216")
         self.assertEqual(res_nv_land["image_size"], "1216x832")
         self.assertEqual(res_nv_sq["image_size"], "1024x1024")
@@ -245,26 +245,27 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(nvidia_calls[0][1], "Bearer nv_1")
         self.assertEqual(nvidia_calls[1][1], "Bearer nv_2")
         self.assertEqual(nvidia_calls[1][3].connect, 10.0)
-        self.assertEqual(nvidia_calls[1][3].read, 25.0)
-        self.assertEqual(nvidia_calls[1][2]["cfg_scale"], 0)
-        self.assertEqual(nvidia_calls[1][2]["steps"], 4)
+        self.assertEqual(nvidia_calls[1][3].read, 90.0)
+        self.assertEqual(nvidia_calls[1][2]["mode"], "base")
+        self.assertEqual(nvidia_calls[1][2]["cfg_scale"], 3.5)
+        self.assertEqual(nvidia_calls[1][2]["steps"], 28)
         self.assertNotIn("seed", nvidia_calls[1][2])
         self.assertEqual(
             set(nvidia_calls[1][2].keys()),
-            {"prompt", "cfg_scale", "width", "height", "steps"},
+            {"prompt", "mode", "cfg_scale", "width", "height", "steps"},
         )
-        self.assertIn("ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell", nvidia_calls[1][0])
+        self.assertIn("ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev", nvidia_calls[1][0])
         self.assertIn("golden Om mandala halo", nvidia_calls[1][2]["prompt"])
 
-        # 3b. ReadTimeout on flux.1-schnell immediately falls back to NVIDIA flux.1-dev (steps=20, cfg_scale=3.5, 20s timeout)
-        nv_dev_calls = []
+        # 3b. ReadTimeout on flux.1-dev falls back to flux.1-schnell (steps=4, cfg_scale=0, no seed, 25s timeout) when Gemini unset
+        nv_schnell_calls = []
 
-        def fake_nv_schnell_timeout_to_dev(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
+        def fake_nv_dev_timeout_to_schnell(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
             import httpx
 
-            nv_dev_calls.append((url, json, timeout))
-            if "flux.1-schnell" in url:
-                raise httpx.ReadTimeout("NVIDIA flux.1-schnell read timeout")
+            nv_schnell_calls.append((url, json, timeout))
+            if "flux.1-dev" in url:
+                raise httpx.ReadTimeout("NVIDIA flux.1-dev read timeout")
             return _FakeHttpxResponse(
                 status_code=200,
                 json_data={"artifacts": [{"base64": base64.b64encode(fake_png).decode("ascii")}]},
@@ -282,8 +283,8 @@ class MediaStudioUnitTests(unittest.TestCase):
             },
             clear=False,
         ):
-            with patch("app.media_studio.httpx.post", side_effect=fake_nv_schnell_timeout_to_dev):
-                res_nv_dev = media_studio.generate_studio_image(
+            with patch("app.media_studio.httpx.post", side_effect=fake_nv_dev_timeout_to_schnell):
+                res_nv_schnell = media_studio.generate_studio_image(
                     prompt="Hanuman meditating silently",
                     aspect_ratio="9:16",
                     guidance=4.5,
@@ -291,19 +292,18 @@ class MediaStudioUnitTests(unittest.TestCase):
                     model_choice="auto",
                 )
 
-        self.assertEqual(res_nv_dev["provider"], "NVIDIA NIM")
-        self.assertEqual(res_nv_dev["model"], "black-forest-labs/flux.1-dev")
-        self.assertEqual(len(nv_dev_calls), 2)
-        self.assertIn("flux.1-dev", nv_dev_calls[1][0])
-        self.assertEqual(nv_dev_calls[1][1]["mode"], "base")
-        self.assertEqual(nv_dev_calls[1][1]["steps"], 20)
-        self.assertEqual(nv_dev_calls[1][1]["cfg_scale"], 3.5)
-        self.assertNotIn("seed", nv_dev_calls[1][1])
+        self.assertEqual(res_nv_schnell["provider"], "NVIDIA NIM")
+        self.assertEqual(res_nv_schnell["model"], "black-forest-labs/flux.1-schnell")
+        self.assertEqual(len(nv_schnell_calls), 2)
+        self.assertIn("flux.1-schnell", nv_schnell_calls[1][0])
+        self.assertEqual(nv_schnell_calls[1][1]["steps"], 4)
+        self.assertEqual(nv_schnell_calls[1][1]["cfg_scale"], 0)
+        self.assertNotIn("seed", nv_schnell_calls[1][1])
         self.assertEqual(
-            set(nv_dev_calls[1][1].keys()),
-            {"prompt", "mode", "cfg_scale", "width", "height", "steps"},
+            set(nv_schnell_calls[1][1].keys()),
+            {"prompt", "cfg_scale", "width", "height", "steps"},
         )
-        self.assertEqual(nv_dev_calls[1][2].read, 20.0)
+        self.assertEqual(nv_schnell_calls[1][2].read, 25.0)
 
         # 3c. When both NVIDIA models time out -> stops key retries immediately + Cloudflare 429 -> flux-1-schnell (num_steps=8)
         nv_timeout_attempts = []
@@ -556,10 +556,13 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(pol_calls[1][2], 12.0)
         self.assertIn("Mozilla/5.0", pol_calls[1][1]["User-Agent"])
 
-        # 9. When Cloudflare hits 429 in auto, GEMINI_API_KEY succeeds right after NVIDIA + Cloudflare
-        def fake_cf_429_to_gemini(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
-            if "api.cloudflare.com" in url:
-                return _FakeHttpxResponse(status_code=429, text="Cloudflare daily neurons exhausted")
+        # 9. In auto mode, GEMINI_API_KEY (Google Imagen 3 / Gemini Image) is prioritized right alongside NVIDIA FLUX.1-dev before flux.1-schnell or Cloudflare
+        auto_gem_urls = []
+
+        def fake_dev_429_to_gemini(url, params=None, json=None, timeout=None, headers=None, data=None, files=None):
+            auto_gem_urls.append(url)
+            if "ai.api.nvidia.com" in url:
+                return _FakeHttpxResponse(status_code=429, text="NVIDIA FLUX.1-dev busy")
             if "gemini-3.5-flash" in url or "gemini-2.5-flash:" in url:
                 return _FakeHttpxResponse(status_code=429, text="Skip art director")
             if "imagen-3.0-generate-002:predict" in url:
@@ -572,7 +575,7 @@ class MediaStudioUnitTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "NVIDIA_API_KEYS": "",
+                "NVIDIA_API_KEYS": "nv_busy",
                 "NVIDIA_API_KEY": "",
                 "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
                 "CLOUDFLARE_API_TOKEN": "cf_tok",
@@ -581,7 +584,7 @@ class MediaStudioUnitTests(unittest.TestCase):
             },
             clear=False,
         ):
-            with patch("app.media_studio.httpx.post", side_effect=fake_cf_429_to_gemini):
+            with patch("app.media_studio.httpx.post", side_effect=fake_dev_429_to_gemini):
                 res_auto_gem = media_studio.generate_studio_image(
                     prompt="Ram Darbar morning celebration",
                     aspect_ratio="9:16",
@@ -590,6 +593,7 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(res_auto_gem["provider"], "Google Gemini / Imagen")
         self.assertEqual(res_auto_gem["model"], "imagen-3.0-generate-002")
         self.assertTrue(res_auto_gem["fallback_used"])
+        self.assertFalse(any("flux.1-schnell" in u or "api.cloudflare.com" in u for u in auto_gem_urls))
 
     def test_prompt_enhancer_uses_gemini_or_template_fallback(self):
         # 1. Gemini API path: tries gemini-3.5-flash across GEMINI_API_KEYS -> falls back to gemini-2.5-flash on 404/429
@@ -747,7 +751,7 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertTrue(status["pollinations_configured"])
         self.assertTrue(status["hf_tokens_configured"])
         self.assertEqual(status["provider"], "NVIDIA NIM")
-        self.assertEqual([c["id"] for c in status["image_model_choices"]], ["auto", "nvidia", "cloudflare", "pollinations", "gemini_imagen"])
+        self.assertEqual([c["id"] for c in status["image_model_choices"]], ["auto", "gemini_imagen", "nvidia", "cloudflare", "pollinations"])
         self.assertEqual(len(status["hf_image_spaces"]), 3)
         self.assertEqual(len(status["style_presets"]), 6)
         self.assertEqual(status["aspect_ratios"], ["9:16", "16:9", "1:1", "4:5"])

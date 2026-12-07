@@ -7,7 +7,7 @@ services:
     branch: premium-upgrade
     rootDir: studio/backend
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --timeout-keep-alive 120 --timeout-graceful-shutdown 120
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION

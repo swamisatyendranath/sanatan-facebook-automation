@@ -58,8 +58,8 @@ DEFAULT_POLLINATIONS_IMAGE_MODELS = (
     "flux",
 )
 DEFAULT_NVIDIA_IMAGE_MODELS = (
-    "black-forest-labs/flux.1-schnell",
     "black-forest-labs/flux.1-dev",
+    "black-forest-labs/flux.1-schnell",
 )
 DEFAULT_HF_HIGH_DETAIL_MODELS = (
     "black-forest-labs/FLUX.1-dev",
@@ -74,11 +74,11 @@ DEFAULT_HF_HIGH_DETAIL_SPACES = (
 )
 DEFAULT_HF_IMAGE_SPACES = DEFAULT_HF_HIGH_DETAIL_SPACES
 IMAGE_MODEL_CHOICES: dict[str, str] = {
-    "auto": "Auto Best (NVIDIA NIM FLUX.1-dev/schnell -> Cloudflare -> Gemini -> Pollinations)",
-    "nvidia": "NVIDIA NIM • FLUX.1-dev / FLUX.1-schnell",
+    "auto": "Auto Best (NVIDIA FLUX.1-dev -> Google Imagen 3 / Gemini Image -> Cloudflare -> Pollinations)",
+    "gemini_imagen": "Google Imagen 3 / Gemini Image",
+    "nvidia": "NVIDIA NIM • FLUX.1-dev -> FLUX.1-schnell",
     "cloudflare": "Cloudflare • FLUX.2-dev",
     "pollinations": "Pollinations AI • FLUX / GPTImage",
-    "gemini_imagen": "Google Gemini 2.5 Flash / Imagen 3 & 4",
 }
 DEFAULT_HF_UPSCALE_SPACES = (
     "ai-forever/Real-ESRGAN",
@@ -308,12 +308,20 @@ def get_studio_media_status() -> dict[str, Any]:
     primary_provider = (
         "NVIDIA NIM"
         if nvidia_configured
-        else ("Cloudflare Workers AI" if cf_configured else "Pollinations AI")
+        else (
+            "Google Gemini / Imagen"
+            if gemini_configured
+            else ("Cloudflare Workers AI" if cf_configured else "Pollinations AI")
+        )
     )
     primary_model = (
         DEFAULT_NVIDIA_IMAGE_MODELS[0]
         if nvidia_configured
-        else (cf_model if cf_configured else f"pollinations/{DEFAULT_POLLINATIONS_IMAGE_MODELS[0]}")
+        else (
+            DEFAULT_GEMINI_IMAGE_MODELS[0]
+            if gemini_configured
+            else (cf_model if cf_configured else f"pollinations/{DEFAULT_POLLINATIONS_IMAGE_MODELS[0]}")
+        )
     )
     return {
         "image_generation_configured": True,
@@ -339,8 +347,8 @@ def get_studio_media_status() -> dict[str, Any]:
         "reference_image_model": cf_model if cf_configured else "gemini-2.5-flash-image",
         "provider": primary_provider,
         "model": primary_model,
-        "image_model_quality": "NVIDIA NIM FLUX.1-dev (30 steps) -> Cloudflare FLUX.2-dev (28 steps) -> Pollinations GPTImage/FLUX",
-        "image_model_billing_note": "Fast direct REST pipeline rotating NVIDIA_API_KEYS -> Cloudflare Workers AI -> zero-quota Pollinations.",
+        "image_model_quality": "NVIDIA FLUX.1-dev (28 steps, 90s) -> Google Imagen 3 / Gemini Image -> Cloudflare FLUX.2-dev -> Pollinations",
+        "image_model_billing_note": "High-precision devotional pipeline prioritizing NVIDIA FLUX.1-dev and Google Imagen 3 / Gemini Image.",
         "free_daily_neuron_allocation": 10000,
         "style_presets": [{"id": k, "label": v["label"]} for k, v in IMAGE_STYLE_PRESETS.items()],
         "aspect_ratios": list(ASPECT_RATIO_DIMENSIONS.keys()),
@@ -1222,8 +1230,9 @@ def _try_nvidia_image(
     guidance: float,
     seed: int | None,
     fallback_used: bool = False,
+    models: list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    """Generate image via NVIDIA NIM GenAI API (black-forest-labs/flux.1-dev), rotating NVIDIA_API_KEYS with 25s timeout."""
+    """Generate image via NVIDIA NIM GenAI API (black-forest-labs/flux.1-dev 90s -> flux.1-schnell), rotating NVIDIA_API_KEYS."""
     keys = nvidia_api_keys_list()
     if not keys:
         raise RuntimeError("NVIDIA_API_KEYS / NVIDIA_API_KEY is not configured.")
@@ -1239,7 +1248,8 @@ def _try_nvidia_image(
 
     errors: list[str] = []
     rate_limited_keys: set[str] = set()
-    for model_name in _nvidia_image_models():
+    target_models = list(models) if models else _nvidia_image_models()
+    for model_name in target_models:
         url = f"https://ai.api.nvidia.com/v1/genai/{model_name}"
         is_schnell = "schnell" in model_name.lower()
         is_flux = "flux" in model_name.lower()
@@ -1265,15 +1275,15 @@ def _try_nvidia_image(
                 "cfg_scale": 3.5,
                 "width": nim_w,
                 "height": nim_h,
-                "steps": 20,
+                "steps": 28,
             }
             min_payload = {
                 "prompt": full_prompt,
                 "width": nim_w,
                 "height": nim_h,
-                "steps": 20,
+                "steps": 28,
             }
-            nv_timeout = httpx.Timeout(20.0, connect=10.0)
+            nv_timeout = httpx.Timeout(90.0, connect=10.0)
         else:
             full_payload = {
                 "prompt": full_prompt,
@@ -1479,6 +1489,22 @@ def generate_studio_image(
             fallback_used=is_fb,
         )
 
+    def _run_nvidia_models(models_subset: list[str]):
+        def _runner(is_fb: bool) -> dict[str, Any]:
+            return _try_nvidia_image(
+                full_prompt=full_prompt,
+                merged_negative=merged_neg,
+                width=width,
+                height=height,
+                aspect_ratio=aspect_ratio,
+                guidance=guidance,
+                seed=seed,
+                fallback_used=is_fb,
+                models=models_subset,
+            )
+
+        return _runner
+
     def _run_gemini(is_fb: bool) -> dict[str, Any]:
         return _try_gemini_image(
             full_prompt=full_prompt,
@@ -1572,14 +1598,20 @@ def generate_studio_image(
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
         pipeline.append(("Pollinations AI", _run_pollinations))
     else:
-        # auto: #1 NVIDIA NIM (flux.1-dev -> flux.1-schnell) -> #2 Cloudflare -> #3 Gemini/Imagen -> #4 Pollinations
+        # auto: prioritize high-precision NVIDIA FLUX.1-dev (steps=28, 90s) alongside Google Imagen 3 / Gemini Image
+        # before fast FLUX.1-schnell, Cloudflare Workers AI, and Pollinations.
+        nv_models = _nvidia_image_models()
+        nv_hq_models = [m for m in nv_models if "schnell" not in m.lower()]
+        nv_fast_models = [m for m in nv_models if "schnell" in m.lower()]
         pipeline = []
-        if nvidia_ready:
-            pipeline.append(("NVIDIA NIM", _run_nvidia))
-        if cf_ready:
-            pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
+        if nvidia_ready and nv_hq_models:
+            pipeline.append(("NVIDIA NIM", _run_nvidia_models(nv_hq_models)))
         if gemini_ready:
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        if nvidia_ready and nv_fast_models:
+            pipeline.append(("NVIDIA NIM Fast", _run_nvidia_models(nv_fast_models)))
+        if cf_ready:
+            pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
         pipeline.append(("Pollinations AI", _run_pollinations))
 
     errors: list[str] = []
