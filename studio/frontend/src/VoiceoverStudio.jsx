@@ -52,21 +52,44 @@ async function renderVoiceEffect(dataUrl,preset,intensity=1) {
   try {
     const decoded=await decoder.decodeAudioData(sourceBytes.slice(0));
     const settings={
-      clean:{cents:0,filter:"peaking",freq:180,db:0,echo:0,reverb:0,drive:0},
-      deep:{cents:-420,filter:"lowshelf",freq:220,db:6,echo:0.02,reverb:0.02,drive:0},
-      child:{cents:0,filter:"peaking",freq:2600,db:1,echo:0,reverb:0,drive:0},
-      sage:{cents:0,filter:"peaking",freq:260,db:1.5,echo:0,reverb:0,drive:0},
-      demon:{cents:-650,filter:"lowshelf",freq:170,db:8,echo:0.26,reverb:0.22,drive:0.22},
-      divine:{cents:0,filter:"highshelf",freq:3800,db:2,echo:0.32,reverb:0.38,drive:0}
+      clean:{label:"Natural / Clean",cents:0,filter:"peaking",freq:180,db:0,echo:0,reverb:0,drive:0},
+      deep:{label:"Deep powerful voice",cents:-260,filter:"lowshelf",freq:180,db:5,echo:0,reverb:0,drive:0},
+      child:{label:"Child voice",cents:90,filter:"highshelf",freq:3200,db:1.5,echo:0,reverb:0,drive:0},
+      girl_voice:{label:"Girl voice",cents:65,filter:"peaking",freq:2800,db:1,echo:0,reverb:0,drive:0},
+      boy_voice:{label:"Boy voice",cents:35,filter:"peaking",freq:2100,db:1,echo:0,reverb:0,drive:0},
+      kid:{label:"Kid",cents:125,filter:"highshelf",freq:3600,db:2,echo:0,reverb:0,drive:0},
+      chipmunk:{label:"Chipmunk",cents:850,filter:"highshelf",freq:4200,db:2,echo:0,reverb:0,drive:0},
+      bee:{label:"Bee",cents:520,filter:"peaking",freq:1700,db:3,echo:0.03,reverb:0,drive:0.02},
+      telephone:{label:"Telephone",cents:0,filter:"bandpass",freq:1450,db:0,echo:0,reverb:0,drive:0},
+      helium:{label:"Helium",cents:720,filter:"highshelf",freq:3000,db:1,echo:0,reverb:0,drive:0},
+      hexafluoride:{label:"Hexa Fluoride",cents:-520,filter:"lowshelf",freq:300,db:3,echo:0,reverb:0,drive:0},
+      underwater:{label:"Under water",cents:-80,filter:"lowpass",freq:720,db:0,echo:0.08,reverb:0.12,drive:0},
+      fast:{label:"Fast",cents:0,speed:1.35,filter:"peaking",freq:180,db:0,echo:0,reverb:0,drive:0},
+      slow:{label:"Slow",cents:0,speed:0.78,filter:"peaking",freq:180,db:0,echo:0,reverb:0,drive:0},
+      karaoke:{label:"Karaoke",cents:0,filter:"peaking",freq:180,db:0,echo:0,reverb:0,drive:0},
+      bass_booster:{label:"Bass Booster",cents:0,filter:"lowshelf",freq:120,db:9,echo:0,reverb:0,drive:0},
+      bass:{label:"Bass",cents:0,filter:"lowshelf",freq:100,db:7,echo:0,reverb:0,drive:0},
+      mid:{label:"Mid",cents:0,filter:"peaking",freq:1100,db:6,echo:0,reverb:0,drive:0},
+      music:{label:"Music bed",cents:0,filter:"peaking",freq:180,db:0,echo:0,reverb:0,drive:0},
+      monster:{label:"Monster",cents:-340,filter:"lowshelf",freq:150,db:7,echo:0.12,reverb:0.18,drive:0.18},
+      cave:{label:"Cave",cents:0,filter:"peaking",freq:500,db:1,echo:0.42,reverb:0.55,drive:0},
+      alien:{label:"Alien",cents:240,filter:"bandpass",freq:1250,db:2,echo:0.18,reverb:0.12,drive:0.08},
+      giant:{label:"Giant",cents:-470,filter:"lowshelf",freq:130,db:8,echo:0.08,reverb:0.2,drive:0.08},
+      devil:{label:"Devil",cents:-560,filter:"lowshelf",freq:160,db:8,echo:0.2,reverb:0.3,drive:0.2},
+      death:{label:"Death",cents:-680,filter:"lowpass",freq:900,db:5,echo:0.3,reverb:0.38,drive:0.12},
+      radio:{label:"Radio",cents:0,filter:"bandpass",freq:1650,db:0,echo:0.015,reverb:0,drive:0.08},
+      sage:{label:"Elderly sage",cents:0,filter:"peaking",freq:260,db:1.5,echo:0,reverb:0,drive:0},
+      divine:{label:"Divine echo",cents:0,filter:"highshelf",freq:3800,db:2,echo:0.32,reverb:0.38,drive:0}
     };
     const cfg=settings[preset]||settings.clean, amount=Math.max(0,Math.min(1.5,Number(intensity)||1));
-    const playbackRate=Math.pow(2,(cfg.cents*amount)/1200);
+    const speed=cfg.speed||1;
+    const playbackRate=speed*Math.pow(2,(cfg.cents*amount)/1200);
     const rate=decoded.sampleRate;
     const tail=(cfg.echo+cfg.reverb)>0?2.0:0.15;
     const outputFrames=Math.ceil((decoded.duration/playbackRate+tail)*rate);
     const offline=new OfflineAudioContext(Math.max(1,Math.min(2,decoded.numberOfChannels)),outputFrames,rate);
     const src=offline.createBufferSource();src.buffer=decoded;
-    const filter=offline.createBiquadFilter();filter.type=cfg.filter;filter.frequency.value=cfg.freq;filter.Q.value=0.85;filter.gain.value=cfg.db*amount;
+    const filter=offline.createBiquadFilter();filter.type=cfg.filter;filter.frequency.value=cfg.freq;filter.Q.value=cfg.filter==="bandpass"?0.75:0.85;filter.gain.value=cfg.db*amount;
     const level=offline.createGain();level.gain.value=0.88;
     src.detune.value=cfg.cents*amount;
     src.connect(filter);filter.connect(level);
@@ -457,7 +480,21 @@ export default function VoiceoverStudio() {
         <p className="clone-intro">Apply local audio effects in your browser. No extra API call, no paid service and no additional TTS quota.</p>
         <label className="field-label">CHOOSE CHARACTER SOUND</label>
         <select className="text-input" value={effectPreset} onChange={e=>setEffectPreset(e.target.value)}>
-          <option value="clean">Natural / Clean</option><option value="deep">Deep powerful male</option><option value="child">Child / High pitch</option><option value="sage">Elderly sage</option><option value="demon">Rakshasa / Demon</option><option value="divine">Divine echo</option>
+          <optgroup label="Character voices">
+            <option value="girl_voice">Girl voice</option><option value="boy_voice">Boy voice</option><option value="kid">Kid</option><option value="child">Child voice</option><option value="chipmunk">Chipmunk</option><option value="bee">Bee</option><option value="deep">Deep powerful voice</option><option value="sage">Elderly sage</option>
+          </optgroup>
+          <optgroup label="Voice transformations">
+            <option value="telephone">Telephone</option><option value="helium">Helium</option><option value="hexafluoride">Hexa Fluoride</option><option value="underwater">Under water</option><option value="radio">Radio</option>
+          </optgroup>
+          <optgroup label="Speed">
+            <option value="fast">Fast</option><option value="slow">Slow</option>
+          </optgroup>
+          <optgroup label="Audio and music">
+            <option value="karaoke">Karaoke</option><option value="bass_booster">Bass Booster</option><option value="bass">Bass</option><option value="mid">Mid</option><option value="music">Music bed (mix separately)</option>
+          </optgroup>
+          <optgroup label="Creative characters">
+            <option value="monster">Monster</option><option value="cave">Cave</option><option value="alien">Alien</option><option value="giant">Giant</option><option value="devil">Devil</option><option value="death">Death</option><option value="divine">Divine echo</option><option value="clean">Natural / Clean</option>
+          </optgroup>
         </select>
         <label className="field-label">EFFECT STRENGTH · {effectIntensity==="1"?"Normal":effectIntensity==="0.65"?"Subtle":"Powerful"}</label>
         <input className="text-input" type="range" min="0.65" max="1.35" step="0.05" value={effectIntensity} onChange={e=>setEffectIntensity(e.target.value)}/>
@@ -509,8 +546,22 @@ export default function VoiceoverStudio() {
           <div className="voice-section-title"><Sparkles size={17}/><strong>Character effects for your cloned voice</strong></div>
           <label className="field-label">USE THE SELECTED CHARACTER SOUND</label>
           <select className="text-input" value={effectPreset} onChange={e=>setEffectPreset(e.target.value)}>
-            <option value="clean">Natural / Clean</option><option value="deep">Deep powerful male</option><option value="child">Child / High pitch</option><option value="sage">Elderly sage</option><option value="demon">Rakshasa / Demon</option><option value="divine">Divine echo</option>
-        </select>
+            <optgroup label="Character voices">
+              <option value="girl_voice">Girl voice</option><option value="boy_voice">Boy voice</option><option value="kid">Kid</option><option value="child">Child voice</option><option value="chipmunk">Chipmunk</option><option value="bee">Bee</option><option value="deep">Deep powerful voice</option><option value="sage">Elderly sage</option>
+            </optgroup>
+            <optgroup label="Voice transformations">
+              <option value="telephone">Telephone</option><option value="helium">Helium</option><option value="hexafluoride">Hexa Fluoride</option><option value="underwater">Under water</option><option value="radio">Radio</option>
+            </optgroup>
+            <optgroup label="Speed">
+              <option value="fast">Fast</option><option value="slow">Slow</option>
+            </optgroup>
+            <optgroup label="Audio and music">
+              <option value="karaoke">Karaoke</option><option value="bass_booster">Bass Booster</option><option value="bass">Bass</option><option value="mid">Mid</option><option value="music">Music bed (mix separately)</option>
+            </optgroup>
+            <optgroup label="Creative characters">
+              <option value="monster">Monster</option><option value="cave">Cave</option><option value="alien">Alien</option><option value="giant">Giant</option><option value="devil">Devil</option><option value="death">Death</option><option value="divine">Divine echo</option><option value="clean">Natural / Clean</option>
+            </optgroup>
+          </select>
         <label className="field-label">EFFECT STRENGTH · {effectIntensity==="1"?"Normal":effectIntensity==="0.65"?"Subtle":"Powerful"}</label>
         <input className="text-input" type="range" min="0.65" max="1.35" step="0.05" value={effectIntensity} onChange={e=>setEffectIntensity(e.target.value)}/>
           <button className="secondary-btn" type="button" onClick={applyCloneEffect} disabled={cloneEffectBusy}>{cloneEffectBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {cloneEffectBusy?"Applying locally…":"Apply effect locally"}</button>
