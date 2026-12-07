@@ -78,9 +78,9 @@ export const CAMERA_MOTION_OPTIONS = [
 ];
 
 export const IMAGE_MODEL_CHOICES = [
-  { id: "auto_best", label: "Auto Best (Cloudflare -> Qwen-2512 -> FLUX.2-dev)" },
-  { id: "qwen_image_2512", label: "Qwen-Image-2512 (2026 Flagship)" },
-  { id: "flux_2_dev", label: "FLUX.2-dev / FLUX.1-dev" },
+  { id: "auto_best", label: "Auto Best (HF FLUX.1-dev / Qwen ZeroGPU -> Cloudflare)" },
+  { id: "qwen_image_2512", label: "Qwen-Image-2512 & Qwen-Image (ZeroGPU + HF)" },
+  { id: "flux_2_dev", label: "FLUX.1-dev / FLUX.1-schnell (HF Free)" },
   { id: "cloudflare_flux", label: "Cloudflare FLUX.2 Klein 9B" },
 ];
 
