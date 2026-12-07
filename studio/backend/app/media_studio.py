@@ -208,7 +208,7 @@ def _allow_flux_schnell(model_choice: str) -> bool:
 
 def hf_image_models(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_MODELS", "").strip()
-    base = [m.strip() for m in re.split(r"[,;\\s]+", override) if m.strip()] if override else list(DEFAULT_HF_IMAGE_MODELS)
+    base = [m.strip() for m in re.split(r"[,;\s]+", override) if m.strip()] if override else list(DEFAULT_HF_IMAGE_MODELS)
     if model_choice == "qwen_image_2512":
         # Qwen-Image-2512 is not currently served by HF's hf-inference provider.
         # Use its official ZeroGPU Space only; never send it to the generic Router.
@@ -230,7 +230,7 @@ def hf_image_models(model_choice: str = "auto_best") -> list[str]:
 
 def hf_image_spaces(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_SPACES", "").strip()
-    base = [s.strip() for s in re.split(r"[,;\\s]+", override) if s.strip()] if override else list(DEFAULT_HF_IMAGE_SPACES)
+    base = [s.strip() for s in re.split(r"[,;\s]+", override) if s.strip()] if override else list(DEFAULT_HF_IMAGE_SPACES)
     if model_choice == "qwen_image_2512":
         preferred = ["Qwen/Qwen-Image-2512"]
     elif model_choice == "flux_2_dev":
