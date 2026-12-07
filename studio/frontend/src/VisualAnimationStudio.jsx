@@ -329,7 +329,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    if (!/^image\\/(png|jpeg|webp|gif)$/i.test(file.type)) {
+    if (!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)) {
       setImageError("Please choose a PNG, JPG, WEBP or GIF image.");
       return;
     }
