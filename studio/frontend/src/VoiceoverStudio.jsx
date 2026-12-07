@@ -104,6 +104,9 @@ export default function VoiceoverStudio() {
   const [gender,setGender]=useState("Male");
   const [voice,setVoice]=useState("Charon");
   const [voicePersona,setVoicePersona]=useState("natural");
+  const [savedCharacterProfiles,setSavedCharacterProfiles]=useState([]);
+  const [characterProfileName,setCharacterProfileName]=useState("");
+  const [selectedCharacterProfile,setSelectedCharacterProfile]=useState("");
   const [delivery,setDelivery]=useState("documentary");
   const [pace,setPace]=useState("measured");
   const [emotion,setEmotion]=useState("warm");
@@ -146,6 +149,39 @@ export default function VoiceoverStudio() {
   const [accessInput,setAccessInput]=useState("");
   const [accessUnlocked,setAccessUnlocked]=useState(false);
   const [accessStorageReady,setAccessStorageReady]=useState(false);
+
+  useEffect(()=>{
+    try {
+      const saved=JSON.parse(localStorage.getItem("sanatan_voice_character_profiles")||"[]");
+      if(Array.isArray(saved))setSavedCharacterProfiles(saved.filter(item=>item&&typeof item.name==="string"&&item.settings));
+    } catch { setSavedCharacterProfiles([]); }
+  },[]);
+  useEffect(()=>{
+    try { localStorage.setItem("sanatan_voice_character_profiles",JSON.stringify(savedCharacterProfiles)); }
+    catch { /* Keep the current session usable if browser storage is unavailable. */ }
+  },[savedCharacterProfiles]);
+  function saveCharacterProfile(){
+    const name=characterProfileName.trim();
+    if(!name)return;
+    const profile={id:globalThis.crypto?.randomUUID?.()||String(Date.now()),name,settings:{gender,language,voice,voicePersona,delivery,pace,emotion,accent}};
+    setSavedCharacterProfiles(current=>[...current.filter(item=>item.name.toLowerCase()!==name.toLowerCase()),profile].slice(-30));
+    setSelectedCharacterProfile(profile.id);setMessage("Character profile saved on this device.");
+  }
+  function loadCharacterProfile(id){
+    const profile=savedCharacterProfiles.find(item=>item.id===id);
+    if(!profile)return;
+    const p=profile.settings||{};
+    setGender(p.gender||"Male");setLanguage(p.language||"Hindi");setVoice(p.voice||"Charon");
+    setVoicePersona(p.voicePersona||"natural");setDelivery(p.delivery||"documentary");
+    setPace(p.pace||"measured");setEmotion(p.emotion||"warm");setAccent(p.accent||"Indian Hindi");
+    setSelectedCharacterProfile(id);setVoicePreviewUrl("");setAudioUrl("");setEffectAudioUrl("");
+    setMessage("Loaded character profile: "+profile.name);
+  }
+  function deleteCharacterProfile(){
+    if(!selectedCharacterProfile)return;
+    setSavedCharacterProfiles(current=>current.filter(item=>item.id!==selectedCharacterProfile));
+    setSelectedCharacterProfile("");setMessage("Character profile removed from this device.");
+  }
 
   useEffect(()=>{
     let active=true;
@@ -381,6 +417,22 @@ export default function VoiceoverStudio() {
         <option value="friendly_adult">Friendly adult · relaxed conversational</option>
       </select>
       <p className="voice-hint">These are performance directions for the TTS model, not pitch-shift filters. Actual voice character depends on the selected Gemini voice and model.</p>
+      <div className="voice-character-library">
+        <div className="voice-section-title"><Sparkles size={16}/><strong>VOICE CHARACTER LIBRARY</strong></div>
+        <p className="voice-hint">Save a complete character setup on this device and reuse it in future stories. This stores voice settings, not an audio recording or a cloned person's voice.</p>
+        <div className="two-fields">
+          <input className="text-input" value={characterProfileName} onChange={e=>setCharacterProfileName(e.target.value)} placeholder="Character name (e.g. Bal Hanuman)" maxLength={60}/>
+          <button className="secondary-btn" type="button" onClick={saveCharacterProfile} disabled={!characterProfileName.trim()}>Save character</button>
+        </div>
+        {savedCharacterProfiles.length>0&&<div className="two-fields">
+          <select className="text-input" value={selectedCharacterProfile} onChange={e=>loadCharacterProfile(e.target.value)}>
+            <option value="">Choose saved character…</option>
+            {savedCharacterProfiles.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+          <button className="text-clear-btn" type="button" onClick={deleteCharacterProfile} disabled={!selectedCharacterProfile}><Trash2 size={13}/> Delete saved</button>
+        </div>}
+        <span className="voice-hint">{savedCharacterProfiles.length} saved character profile(s) · stored locally on this device</span>
+      </div>
       <div className="voice-preview-actions">
         <button className="secondary-btn voice-preview-btn" type="button" onClick={previewSelectedVoice} disabled={voicePreviewBusy}>{voicePreviewBusy?<LoaderCircle className="spin" size={15}/>:<Play size={15}/>} {voicePreviewBusy?"Creating preview…":"Preview selected voice"}</button>
         <span>Short sample · Uses Gemini quota</span>
