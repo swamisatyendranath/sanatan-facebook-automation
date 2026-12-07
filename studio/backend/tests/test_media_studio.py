@@ -141,6 +141,7 @@ class MediaStudioUnitTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
+                "GEMINI_API_KEY": "",
                 "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
                 "CLOUDFLARE_API_TOKEN": "cf_tok",
                 "HF_TOKENS": "hf_1 hf_2;hf_3,hf_4\nhf_5",
@@ -148,14 +149,15 @@ class MediaStudioUnitTests(unittest.TestCase):
             },
             clear=False,
         ):
-            with patch("app.media_studio.httpx.post", side_effect=fake_failover_post):
-                res_fb = media_studio.generate_studio_image(
-                    prompt="Krishna playing bansuri in Vrindavan",
-                    aspect_ratio="4:5",
-                    style_preset="devotional_oil_painting",
-                    seed=108,
-                    model_choice="cloudflare_flux",
-                )
+            with patch("app.media_studio._try_pollinations_image", side_effect=RuntimeError("Pollinations busy")):
+                with patch("app.media_studio.httpx.post", side_effect=fake_failover_post):
+                    res_fb = media_studio.generate_studio_image(
+                        prompt="Krishna playing bansuri in Vrindavan",
+                        aspect_ratio="4:5",
+                        style_preset="devotional_oil_painting",
+                        seed=108,
+                        model_choice="cloudflare_flux",
+                    )
 
         self.assertEqual(res_fb["provider"], "Hugging Face Inference")
         self.assertEqual(res_fb["model"], "black-forest-labs/FLUX.1-dev")
@@ -166,44 +168,98 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("parameters", hf_attempts[3][2])
         self.assertEqual(list(hf_attempts[4][2].keys()), ["inputs"])
 
-        # 3. auto_best runs Qwen ZeroGPU first; when Qwen fails, tries FLUX.1-dev -> SD 3.5 -> FLUX.1-schnell (last resort) BEFORE Cloudflare
-        hf_stage_models = []
+        # 3. auto_best uses Gemini Imagen (#1) -> Gemini Flash Image -> Pollinations FLUX/GPTImage (#2) -> HF/Cloudflare (no FLUX.1-schnell)
+        gemini_calls = []
 
-        def fake_hd_before_schnell(url, headers=None, data=None, files=None, timeout=None, json=None):
-            if "api.cloudflare.com" in url:
-                raise AssertionError("Cloudflare should not run before HF Schnell last resort")
-            hf_stage_models.append(url.rsplit("/", 1)[-1])
-            if "FLUX.1-schnell" in url:
-                return _FakeHttpxResponse(status_code=200, content=fake_png, headers={"content-type": "image/png"})
-            return _FakeHttpxResponse(status_code=503, text="Model loading")
+        def fake_gemini_imagen(url, params=None, json=None, timeout=None, headers=None):
+            gemini_calls.append((url, json))
+            if "imagen-3.0-generate-002:predict" in url:
+                return _FakeHttpxResponse(
+                    status_code=200,
+                    json_data={
+                        "predictions": [
+                            {"bytesBase64Encoded": base64.b64encode(fake_png).decode("ascii"), "mimeType": "image/png"}
+                        ]
+                    },
+                )
+            raise AssertionError(f"Unexpected call after Imagen succeeded: {url}")
 
-        with patch.dict(
-            os.environ,
-            {
-                "CLOUDFLARE_ACCOUNT_ID": "cf_acc",
-                "CLOUDFLARE_API_TOKEN": "cf_tok",
-                "HF_TOKENS": "hf_1,hf_2",
-                "HF_IMAGE_MODELS": "",
-            },
-            clear=False,
-        ):
-            with patch("app.media_studio.httpx.post", side_effect=fake_hd_before_schnell):
-                with patch(
-                    "app.media_studio._try_hf_space_image",
-                    side_effect=RuntimeError("ZeroGPU busy"),
-                ) as mock_space:
-                    res_schnell_last = media_studio.generate_studio_image(
-                        prompt="Lord Shiva meditating at Mount Kailash",
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
+            with patch("app.media_studio.httpx.post", side_effect=fake_gemini_imagen):
+                res_gem = media_studio.generate_studio_image(
+                    prompt="Lord Shiva meditating at Mount Kailash",
+                    aspect_ratio="4:5",
+                    model_choice="auto_best",
+                )
+
+        self.assertEqual(res_gem["provider"], "Google Gemini / Imagen")
+        self.assertEqual(res_gem["model"], "imagen-3.0-generate-002")
+        self.assertFalse(res_gem["fallback_used"])
+        self.assertEqual(gemini_calls[0][1]["parameters"]["aspectRatio"], "3:4")
+
+        # 4. Imagen 404/403 falls through to gemini-2.5-flash-image generateContent; if Gemini fails, Pollinations AI runs BEFORE HF/Cloudflare
+        flash_calls = []
+
+        def fake_flash_image(url, params=None, json=None, timeout=None, headers=None):
+            flash_calls.append((url, json))
+            if "imagen-3.0-generate-002:predict" in url:
+                return _FakeHttpxResponse(status_code=403, text="Imagen quota reached")
+            if "gemini-2.5-flash-image:generateContent" in url:
+                return _FakeHttpxResponse(
+                    status_code=200,
+                    json_data={
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(fake_png).decode("ascii")}}
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                )
+            return _FakeHttpxResponse(status_code=500, text="Unexpected")
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_img_key"}, clear=False):
+            with patch("app.media_studio.httpx.post", side_effect=fake_flash_image):
+                res_flash = media_studio.generate_studio_image(
+                    prompt="Radha Krishna rasleela temple mural",
+                    aspect_ratio="9:16",
+                    model_choice="gemini_imagen",
+                )
+        self.assertEqual(res_flash["provider"], "Google Gemini / Imagen")
+        self.assertEqual(res_flash["model"], "gemini-2.5-flash-image")
+        self.assertEqual(flash_calls[1][1]["generationConfig"]["responseModalities"], ["IMAGE"])
+
+        pol_urls = []
+        fake_large_jpeg = b"\xff\xd8\xff\xe0" + b"\x11" * 2048
+
+        def fake_pol_get(url, headers=None, timeout=None, follow_redirects=True):
+            pol_urls.append(url)
+            if "model=flux" in url:
+                return _FakeHttpxResponse(status_code=503, text="Busy")
+            return _FakeHttpxResponse(
+                status_code=200,
+                content=fake_large_jpeg,
+                headers={"content-type": "image/jpeg"},
+            )
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_img_key", "HF_TOKENS": "hf_1"}, clear=False):
+            with patch("app.media_studio.httpx.post", return_value=_FakeHttpxResponse(status_code=429, text="Gemini limit")):
+                with patch("app.media_studio.httpx.get", side_effect=fake_pol_get):
+                    res_pol = media_studio.generate_studio_image(
+                        prompt="Surya Dev rising over Ganga",
                         aspect_ratio="9:16",
+                        seed=555,
                         model_choice="auto_best",
                     )
 
-        self.assertGreaterEqual(mock_space.call_count, 2)
-        self.assertEqual(res_schnell_last["provider"], "Hugging Face Inference")
-        self.assertEqual(res_schnell_last["model"], "black-forest-labs/FLUX.1-schnell")
-        self.assertTrue(res_schnell_last["fallback_used"])
-        self.assertLess(hf_stage_models.index("FLUX.1-dev"), hf_stage_models.index("FLUX.1-schnell"))
-        self.assertLess(hf_stage_models.index("stable-diffusion-3.5-large"), hf_stage_models.index("FLUX.1-schnell"))
+        self.assertEqual(res_pol["provider"], "Pollinations AI")
+        self.assertEqual(res_pol["model"], "pollinations/gptimage")
+        self.assertTrue(res_pol["fallback_used"])
+        self.assertIn("seed=555&model=flux&nologo=true&enhance=true", pol_urls[0])
+        self.assertIn("seed=555&model=gptimage&nologo=true&enhance=true", pol_urls[1])
 
     def test_prompt_enhancer_uses_gemini_or_template_fallback(self):
         # 1. Gemini API path
@@ -341,12 +397,15 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("semicircular camera orbit", wan_calls[1][2])
         self.assertTrue(any("minterpolate=fps=24" in " ".join(c) for c in ffmpeg_24_calls))
 
-        with patch.dict(os.environ, {"HF_TOKENS": "hf_a hf_b;hf_c,hf_d"}, clear=False):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_ok", "HF_TOKENS": "hf_a hf_b;hf_c,hf_d"}, clear=False):
             status = media_studio.get_studio_media_status()
         self.assertTrue(status["ai_video_async_jobs"])
+        self.assertTrue(status["gemini_image_configured"])
+        self.assertTrue(status["pollinations_configured"])
         self.assertTrue(status["hf_tokens_configured"])
-        self.assertEqual(status["provider"], "Hugging Face Inference")
-        self.assertGreaterEqual(len(status["hf_image_spaces"]), 3)
+        self.assertEqual(status["provider"], "Google Gemini / Imagen")
+        self.assertEqual([c["id"] for c in status["image_model_choices"]], ["auto_best", "gemini_imagen", "pollinations_flux", "cloudflare_flux"])
+        self.assertEqual(len(status["hf_image_spaces"]), 3)
         self.assertEqual(len(status["style_presets"]), 6)
         self.assertEqual(status["aspect_ratios"], ["9:16", "16:9", "1:1", "4:5"])
         self.assertEqual(len(status["image_model_choices"]), 4)
@@ -357,7 +416,10 @@ class MediaStudioUnitTests(unittest.TestCase):
         fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\xcc" * 2048
         img_b64 = "data:image/png;base64," + base64.b64encode(fake_png).decode("ascii")
 
-        # 1. Verify high-detail HF image models + ZeroGPU Qwen priority ahead of FLUX.1-schnell
+        # 1. Verify FLUX.1-schnell is disabled unless explicitly requested & ZeroGPU Qwen schema works cleanly
+        with patch.dict(os.environ, {"HF_IMAGE_MODELS": "black-forest-labs/FLUX.1-schnell,black-forest-labs/FLUX.1-dev", "HF_IMAGE_SPACES": "", "HF_TOKENS": "hf_a,hf_b"}, clear=False):
+            self.assertNotIn("black-forest-labs/FLUX.1-schnell", media_studio.hf_image_models("auto_best"))
+            self.assertIn("black-forest-labs/FLUX.1-schnell", media_studio.hf_image_models("flux_1_schnell"))
         with patch.dict(os.environ, {"HF_IMAGE_MODELS": "", "HF_IMAGE_SPACES": "", "HF_TOKENS": "hf_a,hf_b"}, clear=False):
             default_chain = media_studio.hf_image_models()
             self.assertEqual(
@@ -366,7 +428,6 @@ class MediaStudioUnitTests(unittest.TestCase):
                     "black-forest-labs/FLUX.1-dev",
                     "stabilityai/stable-diffusion-3.5-large",
                     "stabilityai/stable-diffusion-xl-base-1.0",
-                    "black-forest-labs/FLUX.1-schnell",
                 ],
             )
             self.assertEqual(
@@ -375,7 +436,6 @@ class MediaStudioUnitTests(unittest.TestCase):
                     "Qwen/Qwen-Image-2512",
                     "Qwen/Qwen-Image",
                     "black-forest-labs/FLUX.1-dev",
-                    "black-forest-labs/FLUX.1-schnell",
                 ],
             )
             self.assertEqual(
@@ -434,7 +494,7 @@ class MediaStudioUnitTests(unittest.TestCase):
                             prompt="Ganesha writing Mahabharata",
                             aspect_ratio="4:5",
                             seed=108,
-                            model_choice="auto_best",
+                            model_choice="qwen_image_2512",
                         )
                     with patch("app.media_studio.httpx.post", side_effect=fake_hf_direct):
                         res_flux2 = media_studio.generate_studio_image(

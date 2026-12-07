@@ -78,9 +78,9 @@ export const CAMERA_MOTION_OPTIONS = [
 ];
 
 export const IMAGE_MODEL_CHOICES = [
-  { id: "auto_best", label: "Auto Best (Qwen-2512 -> Qwen-Image -> FLUX.1-dev -> SD 3.5 -> Schnell/Cloudflare)" },
-  { id: "qwen_image_2512", label: "Qwen/Qwen-Image-2512 & Qwen-Image (ZeroGPU Photorealism)" },
-  { id: "flux_2_dev", label: "black-forest-labs/FLUX.1-dev & SD 3.5 Large" },
+  { id: "auto_best", label: "Auto Best (Gemini Imagen -> Pollinations FLUX -> HF -> Cloudflare)" },
+  { id: "gemini_imagen", label: "Google Gemini Imagen 3 / Gemini 2.5 Flash Image" },
+  { id: "pollinations_flux", label: "Pollinations AI (FLUX / GPTImage - Free No-Quota)" },
   { id: "cloudflare_flux", label: "Cloudflare @cf/black-forest-labs/flux-2-klein-9b" },
 ];
 

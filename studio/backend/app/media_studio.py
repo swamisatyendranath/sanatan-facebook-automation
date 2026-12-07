@@ -14,6 +14,7 @@ import uuid
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -32,26 +33,31 @@ from .songs_studio import (
 )
 
 DEFAULT_CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-9b"
+DEFAULT_GEMINI_IMAGE_MODELS = (
+    "imagen-3.0-generate-002",
+    "gemini-2.5-flash-image",
+    "gemini-2.0-flash-preview-image-generation",
+)
+DEFAULT_POLLINATIONS_IMAGE_MODELS = (
+    "flux",
+    "gptimage",
+)
 DEFAULT_HF_HIGH_DETAIL_MODELS = (
     "black-forest-labs/FLUX.1-dev",
     "stabilityai/stable-diffusion-3.5-large",
     "stabilityai/stable-diffusion-xl-base-1.0",
 )
-DEFAULT_HF_LAST_RESORT_MODELS = ("black-forest-labs/FLUX.1-schnell",)
-DEFAULT_HF_IMAGE_MODELS = (*DEFAULT_HF_HIGH_DETAIL_MODELS, *DEFAULT_HF_LAST_RESORT_MODELS)
+DEFAULT_HF_IMAGE_MODELS = DEFAULT_HF_HIGH_DETAIL_MODELS
 DEFAULT_HF_HIGH_DETAIL_SPACES = (
     "Qwen/Qwen-Image-2512",
     "Qwen/Qwen-Image",
     "black-forest-labs/FLUX.1-dev",
 )
-DEFAULT_HF_IMAGE_SPACES = (
-    *DEFAULT_HF_HIGH_DETAIL_SPACES,
-    "black-forest-labs/FLUX.1-schnell",
-)
+DEFAULT_HF_IMAGE_SPACES = DEFAULT_HF_HIGH_DETAIL_SPACES
 IMAGE_MODEL_CHOICES: dict[str, str] = {
-    "auto_best": "Auto Best (Qwen-2512 -> Qwen-Image -> FLUX.1-dev -> SD 3.5 -> Schnell/Cloudflare)",
-    "qwen_image_2512": "Qwen/Qwen-Image-2512 & Qwen-Image (ZeroGPU Photorealism)",
-    "flux_2_dev": "black-forest-labs/FLUX.1-dev & SD 3.5 Large",
+    "auto_best": "Auto Best (Gemini Imagen -> Pollinations FLUX -> HF -> Cloudflare)",
+    "gemini_imagen": "Google Gemini Imagen 3 / Gemini 2.5 Flash Image",
+    "pollinations_flux": "Pollinations AI (FLUX / GPTImage - Free No-Quota)",
     "cloudflare_flux": "Cloudflare @cf/black-forest-labs/flux-2-klein-9b",
 }
 DEFAULT_HF_UPSCALE_SPACES = (
@@ -153,20 +159,25 @@ def resolve_cloudflare_image_model() -> str:
     return DEFAULT_CLOUDFLARE_IMAGE_MODEL
 
 
+def _allow_flux_schnell(model_choice: str) -> bool:
+    return model_choice == "flux_1_schnell" or os.getenv("ALLOW_FLUX_SCHNELL", "").strip().lower() in ("1", "true", "yes")
+
+
 def hf_image_models(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_MODELS", "").strip()
     base = [m.strip() for m in re.split(r"[,;\s]+", override) if m.strip()] if override else list(DEFAULT_HF_IMAGE_MODELS)
     if model_choice in ("flux_2_dev", "qwen_image_2512"):
         preferred = ["black-forest-labs/FLUX.1-dev", "stabilityai/stable-diffusion-3.5-large"]
+    elif model_choice == "flux_1_schnell":
+        preferred = ["black-forest-labs/FLUX.1-schnell"]
     else:
         preferred = []
     out: list[str] = []
     for item in [*preferred, *base]:
         if item and item not in out:
             out.append(item)
-    # Keep FLUX.1-schnell strictly as last resort unless explicitly prioritized in env override.
-    if not override and "black-forest-labs/FLUX.1-schnell" in out:
-        out = [m for m in out if m != "black-forest-labs/FLUX.1-schnell"] + ["black-forest-labs/FLUX.1-schnell"]
+    if not _allow_flux_schnell(model_choice):
+        out = [m for m in out if m != "black-forest-labs/FLUX.1-schnell"]
     return out
 
 
@@ -175,14 +186,16 @@ def hf_image_spaces(model_choice: str = "auto_best") -> list[str]:
     base = [s.strip() for s in re.split(r"[,;\s]+", override) if s.strip()] if override else list(DEFAULT_HF_IMAGE_SPACES)
     if model_choice == "flux_2_dev":
         preferred = ["black-forest-labs/FLUX.1-dev", "Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]
+    elif model_choice == "flux_1_schnell":
+        preferred = ["black-forest-labs/FLUX.1-schnell"]
     else:
         preferred = ["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]
     out: list[str] = []
     for sp in [*preferred, *base]:
         if sp and sp not in out:
             out.append(sp)
-    if not override and "black-forest-labs/FLUX.1-schnell" in out:
-        out = [s for s in out if s != "black-forest-labs/FLUX.1-schnell"] + ["black-forest-labs/FLUX.1-schnell"]
+    if not _allow_flux_schnell(model_choice):
+        out = [s for s in out if s != "black-forest-labs/FLUX.1-schnell"]
     return out
 
 
@@ -220,11 +233,21 @@ def hf_video_spaces(video_engine: str = "auto_cinematic") -> list[str]:
 def get_studio_media_status() -> dict[str, Any]:
     """Return provider readiness, fallback models, presets, and active video/upscale options."""
     cf_configured = bool(os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.getenv("CLOUDFLARE_API_TOKEN", "").strip())
+    gemini_configured = bool(os.getenv("GEMINI_API_KEY", "").strip())
     tokens = hf_tokens_list()
     cf_model = resolve_cloudflare_image_model()
     video_spaces = hf_video_spaces()
+    primary_provider = (
+        "Google Gemini / Imagen"
+        if gemini_configured
+        else ("Pollinations AI" if not cf_configured else "Cloudflare Workers AI")
+    )
     return {
-        "image_generation_configured": bool(cf_configured or tokens),
+        "image_generation_configured": True,
+        "gemini_image_configured": gemini_configured,
+        "gemini_image_models": list(DEFAULT_GEMINI_IMAGE_MODELS),
+        "pollinations_configured": True,
+        "pollinations_models": list(DEFAULT_POLLINATIONS_IMAGE_MODELS),
         "cloudflare_configured": cf_configured,
         "hf_tokens_configured": bool(tokens),
         "hf_fallback_configured": bool(tokens),
@@ -232,12 +255,12 @@ def get_studio_media_status() -> dict[str, Any]:
         "hf_image_models": hf_image_models(),
         "hf_image_spaces": hf_image_spaces(),
         "image_model_choices": [{"id": k, "label": v} for k, v in IMAGE_MODEL_CHOICES.items()],
-        "reference_image_generation_configured": cf_configured,
-        "reference_image_model": cf_model,
-        "provider": "Hugging Face Inference" if tokens else ("Cloudflare Workers AI" if cf_configured else "Unconfigured"),
-        "model": cf_model,
-        "image_model_quality": "High-Detail HF Qwen-2512 / Qwen-Image / FLUX.1-dev / SD 3.5 -> Last-Resort FLUX.1-schnell -> Cloudflare FLUX.2 Klein 9B",
-        "image_model_billing_note": "Prioritizes genuine high-detail photorealism across HF_TOKENS before last-resort FLUX.1-schnell or Cloudflare daily neurons.",
+        "reference_image_generation_configured": bool(cf_configured or gemini_configured),
+        "reference_image_model": cf_model if cf_configured else "gemini-2.5-flash-image",
+        "provider": primary_provider,
+        "model": DEFAULT_GEMINI_IMAGE_MODELS[0] if gemini_configured else f"pollinations/{DEFAULT_POLLINATIONS_IMAGE_MODELS[0]}",
+        "image_model_quality": "Google Gemini Imagen 3 / Gemini 2.5 Flash -> Pollinations FLUX / GPTImage -> HF High-Detail -> Cloudflare FLUX.2 Klein 9B (FLUX.1-schnell disabled)",
+        "image_model_billing_note": "Primary uses GEMINI_API_KEY, falling back to free no-quota Pollinations AI, HF High-Detail, and Cloudflare.",
         "free_daily_neuron_allocation": 10000,
         "style_presets": [{"id": k, "label": v["label"]} for k, v in IMAGE_STYLE_PRESETS.items()],
         "aspect_ratios": list(ASPECT_RATIO_DIMENSIONS.keys()),
@@ -705,6 +728,205 @@ def _try_hf_space_image(
     raise RuntimeError(last_error)
 
 
+def _gemini_image_models() -> list[str]:
+    override = os.getenv("GEMINI_IMAGE_MODELS", "").strip()
+    if override:
+        items = [m.strip() for m in re.split(r"[,;\s]+", override) if m.strip()]
+        if items:
+            return items
+    return list(DEFAULT_GEMINI_IMAGE_MODELS)
+
+
+def _pollinations_image_models() -> list[str]:
+    override = os.getenv("POLLINATIONS_IMAGE_MODELS", "").strip()
+    if override:
+        items = [m.strip() for m in re.split(r"[,;\s]+", override) if m.strip()]
+        if items:
+            return items
+    return list(DEFAULT_POLLINATIONS_IMAGE_MODELS)
+
+
+def _try_gemini_image(
+    *,
+    full_prompt: str,
+    merged_negative: str,
+    width: int,
+    height: int,
+    aspect_ratio: str,
+    reference_images: list[str] | None = None,
+    fallback_used: bool = False,
+) -> dict[str, Any]:
+    """Generate image via Google Gemini API (Imagen 3 predict -> Gemini 2.5/2.0 Flash Image)."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not configured.")
+
+    refs = reference_images or []
+    imagen_ratio = {"9:16": "9:16", "16:9": "16:9", "1:1": "1:1", "4:5": "3:4"}.get(aspect_ratio, "9:16")
+    prompt_with_neg = (
+        f"{full_prompt}\nAvoid: {merged_negative}."
+        if merged_negative
+        else full_prompt
+    )
+
+    ref_parts: list[dict[str, Any]] = []
+    for ref in refs[:4]:
+        raw_ref, ref_mime = _decode_base64_image_data_url(ref)
+        ref_parts.append(
+            {
+                "inlineData": {
+                    "mimeType": ref_mime,
+                    "data": base64.b64encode(raw_ref).decode("ascii"),
+                }
+            }
+        )
+
+    errors: list[str] = []
+    for model_name in _gemini_image_models():
+        if model_name.startswith("imagen"):
+            if refs:
+                continue  # Imagen predict is text-to-image; use Gemini Flash Image when reference images exist.
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:predict"
+            params: dict[str, Any] = {
+                "sampleCount": 1,
+                "aspectRatio": imagen_ratio,
+                "personGeneration": "allow_adult",
+            }
+            if merged_negative:
+                params["negativePrompt"] = merged_negative[:500]
+            try:
+                resp = httpx.post(
+                    url,
+                    params={"key": api_key},
+                    json={"instances": [{"prompt": full_prompt}], "parameters": params},
+                    timeout=90.0,
+                )
+                if resp.status_code in (400, 422) and ("negativePrompt" in params or "personGeneration" in params):
+                    resp = httpx.post(
+                        url,
+                        params={"key": api_key},
+                        json={
+                            "instances": [{"prompt": full_prompt}],
+                            "parameters": {"sampleCount": 1, "aspectRatio": imagen_ratio},
+                        },
+                        timeout=90.0,
+                    )
+                if resp.status_code >= 400:
+                    errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:180]}")
+                    continue
+                payload = resp.json()
+                preds = payload.get("predictions") if isinstance(payload, dict) else None
+                first = preds[0] if isinstance(preds, list) and preds else None
+                b64 = first.get("bytesBase64Encoded") if isinstance(first, dict) else None
+                if b64:
+                    raw = base64.b64decode(b64)
+                    if len(raw) > 256:
+                        mime_out = str(first.get("mimeType") or _detect_image_mime(raw, "image/png"))
+                        return {
+                            "mime_type": mime_out,
+                            "image_data": b64,
+                            "provider": "Google Gemini / Imagen",
+                            "model": model_name,
+                            "fallback_used": fallback_used,
+                            "reference_images_used": False,
+                            "image_size": f"{width}x{height}",
+                        }
+                errors.append(f"{model_name}: empty Imagen prediction payload")
+            except Exception as exc:
+                errors.append(f"{model_name}: {type(exc).__name__}: {str(exc)[:160]}")
+            continue
+
+        # Gemini multimodal native image generation (generateContent with responseModalities: ["IMAGE"])
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        parts_payload: list[dict[str, Any]] = [*ref_parts, {"text": prompt_with_neg}]
+        try:
+            resp = httpx.post(
+                url,
+                params={"key": api_key},
+                json={
+                    "contents": [{"role": "user", "parts": parts_payload}],
+                    "generationConfig": {"responseModalities": ["IMAGE"]},
+                },
+                timeout=90.0,
+            )
+            if resp.status_code >= 400:
+                errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:180]}")
+                continue
+            data = resp.json()
+            candidates = data.get("candidates") if isinstance(data, dict) else None
+            c_parts = (candidates[0].get("content") or {}).get("parts") if isinstance(candidates, list) and candidates else None
+            for part in c_parts or []:
+                if not isinstance(part, dict):
+                    continue
+                inline = part.get("inlineData") or part.get("inline_data")
+                if isinstance(inline, dict) and inline.get("data"):
+                    b64 = str(inline["data"])
+                    raw = base64.b64decode(b64)
+                    if len(raw) > 256:
+                        mime_out = str(inline.get("mimeType") or inline.get("mime_type") or _detect_image_mime(raw, "image/png"))
+                        return {
+                            "mime_type": mime_out,
+                            "image_data": b64,
+                            "provider": "Google Gemini / Imagen",
+                            "model": model_name,
+                            "fallback_used": fallback_used,
+                            "reference_images_used": bool(refs),
+                            "image_size": f"{width}x{height}",
+                        }
+            errors.append(f"{model_name}: no inline image returned")
+        except Exception as exc:
+            errors.append(f"{model_name}: {type(exc).__name__}: {str(exc)[:160]}")
+
+    raise RuntimeError("; ".join(errors) or "Google Gemini / Imagen generation failed.")
+
+
+def _try_pollinations_image(
+    *,
+    full_prompt: str,
+    width: int,
+    height: int,
+    seed: int | None,
+    fallback_used: bool = True,
+) -> dict[str, Any]:
+    """Generate image via zero-quota Pollinations AI (flux -> gptimage) without API tokens."""
+    pol_w = max(512, (int(width) // 8) * 8)
+    pol_h = max(512, (int(height) // 8) * 8)
+    eff_seed = int(seed) if seed is not None else 108
+    encoded_prompt = quote(full_prompt[:950], safe="")
+    headers = {"Accept": "image/*", "User-Agent": "Sanatan-Studio/1.0"}
+
+    errors: list[str] = []
+    for pol_model in _pollinations_image_models():
+        url = (
+            f"https://image.pollinations.ai/prompt/{encoded_prompt}"
+            f"?width={pol_w}&height={pol_h}&seed={eff_seed}&model={pol_model}&nologo=true&enhance=true"
+        )
+        try:
+            resp = httpx.get(url, headers=headers, timeout=75.0, follow_redirects=True)
+            if resp.status_code >= 400:
+                errors.append(f"pollinations/{pol_model} HTTP {resp.status_code}")
+                continue
+            ct = (resp.headers.get("content-type") or "").lower()
+            raw = resp.content or b""
+            if "text/html" in ct or len(raw) < 1024:
+                errors.append(f"pollinations/{pol_model}: invalid or tiny image ({len(raw)} bytes, ct={ct})")
+                continue
+            mime_out = _detect_image_mime(raw, ct.split(";")[0].strip() or "image/jpeg")
+            return {
+                "mime_type": mime_out,
+                "image_data": base64.b64encode(raw).decode("ascii"),
+                "provider": "Pollinations AI",
+                "model": f"pollinations/{pol_model}",
+                "fallback_used": fallback_used,
+                "reference_images_used": False,
+                "image_size": f"{pol_w}x{pol_h}",
+            }
+        except Exception as exc:
+            errors.append(f"pollinations/{pol_model}: {type(exc).__name__}: {str(exc)[:140]}")
+
+    raise RuntimeError("; ".join(errors) or "Pollinations AI image generation failed.")
+
+
 def _call_hf_image_model(
     *,
     full_prompt: str,
@@ -717,15 +939,15 @@ def _call_hf_image_model(
     model_choice: str = "auto_best",
     fallback_used: bool = False,
 ) -> dict[str, Any]:
-    """Prioritize high-detail HF models (Qwen-2512 / Qwen-Image / FLUX.1-dev / SD 3.5) ahead of FLUX.1-schnell."""
+    """Run high-detail HF models (Qwen-2512 / Qwen-Image / FLUX.1-dev / SD 3.5); FLUX.1-schnell stays disabled unless explicitly requested."""
     all_inf_models = hf_image_models(model_choice)
     high_detail_inf = [m for m in all_inf_models if m != "black-forest-labs/FLUX.1-schnell"]
-    last_resort_inf = [m for m in all_inf_models if m == "black-forest-labs/FLUX.1-schnell"]
+    explicit_schnell_inf = [m for m in all_inf_models if m == "black-forest-labs/FLUX.1-schnell"]
 
     all_spaces = hf_image_spaces(model_choice)
     qwen_spaces = [s for s in all_spaces if "qwen" in s.lower()]
     other_hd_spaces = [s for s in all_spaces if s not in qwen_spaces and s != "black-forest-labs/FLUX.1-schnell"]
-    last_resort_spaces = [s for s in all_spaces if s == "black-forest-labs/FLUX.1-schnell"]
+    explicit_schnell_spaces = [s for s in all_spaces if s == "black-forest-labs/FLUX.1-schnell"]
 
     common = {
         "full_prompt": full_prompt,
@@ -737,16 +959,17 @@ def _call_hf_image_model(
         "model_choice": model_choice,
     }
     stages: list[tuple[str, Any, dict[str, Any]]] = []
-    if model_choice == "flux_2_dev":
+    if model_choice == "flux_1_schnell":
+        if explicit_schnell_inf:
+            stages.append(("HF Schnell Inference", _try_hf_inference_image, {**common, "models": explicit_schnell_inf}))
+        if explicit_schnell_spaces:
+            stages.append(("HF Schnell ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": explicit_schnell_spaces}))
+    elif model_choice in ("flux_2_dev", "cloudflare_flux"):
         if high_detail_inf:
             stages.append(("HF High-Detail Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
         if other_hd_spaces or qwen_spaces:
-            stages.append(("HF High-Detail ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": [*other_hd_spaces, *qwen_spaces]}))
-    elif model_choice == "cloudflare_flux":
-        if high_detail_inf:
-            stages.append(("HF High-Detail Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
-        if qwen_spaces or other_hd_spaces:
-            stages.append(("HF High-Detail ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": [*qwen_spaces, *other_hd_spaces]}))
+            order = [*other_hd_spaces, *qwen_spaces] if model_choice == "flux_2_dev" else [*qwen_spaces, *other_hd_spaces]
+            stages.append(("HF High-Detail ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": order}))
     else:
         if qwen_spaces:
             stages.append(("Qwen ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
@@ -754,12 +977,6 @@ def _call_hf_image_model(
             stages.append(("HF High-Detail Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
         if other_hd_spaces:
             stages.append(("HF FLUX.1-dev ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": other_hd_spaces}))
-
-    # Keep FLUX.1-schnell strictly as last resort before Cloudflare.
-    if last_resort_inf:
-        stages.append(("HF Schnell Last Resort", _try_hf_inference_image, {**common, "models": last_resort_inf}))
-    if last_resort_spaces:
-        stages.append(("HF Schnell ZeroGPU Last Resort", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": last_resort_spaces}))
 
     errors: list[str] = []
     for idx, (stage_label, fn, kwargs) in enumerate(stages):
@@ -772,7 +989,7 @@ def _call_hf_image_model(
         except Exception as exc:
             errors.append(f"{stage_label} ({type(exc).__name__}: {str(exc)[:160]})")
 
-    raise RuntimeError("; ".join(errors) or "Hugging Face image generation failed across all models.")
+    raise RuntimeError("; ".join(errors) or "Hugging Face high-detail image generation failed across all models.")
 
 
 def generate_studio_image(
@@ -788,11 +1005,12 @@ def generate_studio_image(
     reference_weight: float = 0.75,
     model_choice: str = "auto_best",
 ) -> dict[str, Any]:
-    """Generate image via free HF Inference -> HF ZeroGPU Spaces -> Cloudflare FLUX.2 fallback."""
+    """Generate high-detail images: Gemini/Imagen (#1) -> Pollinations (#2) -> HF High-Detail -> Cloudflare."""
     refs = reference_images or []
     labels = reference_labels or []
     choice = (model_choice or "auto_best").strip()
-    if choice not in IMAGE_MODEL_CHOICES:
+    valid_choices = set(IMAGE_MODEL_CHOICES) | {"qwen_image_2512", "flux_2_dev", "flux_1_schnell"}
+    if choice not in valid_choices:
         choice = "auto_best"
     width, height = ASPECT_RATIO_DIMENSIONS.get(aspect_ratio, (768, 1365))
     full_prompt, merged_neg = _compose_styled_image_prompt(
@@ -805,55 +1023,30 @@ def generate_studio_image(
         reference_weight=reference_weight,
     )
 
-    prefer_cloudflare = choice == "cloudflare_flux" or bool(refs) or not hf_tokens_list()
-    if prefer_cloudflare:
-        cf_error: str | None = None
-        try:
-            cf_result = _try_cloudflare_image(
-                full_prompt=full_prompt,
-                merged_negative=merged_neg,
-                width=width,
-                height=height,
-                guidance=guidance,
-                seed=seed,
-                reference_images=refs,
-            )
-            if cf_result is not None:
-                cf_result["style_preset"] = style_preset
-                cf_result["seed"] = seed
-                cf_result["model_choice"] = choice
-                return cf_result
-            cf_error = "Cloudflare Workers AI credentials are not configured."
-        except Exception as exc:
-            cf_error = f"{type(exc).__name__}: {str(exc)[:300]}"
+    def _run_gemini(is_fb: bool) -> dict[str, Any]:
+        return _try_gemini_image(
+            full_prompt=full_prompt,
+            merged_negative=merged_neg,
+            width=width,
+            height=height,
+            aspect_ratio=aspect_ratio,
+            reference_images=refs,
+            fallback_used=is_fb,
+        )
 
-        try:
-            hf_result = _call_hf_image_model(
-                full_prompt=full_prompt,
-                merged_negative=merged_neg,
-                width=width,
-                height=height,
-                aspect_ratio=aspect_ratio,
-                guidance=guidance,
-                seed=seed,
-                model_choice=choice,
-                fallback_used=True,
-            )
-            hf_result["style_preset"] = style_preset
-            hf_result["seed"] = seed
-            hf_result["model_choice"] = choice
-            if cf_error:
-                hf_result["primary_error"] = cf_error
-            return hf_result
-        except Exception as hf_exc:
-            raise RuntimeError(
-                f"Image generation failed on primary ({cf_error}) and Hugging Face fallback ({str(hf_exc)[:260]})."
-            ) from hf_exc
+    def _run_pollinations(is_fb: bool) -> dict[str, Any]:
+        return _try_pollinations_image(
+            full_prompt=full_prompt,
+            width=width,
+            height=height,
+            seed=seed,
+            fallback_used=is_fb,
+        )
 
-    # Primary HF path: Free Serverless HF Inference -> HF ZeroGPU Spaces -> Cloudflare fallback
-    hf_err: str | None = None
-    try:
-        hf_result = _call_hf_image_model(
+    def _run_hf(is_fb: bool) -> dict[str, Any]:
+        if not hf_tokens_list():
+            raise RuntimeError("No HF_TOKENS configured.")
+        return _call_hf_image_model(
             full_prompt=full_prompt,
             merged_negative=merged_neg,
             width=width,
@@ -862,17 +1055,11 @@ def generate_studio_image(
             guidance=guidance,
             seed=seed,
             model_choice=choice,
-            fallback_used=False,
+            fallback_used=is_fb,
         )
-        hf_result["style_preset"] = style_preset
-        hf_result["seed"] = seed
-        hf_result["model_choice"] = choice
-        return hf_result
-    except Exception as exc:
-        hf_err = f"{type(exc).__name__}: {str(exc)[:300]}"
 
-    try:
-        cf_result = _try_cloudflare_image(
+    def _run_cloudflare(is_fb: bool) -> dict[str, Any]:
+        res = _try_cloudflare_image(
             full_prompt=full_prompt,
             merged_negative=merged_neg,
             width=width,
@@ -881,19 +1068,63 @@ def generate_studio_image(
             seed=seed,
             reference_images=refs,
         )
-        if cf_result is not None:
-            cf_result["fallback_used"] = True
-            cf_result["style_preset"] = style_preset
-            cf_result["seed"] = seed
-            cf_result["model_choice"] = choice
-            if hf_err:
-                cf_result["primary_error"] = hf_err
-            return cf_result
-    except Exception as cf_exc:
-        raise RuntimeError(
-            f"Hugging Face failed ({hf_err}) and Cloudflare fallback failed ({str(cf_exc)[:220]})."
-        ) from cf_exc
-    raise RuntimeError(f"Hugging Face failed ({hf_err}) and Cloudflare credentials are not configured.")
+        if res is None:
+            raise RuntimeError("Cloudflare Workers AI credentials are not configured.")
+        res["fallback_used"] = is_fb
+        return res
+
+    gemini_ready = bool(os.getenv("GEMINI_API_KEY", "").strip())
+    hf_ready = bool(hf_tokens_list())
+
+    if choice == "gemini_imagen":
+        pipeline = [("Google Gemini / Imagen", _run_gemini), ("Pollinations AI", _run_pollinations)]
+        if hf_ready:
+            pipeline.append(("Hugging Face", _run_hf))
+        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
+    elif choice == "pollinations_flux":
+        pipeline = [("Pollinations AI", _run_pollinations)]
+        if gemini_ready:
+            pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        if hf_ready:
+            pipeline.append(("Hugging Face", _run_hf))
+        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
+    elif choice == "cloudflare_flux" or (choice == "auto_best" and refs):
+        pipeline = [("Cloudflare Workers AI", _run_cloudflare)]
+        if gemini_ready:
+            pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        pipeline.append(("Pollinations AI", _run_pollinations))
+        if hf_ready:
+            pipeline.append(("Hugging Face", _run_hf))
+    elif choice in ("qwen_image_2512", "flux_2_dev", "flux_1_schnell"):
+        pipeline = [("Hugging Face", _run_hf)]
+        if gemini_ready:
+            pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        pipeline.append(("Pollinations AI", _run_pollinations))
+        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
+    else:
+        # auto_best: #1 Gemini/Imagen -> #2 Pollinations AI -> #3 HF High-Detail -> #4 Cloudflare
+        pipeline = []
+        if gemini_ready:
+            pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        pipeline.append(("Pollinations AI", _run_pollinations))
+        if hf_ready:
+            pipeline.append(("Hugging Face", _run_hf))
+        pipeline.append(("Cloudflare Workers AI", _run_cloudflare))
+
+    errors: list[str] = []
+    for idx, (label, runner) in enumerate(pipeline):
+        try:
+            result = runner(idx > 0)
+            result["style_preset"] = style_preset
+            result["seed"] = seed
+            result["model_choice"] = choice
+            if errors and not result.get("primary_error"):
+                result["primary_error"] = errors[0]
+            return result
+        except Exception as exc:
+            errors.append(f"{label} ({type(exc).__name__}: {str(exc)[:200]})")
+
+    raise RuntimeError(f"All image providers failed: {'; '.join(errors)[:500]}")
 
 
 def enhance_image_prompt(
