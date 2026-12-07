@@ -401,6 +401,41 @@ _ATTIRE_NEGATIVE_GUARD = (
 )
 
 
+def _deity_art_direction(prompt: str) -> tuple[str, str]:
+    """Add tradition-aware visual direction without replacing the creator's own prompt."""
+    text = " ".join((prompt or "").strip().split())
+    deity_rules = (
+        (
+            r"\b(?:shiva|mahadev|mahadeva|bholenath|neelkanth|nilkanth|pashupati|shankar)\b",
+            "Depict Lord Shiva with unmistakable, reverent Shaiva iconography: a timeless divine presence, not a generic fashion-model or actor portrait; ash-blue or cool blue-grey skin with natural sacred-ash texture; clearly readable three horizontal Tripundra lines and a distinct third eye centered on the forehead; long matted jata gathered in a high jatamakuta with a luminous crescent moon and a delicate stream of Ganga emerging from the locks; calm compassionate face and meditative half-closed eyes; subtle Neelakantha blue throat; Vasuki naturally coiled around the neck; authentic layered rudraksha malas; tiger-skin vastra with modest saffron dhoti. Keep every sacred attribute anatomically coherent and readable. Integrate a subtle radiant aura into motivated cinematic lighting, not as a pasted graphic. Use majestic devotional feature-film composition, clear focal hierarchy, detailed environment, lifelike skin and fabric, controlled highlights, and deep atmospheric depth."
+        ),
+        (
+            r"\b(?:vishnu|narayan|narayana|krishna|rama|ram)\b",
+            "Preserve unmistakable traditional Vaishnava iconography and sacred attributes accurately; serene compassionate divine expression, authentic Indian devotional costume and ornaments, coherent hands and attributes, refined luminous aura, majestic feature-film composition and realistic materials. Avoid generic fantasy styling or modern fashion-model appearance."
+        ),
+        (
+            r"\b(?:durga|mahakali|kali|parvati|lakshmi|saraswati)\b",
+            "Preserve unmistakable traditional Shakta iconography, accurate sacred attributes and hand positions, dignified powerful compassionate expression, authentic Indian textiles and ornaments, coherent anatomy, refined divine aura and majestic devotional feature-film composition. Avoid generic fantasy armor or distorted hands."
+        ),
+        (
+            r"\b(?:ganesha|ganesh|ganapati)\b",
+            "Depict Lord Ganesha with a naturally integrated elephant head, expressive gentle eyes, accurate trunk and tusks, traditional crown and ornaments, authentic Indian devotional attire, coherent sacred attributes and hands, warm divine aura, richly detailed devotional feature-film composition. Avoid mascot, toy, or cartoon styling."
+        ),
+        (
+            r"\b(?:hanuman|maruti|anjaneya)\b",
+            "Depict Lord Hanuman with dignified traditional vanara features, compassionate strength, authentic sacred ornaments and dhoti, accurate gada when requested, coherent anatomy and hands, reverent divine aura, and majestic devotional feature-film composition. Avoid cartoon, mascot, or generic human-superhero styling."
+        ),
+    )
+    for pattern, direction in deity_rules:
+        if re.search(pattern, text, re.IGNORECASE):
+            return direction, (
+                "generic fashion model, actor cosplay, modern fashion, western fantasy armor, "
+                "generic superhero, inaccurate deity iconography, misplaced third eye, malformed sacred symbols, "
+                "distorted hands, extra fingers, extra limbs, duplicated ornaments"
+            )
+    return "", ""
+
+
 def _compose_styled_image_prompt(
     *,
     prompt: str,
@@ -434,17 +469,19 @@ def _compose_styled_image_prompt(
         ref_hint = f" {mode_phrase} from reference images (reference weight {reference_weight:.2f}). {labels}".strip()
 
     user_clean = " ".join((prompt or "").strip().split())
+    deity_direction, deity_negative = _deity_art_direction(user_clean)
     if _DEITY_ATTIRE_RE.search(user_clean) and not re.search(r"\b(?:dhoti|saree|robes|angavastram|attire)\b", user_clean, re.IGNORECASE):
         user_clean = (
             f"{user_clean}, modestly attired in traditional silk dhoti or sacred robes, angavastram drape, and rudraksha beads"
         )
-    style_suffix = f" {ratio_hint} Style: {preset_cfg['suffix']}. No text, no watermark.{ref_hint}"
+    direction_suffix = f" Sacred visual direction: {deity_direction}." if deity_direction else ""
+    style_suffix = f" {ratio_hint} Style: {preset_cfg['suffix']}.{direction_suffix} No text, no watermark.{ref_hint}"
     budget = max(200, 3200 - len(style_suffix))
     full_prompt = user_clean[:budget].rstrip() + style_suffix
 
     neg_parts = [
         p.strip()
-        for p in (negative_prompt or "", _ATTIRE_NEGATIVE_GUARD, preset_cfg["negative"])
+        for p in (negative_prompt or "", deity_negative, _ATTIRE_NEGATIVE_GUARD, preset_cfg["negative"])
         if p and p.strip()
     ]
     merged_neg = ", ".join(dict.fromkeys(neg_parts))[:1000]
