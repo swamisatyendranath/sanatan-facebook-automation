@@ -395,7 +395,6 @@ export default function VoiceoverStudio() {
         </select>
         <label className="field-label">EFFECT STRENGTH · {effectIntensity==="1"?"Normal":effectIntensity==="0.65"?"Subtle":"Powerful"}</label>
         <input className="text-input" type="range" min="0.65" max="1.35" step="0.05" value={effectIntensity} onChange={e=>setEffectIntensity(e.target.value)}/>
-        </select>
         <button className="secondary-btn" type="button" onClick={applyVoiceEffect} disabled={effectBusy}>{effectBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {effectBusy?"Applying effect locally…":"Apply voice effect"}</button>
         {effectError&&<div className="notice">{effectError}</div>}
         {effectAudioUrl&&<div className="audio-result"><strong>Processed character voice · {effectPreset}</strong><audio controls src={effectAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadEffect}><Download size={15}/> Download effected WAV</button></div>}
