@@ -25,6 +25,66 @@ const voices = [
   ["Sadaltager","Knowledgeable · calm"],["Sulafat","Warm · smooth"]
 ];
 
+
+function encodePcmWav(buffer) {
+  const channels=buffer.numberOfChannels, rate=buffer.sampleRate, frames=buffer.length;
+  const bytesPerSample=2, blockAlign=channels*bytesPerSample, dataSize=frames*blockAlign;
+  const out=new ArrayBuffer(44+dataSize), view=new DataView(out);
+  const write=(offset,str)=>{for(let i=0;i<str.length;i++)view.setUint8(offset+i,str.charCodeAt(i));};
+  write(0,"RIFF");view.setUint32(4,36+dataSize,true);write(8,"WAVE");write(12,"fmt ");
+  view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,channels,true);
+  view.setUint32(24,rate,true);view.setUint32(28,rate*blockAlign,true);view.setUint16(32,blockAlign,true);
+  view.setUint16(34,16,true);write(36,"data");view.setUint32(40,dataSize,true);
+  let offset=44;
+  for(let i=0;i<frames;i++)for(let ch=0;ch<channels;ch++){
+    const sample=Math.max(-1,Math.min(1,buffer.getChannelData(ch)[i]));
+    view.setInt16(offset,sample<0?sample*0x8000:sample*0x7fff,true);offset+=2;
+  }
+  return new Blob([out],{type:"audio/wav"});
+}
+async function renderVoiceEffect(dataUrl,preset) {
+  const response=await fetch(dataUrl);
+  const sourceBytes=await response.arrayBuffer();
+  const AudioCtx=window.AudioContext||window.webkitAudioContext;
+  if(!AudioCtx||!window.OfflineAudioContext)throw new Error("This browser does not support local audio effects. Please use Chrome.");
+  const decoder=new AudioCtx();
+  try {
+    const decoded=await decoder.decodeAudioData(sourceBytes.slice(0));
+    const rate=decoded.sampleRate, frames=Math.ceil(decoded.duration*rate);
+    const offline=new OfflineAudioContext(Math.max(1,Math.min(2,decoded.numberOfChannels)),frames,rate);
+    const src=offline.createBufferSource();src.buffer=decoded;
+    const filter=offline.createBiquadFilter();filter.type="peaking";filter.frequency.value=180;filter.Q.value=0.8;
+    const gain=offline.createGain();gain.gain.value=1;
+    let last=src;
+    const settings={
+      clean:{detune:0,filter:"peaking",freq:180,db:0,echo:0,distort:0},
+      deep:{detune:-260,filter:"lowshelf",freq:240,db:5,echo:0,distort:0},
+      child:{detune:260,filter:"highshelf",freq:2200,db:3,echo:0,distort:0},
+      sage:{detune:-90,filter:"peaking",freq:260,db:2,echo:0.12,distort:0},
+      demon:{detune:-420,filter:"lowshelf",freq:180,db:7,echo:0.22,distort:0.16},
+      divine:{detune:0,filter:"highshelf",freq:3600,db:2,echo:0.28,distort:0}
+    };
+    const cfg=settings[preset]||settings.clean;
+    src.detune.value=cfg.detune;filter.type=cfg.filter;filter.frequency.value=cfg.freq;filter.gain.value=cfg.db;
+    src.connect(filter);filter.connect(gain);last=gain;
+    if(cfg.distort){
+      const shaper=offline.createWaveShaper();const curve=new Float32Array(44100);
+      for(let i=0;i<curve.length;i++){const x=i*2/(curve.length-1)-1;curve[i]=((1+cfg.distort)*x)/(1+cfg.distort*Math.abs(x));}
+      shaper.curve=curve;last.connect(shaper);last=shaper;
+    }
+    if(cfg.echo){
+      const delay=offline.createDelay(1);delay.delayTime.value=0.24;
+      const feedback=offline.createGain();feedback.gain.value=cfg.echo*0.55;
+      const wet=offline.createGain();wet.gain.value=cfg.echo;
+      last.connect(delay);delay.connect(wet);wet.connect(offline.destination);
+      delay.connect(feedback);feedback.connect(delay);
+    }
+    last.connect(offline.destination);src.start(0);
+    const rendered=await offline.startRendering();
+    return URL.createObjectURL(encodePcmWav(rendered));
+  } finally { await decoder.close(); }
+}
+
 export default function VoiceoverStudio() {
   const [textValue,setTextValue]=useState("");
   const [language,setLanguage]=useState("Hindi");
@@ -35,6 +95,10 @@ export default function VoiceoverStudio() {
   const [emotion,setEmotion]=useState("warm");
   const [accent,setAccent]=useState("Indian Hindi");
   const [audioUrl,setAudioUrl]=useState("");
+  const [effectPreset,setEffectPreset]=useState("clean");
+  const [effectBusy,setEffectBusy]=useState(false);
+  const [effectAudioUrl,setEffectAudioUrl]=useState("");
+  const [effectError,setEffectError]=useState("");
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [message,setMessage]=useState("");
@@ -240,10 +304,18 @@ export default function VoiceoverStudio() {
     }catch(e){setError(e.message||"Could not generate audio.");}
     finally{setBusy(false);}
   }
+  async function applyVoiceEffect(){
+    if(!audioUrl||effectBusy)return;
+    setEffectBusy(true);setEffectError("");
+    try{const next=await renderVoiceEffect(audioUrl,effectPreset);if(effectAudioUrl)URL.revokeObjectURL(effectAudioUrl);setEffectAudioUrl(next);}
+    catch(e){setEffectError(e.message||"Could not apply the voice effect.");}
+    finally{setEffectBusy(false);}
+  }
   function download(){
     if(!audioUrl)return;
     const a=document.createElement("a");a.href=audioUrl;a.download=`${audioFileSlug(textValue.slice(0,70))}_${language.toLowerCase()}_${audioFileStamp()}.wav`;document.body.appendChild(a);a.click();a.remove();
   }
+  function downloadEffect(){if(!effectAudioUrl)return;const a=document.createElement("a");a.href=effectAudioUrl;a.download=`${audioFileSlug(textValue.slice(0,70))}_${effectPreset}_effect.wav`;document.body.appendChild(a);a.click();a.remove();}
   return <section className="content voice-studio">
     <div className="page-heading"><div className="voice-heading-copy"><div className="eyebrow"><span/> AUDIO PRODUCTION WORKSPACE</div><h1>Your words.<br/><em>Your voice-over.</em></h1><p>Choose male-sounding or female-sounding voice characters, narration mood, pace and Hindi pronunciation. Voice gender labels are approximate voice impressions, not guaranteed speaker identity.</p><div className="voice-divine-caption"><span>ॐ</span> DIVINE VOICE STUDIO <i/></div></div></div>
     <div className="voice-divine-gallery" aria-label="Divine portraits of Mahadev and Maa Durga">
@@ -288,7 +360,18 @@ export default function VoiceoverStudio() {
       </div>
       <p className="voice-hint">Tip: Try Charon for a deep male narration or Gacrux for a mature female narration.</p>
       <button className="primary-btn voice-generate" type="button" onClick={generate} disabled={busy||!textValue.trim()}>{busy?<LoaderCircle className="spin" size={16}/>:<Sparkles size={16}/>} {busy?"Generating voice…":"Generate voice-over"}</button>
-      {audioUrl&&<div className="audio-result"><strong>Voice-over preview</strong><audio controls src={audioUrl}/><button className="secondary-btn" onClick={download}><Download size={15}/> Download WAV</button></div>}
+      {audioUrl&&<div className="audio-result"><strong>Voice-over preview · Original</strong><audio controls src={audioUrl}/><button className="secondary-btn" onClick={download}><Download size={15}/> Download original WAV</button></div>}
+      {audioUrl&&<div className="form-panel voice-effects-panel">
+        <div className="voice-section-title"><Sparkles size={17}/><strong>04 · Character Voice Effects</strong></div>
+        <p className="clone-intro">Apply local audio effects in your browser. No extra API call, no paid service and no additional TTS quota.</p>
+        <label className="field-label">CHOOSE CHARACTER SOUND</label>
+        <select className="text-input" value={effectPreset} onChange={e=>setEffectPreset(e.target.value)}>
+          <option value="clean">Natural / Clean</option><option value="deep">Deep powerful male</option><option value="child">Child / High pitch</option><option value="sage">Elderly sage</option><option value="demon">Rakshasa / Demon</option><option value="divine">Divine echo</option>
+        </select>
+        <button className="secondary-btn" type="button" onClick={applyVoiceEffect} disabled={effectBusy}>{effectBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {effectBusy?"Applying effect locally…":"Apply voice effect"}</button>
+        {effectError&&<div className="notice">{effectError}</div>}
+        {effectAudioUrl&&<div className="audio-result"><strong>Processed character voice · {effectPreset}</strong><audio controls src={effectAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadEffect}><Download size={15}/> Download effected WAV</button></div>}
+      </div>}
       {message&&<div className="notice">{message}</div>}{error&&<div className="notice">{error}</div>}
     </div><div className="voice-side">
       <div className="form-panel clone-panel"><div className="voice-section-title"><Mic2 size={17}/><strong>02 · Voice cloning</strong></div>
