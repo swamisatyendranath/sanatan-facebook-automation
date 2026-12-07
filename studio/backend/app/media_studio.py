@@ -1236,7 +1236,6 @@ def _try_nvidia_image(
     }
     nim_w, nim_h = nim_dims.get(aspect_ratio, (832, 1216))
     nim_ratio = {"9:16": "9:16", "16:9": "16:9", "1:1": "1:1", "4:5": "3:4"}.get(aspect_ratio, "9:16")
-    eff_seed = int(seed) if seed is not None else 108
 
     errors: list[str] = []
     rate_limited_keys: set[str] = set()
@@ -1250,7 +1249,6 @@ def _try_nvidia_image(
                 "cfg_scale": 1.0,
                 "width": nim_w,
                 "height": nim_h,
-                "seed": eff_seed,
                 "steps": 4,
             }
             min_payload: dict[str, Any] = {
@@ -1267,7 +1265,6 @@ def _try_nvidia_image(
                 "cfg_scale": 3.5,
                 "width": nim_w,
                 "height": nim_h,
-                "seed": eff_seed,
                 "steps": 20,
             }
             min_payload = {
@@ -1283,8 +1280,9 @@ def _try_nvidia_image(
                 "cfg_scale": 3.5,
                 "aspect_ratio": nim_ratio,
                 "steps": 20,
-                "seed": eff_seed,
             }
+            if seed is not None:
+                full_payload["seed"] = int(seed)
             if merged_negative:
                 full_payload["negative_prompt"] = merged_negative[:500]
             min_payload = {"prompt": full_prompt, "aspect_ratio": nim_ratio, "steps": 20}
