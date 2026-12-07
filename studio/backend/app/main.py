@@ -617,6 +617,125 @@ def studio_job_status(job_id: str) -> dict:
     return job
 
 
+NVIDIA_MAGPIE_ZEROSHOT_URL = os.getenv("NVIDIA_MAGPIE_ZEROSHOT_URL", "").strip().rstrip("/")
+
+
+@app.get("/api/voiceover/nvidia/zeroshot/status")
+def nvidia_zeroshot_status() -> dict:
+    """Report configuration only; never spend inference quota during a status check."""
+    return {
+        "provider": "NVIDIA Magpie ZeroShot",
+        "configured": bool(NVIDIA_MAGPIE_ZEROSHOT_URL and _nvidia_nim_api_keys()),
+        "endpoint_configured": bool(NVIDIA_MAGPIE_ZEROSHOT_URL),
+        "keys_configured": bool(_nvidia_nim_api_keys()),
+        "note": "Requires NVIDIA Magpie TTS Zeroshot access approval and NVIDIA_MAGPIE_ZEROSHOT_URL.",
+    }
+
+
+@app.post("/api/voiceover/nvidia/zeroshot")
+async def generate_nvidia_zeroshot_voiceover(
+    text: str = Form(..., min_length=1, max_length=5000),
+    language: Literal["Hindi", "English", "Hinglish"] = Form("Hindi"),
+    profile_name: Literal["Baby Girl", "Baby Boy", "Custom reference"] = Form("Custom reference"),
+    audio_prompt: UploadFile = File(...),
+) -> dict:
+    """Generate speech conditioned on a user-provided reference sample using NVIDIA Magpie ZeroShot."""
+    keys = _nvidia_nim_api_keys()
+    if not NVIDIA_MAGPIE_ZEROSHOT_URL:
+        raise HTTPException(status_code=503, detail="NVIDIA ZeroShot is not configured yet. NVIDIA must approve Magpie TTS Zeroshot access, then set NVIDIA_MAGPIE_ZEROSHOT_URL in Render.")
+    if not keys:
+        raise HTTPException(status_code=503, detail="No NVIDIA NIM API key is configured.")
+    filename = (audio_prompt.filename or "reference.wav").lower()
+    if not filename.endswith(".wav"):
+        raise HTTPException(status_code=400, detail="NVIDIA ZeroShot reference must be a WAV file.")
+    source = await audio_prompt.read()
+    if not source or len(source) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Reference WAV must be between 1 byte and 12 MB.")
+    try:
+        with wave.open(io.BytesIO(source), "rb") as reader:
+            channels = reader.getnchannels()
+            width = reader.getsampwidth()
+            rate = reader.getframerate()
+            frames = reader.getnframes()
+            if reader.getcomptype() != "NONE" or width != 2 or channels not in (1, 2) or rate < 16000:
+                raise ValueError("Use uncompressed 16-bit mono/stereo WAV at 16 kHz or higher.")
+            raw = reader.readframes(min(frames, int(rate * 5)))
+        if channels == 2:
+            raw = audioop.tomono(raw, 2, 0.5, 0.5)
+        if rate != 22050:
+            raw, _ = audioop.ratecv(raw, 2, 1, rate, 22050, None)
+        normalized = io.BytesIO()
+        with wave.open(normalized, "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(22050)
+            writer.writeframes(raw)
+        prompt_bytes = normalized.getvalue()
+        with wave.open(io.BytesIO(prompt_bytes), "rb") as check:
+            prompt_duration = check.getnframes() / check.getframerate()
+            if prompt_duration < 3.0:
+                raise ValueError("Reference audio must contain at least 3 seconds of clear speech.")
+    except (wave.Error, EOFError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid reference WAV: {str(exc)[:220]}") from exc
+
+    text_value = prepare_voiceclone_text(text)
+    if not text_value:
+        raise HTTPException(status_code=400, detail="Narration text is empty.")
+    language_code = {"Hindi": "hi-IN", "English": "en-US", "Hinglish": "hi-IN"}[language]
+    failures = []
+    async with httpx.AsyncClient(timeout=180.0) as client:
+        for index, key in enumerate(keys, start=1):
+            try:
+                response = await client.post(
+                    f"{NVIDIA_MAGPIE_ZEROSHOT_URL}/v1/audio/synthesize",
+                    headers={"Authorization": f"Bearer {key}"},
+                    data={
+                        "text": text_value,
+                        "language": language_code,
+                        "voice": "Magpie-ZeroShot-Multilingual",
+                        "encoding": "LINEAR_PCM",
+                        "sample_rate_hz": "22050",
+                        "prompt_quality": "20",
+                    },
+                    files={"audio_prompt": ("reference.wav", prompt_bytes, "audio/wav")},
+                )
+                if response.status_code in (401, 403, 429):
+                    failures.append(f"key slot {index}: HTTP {response.status_code}")
+                    continue
+                if response.status_code >= 400:
+                    try:
+                        detail = response.json().get("detail") or response.json().get("error", {}).get("message") or "NVIDIA ZeroShot synthesis failed."
+                    except Exception:
+                        detail = "NVIDIA ZeroShot synthesis failed."
+                    raise HTTPException(status_code=502, detail=f"NVIDIA ZeroShot returned HTTP {response.status_code}: {str(detail)[:240]}")
+                audio_bytes = response.content
+                try:
+                    with wave.open(io.BytesIO(audio_bytes), "rb") as generated:
+                        if generated.getcomptype() != "NONE" or generated.getnframes() == 0:
+                            raise ValueError("empty or compressed WAV")
+                        duration = generated.getnframes() / generated.getframerate()
+                except (wave.Error, EOFError, ValueError) as exc:
+                    raise HTTPException(status_code=502, detail="NVIDIA ZeroShot returned an invalid WAV file.") from exc
+                return {
+                    "audio_data": base64.b64encode(audio_bytes).decode("ascii"),
+                    "mime_type": "audio/wav",
+                    "provider": "NVIDIA Magpie ZeroShot",
+                    "profile_name": profile_name,
+                    "reference_duration_seconds": round(prompt_duration, 2),
+                    "duration_seconds": round(duration, 2),
+                    "working_key_slot": index,
+                    "note": "Reference-conditioned synthesis; NVIDIA does not issue a permanent speaker ID for this zero-shot profile.",
+                }
+            except HTTPException:
+                raise
+            except httpx.HTTPError as exc:
+                failures.append(f"key slot {index}: {type(exc).__name__}")
+    raise HTTPException(
+        status_code=502,
+        detail="NVIDIA ZeroShot request failed (" + "; ".join(failures) + "). Confirm model access approval, endpoint URL, and key permissions.",
+    )
+
+
 class VoiceCloneRequestError(Exception):
     pass
 
