@@ -34,9 +34,10 @@ from .songs_studio import (
 
 DEFAULT_CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-9b"
 DEFAULT_GEMINI_IMAGE_MODELS = (
-    "imagen-3.0-generate-002",
     "gemini-2.5-flash-image",
-    "gemini-2.0-flash-preview-image-generation",
+    "gemini-2.0-flash-exp-image-generation",
+    "imagen-4.0-generate-001",
+    "imagen-4.0-fast-generate-001",
 )
 DEFAULT_POLLINATIONS_IMAGE_MODELS = (
     "flux",
@@ -836,7 +837,7 @@ def _try_gemini_image(
                 errors.append(f"{model_name}: {type(exc).__name__}: {str(exc)[:160]}")
             continue
 
-        # Gemini multimodal native image generation (generateContent with responseModalities: ["IMAGE"])
+        # Gemini multimodal native image generation (generateContent with responseModalities: ["IMAGE", "TEXT"])
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         parts_payload: list[dict[str, Any]] = [*ref_parts, {"text": prompt_with_neg}]
         try:
@@ -845,11 +846,11 @@ def _try_gemini_image(
                 params={"key": api_key},
                 json={
                     "contents": [{"role": "user", "parts": parts_payload}],
-                    "generationConfig": {"responseModalities": ["IMAGE"]},
+                    "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
                 },
                 timeout=90.0,
             )
-            if resp.status_code >= 400:
+            if resp.status_code in (400, 404) or resp.status_code >= 400:
                 errors.append(f"{model_name} HTTP {resp.status_code}: {resp.text[:180]}")
                 continue
             data = resp.json()
@@ -888,41 +889,60 @@ def _try_pollinations_image(
     seed: int | None,
     fallback_used: bool = True,
 ) -> dict[str, Any]:
-    """Generate image via zero-quota Pollinations AI (flux -> gptimage) without API tokens."""
+    """Generate image via zero-quota Pollinations AI (gen.pollinations.ai -> image.pollinations.ai)."""
     pol_w = max(512, (int(width) // 8) * 8)
     pol_h = max(512, (int(height) // 8) * 8)
     eff_seed = int(seed) if seed is not None else 108
     encoded_prompt = quote(full_prompt[:950], safe="")
-    headers = {"Accept": "image/*", "User-Agent": "Sanatan-Studio/1.0"}
+    headers = {
+        "Accept": "image/*",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+        ),
+    }
+
+    targets: list[tuple[str, str]] = []
+    for pol_model in _pollinations_image_models():
+        targets.append(
+            (
+                f"pollinations/{pol_model}",
+                f"https://gen.pollinations.ai/image/{encoded_prompt}"
+                f"?model={pol_model}&width={pol_w}&height={pol_h}&seed={eff_seed}&nologo=true&enhance=true",
+            )
+        )
+        targets.append(
+            (
+                f"pollinations/{pol_model}",
+                f"https://image.pollinations.ai/prompt/{encoded_prompt}"
+                f"?width={pol_w}&height={pol_h}&seed={eff_seed}&model={pol_model}&nologo=true",
+            )
+        )
 
     errors: list[str] = []
-    for pol_model in _pollinations_image_models():
-        url = (
-            f"https://image.pollinations.ai/prompt/{encoded_prompt}"
-            f"?width={pol_w}&height={pol_h}&seed={eff_seed}&model={pol_model}&nologo=true&enhance=true"
-        )
+    for model_label, url in targets:
         try:
-            resp = httpx.get(url, headers=headers, timeout=75.0, follow_redirects=True)
+            resp = httpx.get(url, headers=headers, timeout=45.0, follow_redirects=True)
             if resp.status_code >= 400:
-                errors.append(f"pollinations/{pol_model} HTTP {resp.status_code}")
+                errors.append(f"{model_label} HTTP {resp.status_code}")
                 continue
             ct = (resp.headers.get("content-type") or "").lower()
             raw = resp.content or b""
-            if "text/html" in ct or len(raw) < 1024:
-                errors.append(f"pollinations/{pol_model}: invalid or tiny image ({len(raw)} bytes, ct={ct})")
+            if "text/html" in ct or "application/json" in ct or len(raw) < 1024:
+                errors.append(f"{model_label}: invalid or tiny image ({len(raw)} bytes, ct={ct})")
                 continue
             mime_out = _detect_image_mime(raw, ct.split(";")[0].strip() or "image/jpeg")
             return {
                 "mime_type": mime_out,
                 "image_data": base64.b64encode(raw).decode("ascii"),
                 "provider": "Pollinations AI",
-                "model": f"pollinations/{pol_model}",
+                "model": model_label,
                 "fallback_used": fallback_used,
                 "reference_images_used": False,
                 "image_size": f"{pol_w}x{pol_h}",
             }
         except Exception as exc:
-            errors.append(f"pollinations/{pol_model}: {type(exc).__name__}: {str(exc)[:140]}")
+            errors.append(f"{model_label}: {type(exc).__name__}: {str(exc)[:140]}")
 
     raise RuntimeError("; ".join(errors) or "Pollinations AI image generation failed.")
 
