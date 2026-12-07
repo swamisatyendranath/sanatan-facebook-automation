@@ -368,11 +368,33 @@ async def generate_project_plan(project_id: str) -> dict:
     return {"plan": plan, "created_at": created_at}
 
 
+from .media_studio import (
+    enhance_image_prompt,
+    generate_studio_image,
+    get_studio_media_status,
+    poll_studio_job,
+    submit_video_animation_job,
+    upscale_studio_image,
+)
+
+
 class SceneImageRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=2048)
-    aspect_ratio: Literal["9:16", "16:9"] = "9:16"
+    prompt: str = Field(min_length=1, max_length=3500)
+    aspect_ratio: Literal["9:16", "16:9", "1:1", "4:5"] = "9:16"
+    style_preset: Literal[
+        "photorealistic_mythology",
+        "devotional_oil_painting",
+        "traditional_indian_miniature",
+        "cinematic_documentary",
+        "spiritual_3d_unreal",
+        "divine_watercolor",
+    ] = "photorealistic_mythology"
+    guidance: float = Field(default=4.5, ge=1.0, le=20.0)
+    negative_prompt: str = Field(default="", max_length=1500)
+    seed: int | None = Field(default=None, ge=0, le=2147483647)
     reference_images: list[str] = Field(default_factory=list, max_length=4)
     reference_labels: list[str] = Field(default_factory=list, max_length=4)
+    reference_weight: float = Field(default=0.75, ge=0.0, le=1.0)
 
     @field_validator("reference_images")
     @classmethod
@@ -385,47 +407,32 @@ class SceneImageRequest(BaseModel):
         return images
 
 
+class PromptEnhanceRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    style_preset: Literal[
+        "photorealistic_mythology",
+        "devotional_oil_painting",
+        "traditional_indian_miniature",
+        "cinematic_documentary",
+        "spiritual_3d_unreal",
+        "divine_watercolor",
+    ] = "photorealistic_mythology"
+    aspect_ratio: Literal["9:16", "16:9", "1:1", "4:5"] = "9:16"
+    language: str = Field(default="Hindi", max_length=40)
+
+
+class ImageUpscaleRequest(BaseModel):
+    image_data: str = Field(min_length=1, max_length=16_000_000)
+    scale: Literal[2, 4] = 2
+
+
 @app.get("/api/media/status")
 def media_status() -> dict:
-    configured_model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "").strip()
-    image_model = (
-        configured_model
-        if configured_model and configured_model != "@cf/black-forest-labs/flux-1-schnell"
-        else "@cf/black-forest-labs/flux-2-klein-9b"
-    )
-    return {
-        "image_generation_configured": bool(
-            os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN")
-        ),
-        "reference_image_generation_configured": bool(
-            os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN")
-        ),
-        "reference_image_model": image_model,
-        "provider": "Cloudflare Workers AI",
-        "model": image_model,
-        "image_model_quality": "FLUX.2 Klein 9B — higher quality distilled model with multi-reference support",
-        "image_model_billing_note": "Uses Cloudflare Workers AI daily neuron allocation; account plan and remaining quota determine whether usage is free.",
-        "free_daily_neuron_allocation": 10000,
-        "video_rendering": "browser_webm_draft",
-        "ai_video_provider_integrated": True,
-        "ai_video_queue_type": "shared_public_queue",
-        "ai_video_provider": "Hugging Face public ZeroGPU",
-        "ai_video_model": os.getenv("HF_VIDEO_SPACE", "zerogpu-aoti/wan2-2-fp8da-aoti-faster"),
-        "ai_video_requires_user_token": bool(os.getenv("HF_TOKEN")),
-        "voiceover_generation_configured": bool(os.getenv("GEMINI_API_KEY")),
-        "voiceover_provider": "Gemini TTS",
-    }
+    return get_studio_media_status()
 
 
 @app.post("/api/projects/{project_id}/scenes/{scene_number}/image")
 async def generate_scene_image(project_id: str, scene_number: int, payload: SceneImageRequest) -> dict:
-    account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
-    api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
-    if not account_id or not api_token:
-        raise HTTPException(
-            status_code=503,
-            detail="Image generation is not connected. Configure Cloudflare Workers AI credentials in Render.",
-        )
     with engine.connect() as connection:
         project_row = connection.execute(
             text("SELECT id, format FROM projects WHERE id = :project_id"),
@@ -434,150 +441,88 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
     if not project_row:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    # FLUX.2 Klein 9B is the quality-oriented, cost-efficient default.
-    # It accepts multipart form data even when no reference images are supplied.
-    configured_model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "").strip()
-    model = (
-        configured_model
-        if configured_model and configured_model != "@cf/black-forest-labs/flux-1-schnell"
-        else "@cf/black-forest-labs/flux-2-klein-9b"
-    )
-    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
-    ratio_instruction = (
-        "Vertical 9:16 portrait film frame."
-        if payload.aspect_ratio == "9:16"
-        else "Horizontal 16:9 widescreen film frame."
-    )
-    prompt_subject = payload.prompt.lower()
-    shaiva_terms = ("shiva", "mahadev", "mahadev", "shiv", "शिव", "महादेव", "शंकर", "नीलकंठ", "भोलेनाथ")
-    shaiva_instruction = ""
-    if any(term in prompt_subject for term in shaiva_terms):
-        shaiva_instruction = (
-            " DEITY IDENTITY — LORD SHIVA / MAHADEV, NOT A GENERIC YOGI: "
-            "Depict the recognizable traditional form of Lord Shiva. The face must have three clear horizontal "
-            "tripundra ash lines across the forehead AND a distinct vertical third eye centered above the brows. "
-            "Show a cool blue Neelkanth throat. His long matted jatā is piled in a high jata-mukuta with a clearly "
-            "visible small crescent moon fixed in the hair; a delicate stream of Ganga emerges from the jata. "
-            "A real cobra is clearly and respectfully coiled around his neck. Rudraksha malas are visible. "
-            "He wears a simple tiger-skin waist cloth, not a modern dhoti or royal costume. "
-            "Place a full recognizable trishula beside him and a small damaru tied to its shaft, both visible "
-            "within the frame. Keep the iconography elegant, anatomically plausible and reverent. "
-            "Do not omit these defining attributes, replace them with generic jewelry, or turn Shiva into an "
-            "ordinary muscular human meditator. The subject must read unmistakably as Lord Shiva at first glance. "
-        )
-    style_instruction = (
-        " PHOTOREALISTIC LIVE-ACTION INDIAN MYTHOLOGICAL FEATURE FILM FRAME, not an illustration or poster. "
-        "A believable real human performer with natural facial anatomy, lifelike skin texture, realistic eyes "
-        "and hands, individually detailed hair, authentic woven fabric, handcrafted aged metal ornaments, "
-        "physically built monumental set or real Himalayan location, motivated practical light, atmospheric "
-        "depth, realistic cinema-lens falloff, subtle film grain and restrained theatrical color grading. "
-        "Use a deliberate camera setup, clear foreground/midground/background, one readable action and "
-        "a coherent film composition. Follow established Hindu iconography accurately and reverently; do not "
-        "invent, swap, duplicate or omit the described sacred attributes. No text, logo or watermark. "
-        "AVOID cartoon, anime, painting, illustration, concept art, game art, toy-like CGI, plastic skin, "
-        "over-smoothed faces, exaggerated anatomy, extra limbs, collage and split panels."
-    )
-    reference_instructions = ""
-    if payload.reference_images:
-        labels = " ".join(
-            f"Reference image {index + 1} is the canonical identity reference for {label}."
-            for index, label in enumerate(payload.reference_labels[:len(payload.reference_images)])
-        )
-        reference_instructions = (
-            " Use the supplied reference images to preserve the same character identity, face, complexion, "
-            "hair, costume, jewellery and sacred attributes. Do not blend identities. " + labels
-        )
-    suffix = f" {ratio_instruction} {shaiva_instruction}{style_instruction}{reference_instructions}"
-    prompt_budget = max(1, 3000 - len(suffix))
-    scene_prompt = " ".join(payload.prompt.strip().split())
-    full_prompt = scene_prompt[:prompt_budget].rstrip() + suffix
-
-    width, height = (768, 1365) if payload.aspect_ratio == "9:16" else (1365, 768)
-    form_data = {
-        "prompt": full_prompt,
-        "width": str(width),
-        "height": str(height),
-        "guidance": "4",
-    }
-    files = {}
     try:
-        from io import BytesIO
-        from PIL import Image
-
-        for index, data_url in enumerate(payload.reference_images[:4]):
-            header, encoded = data_url.split(",", 1)
-            mime_type = header[5:].split(";", 1)[0]
-            image_bytes = base64.b64decode(encoded, validate=True)
-            # FLUX.2 reference inputs must be no larger than 512x512.
-            with Image.open(BytesIO(image_bytes)) as reference:
-                reference = reference.convert("RGB")
-                reference.thumbnail((512, 512), Image.Resampling.LANCZOS)
-                buffer = BytesIO()
-                reference.save(buffer, format="JPEG", quality=88, optimize=True)
-                files[f"input_image_{index}"] = (
-                    f"character-reference-{index}.jpg", buffer.getvalue(), "image/jpeg"
-                )
-
-        async with httpx.AsyncClient(timeout=240) as client:
-            response = await client.post(
-                url,
-                headers={"Authorization": f"Bearer {api_token}"},
-                data=form_data,
-                files=files if files else None,
-            )
-            response.raise_for_status()
-        content_type = response.headers.get("content-type", "image/jpeg")
-        if "application/json" in content_type:
-            data = response.json()
-            encoded = data.get("result", {}).get("image") or data.get("image")
-            if not encoded:
-                raise ValueError("Cloudflare returned no image data.")
-            image_b64 = encoded
-            content_type = "image/jpeg"
-        else:
-            image_b64 = base64.b64encode(response.content).decode("ascii")
-        if not image_b64:
-            raise ValueError("Cloudflare returned an empty image.")
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        details = exc.response.text[:500]
-        if status == 429:
-            detail = "Cloudflare daily AI quota or rate limit reached. No retry was made; check Workers AI usage and try after the daily reset."
-        elif status in (401, 403):
-            detail = f"Cloudflare token permission error ({status}). Check Workers AI Read permission. {details}".strip()
-        elif status == 400:
-            detail = f"Cloudflare rejected the FLUX.2 image request. Check model availability and input format. {details}".strip()
-        else:
-            detail = f"Cloudflare FLUX.2 image generation failed (HTTP {status}). {details}".strip()
-        raise HTTPException(status_code=502, detail=detail[:800]) from exc
-    except (httpx.HTTPError, ValueError, binascii.Error) as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"FLUX.2 image response could not be processed: {type(exc).__name__}.",
-        ) from exc
+        result = await asyncio.to_thread(
+            generate_studio_image,
+            prompt=payload.prompt,
+            aspect_ratio=payload.aspect_ratio,
+            style_preset=payload.style_preset,
+            guidance=payload.guidance,
+            negative_prompt=payload.negative_prompt,
+            seed=payload.seed,
+            reference_images=payload.reference_images,
+            reference_labels=payload.reference_labels,
+            reference_weight=payload.reference_weight,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:800]) from exc
 
     return {
         "project_id": project_id,
         "scene_number": scene_number,
-        "mime_type": content_type,
-        "image_data": image_b64,
-        "provider": "Cloudflare Workers AI",
-        "model": model,
-        "reference_images_used": bool(files),
-        "image_size": f"{width}x{height}",
+        **result,
     }
+
+
+@app.post("/api/studio/images/generate")
+async def generate_standalone_image(payload: SceneImageRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            generate_studio_image,
+            prompt=payload.prompt,
+            aspect_ratio=payload.aspect_ratio,
+            style_preset=payload.style_preset,
+            guidance=payload.guidance,
+            negative_prompt=payload.negative_prompt,
+            seed=payload.seed,
+            reference_images=payload.reference_images,
+            reference_labels=payload.reference_labels,
+            reference_weight=payload.reference_weight,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:800]) from exc
+
+
+@app.post("/api/studio/images/enhance-prompt")
+async def enhance_studio_prompt(payload: PromptEnhanceRequest) -> dict:
+    return await asyncio.to_thread(
+        enhance_image_prompt,
+        prompt=payload.prompt,
+        style_preset=payload.style_preset,
+        aspect_ratio=payload.aspect_ratio,
+        language=payload.language,
+    )
+
+
+@app.post("/api/studio/images/upscale")
+async def upscale_image_endpoint(payload: ImageUpscaleRequest) -> dict:
+    try:
+        return await asyncio.to_thread(upscale_studio_image, image_data=payload.image_data, scale=payload.scale)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Image upscale failed: {str(exc)[:400]}") from exc
 
 
 class SceneAnimationRequest(BaseModel):
     image_data: str = Field(min_length=1, max_length=12_000_000)
-    motion_prompt: str = Field(min_length=8, max_length=3000)
-    duration_seconds: float = Field(default=3.5, ge=0.5, le=5.0)
+    motion_prompt: str = Field(default="gentle devotional temple lighting motion", min_length=3, max_length=3000)
+    camera_motion: Literal[
+        "dolly_push_in",
+        "pan_left_to_right",
+        "orbit_around_deity",
+        "crane_tilt_up",
+        "gentle_breathing_ambient",
+    ] = "dolly_push_in"
+    duration_seconds: float = Field(default=3.5, ge=2.0, le=6.0)
+    fps: Literal[16, 24] = 16
+    motion_strength: float = Field(default=0.65, ge=0.1, le=1.0)
     seed: int = Field(default=42, ge=0, le=2147483647)
 
 
-@app.post("/api/projects/{project_id}/scenes/{scene_number}/animate")
+@app.post("/api/projects/{project_id}/scenes/{scene_number}/animate", status_code=202)
 async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimationRequest) -> dict:
-    """Run one short image-to-video job on the public Wan 2.2 Gradio Space."""
+    """Queue an async I2V job across Wan 2.2 Spaces and the HF_TOKENS pool."""
     with engine.connect() as connection:
         project_row = connection.execute(
             text("SELECT id FROM projects WHERE id = :project_id"),
@@ -588,145 +533,52 @@ async def animate_scene(project_id: str, scene_number: int, payload: SceneAnimat
     if not payload.image_data.startswith("data:image/") or ";base64," not in payload.image_data:
         raise HTTPException(status_code=422, detail="Upload a valid scene image before animation.")
     try:
-        header, encoded = payload.image_data.split(",", 1)
-        mime_type = header[5:].split(";", 1)[0]
-        image_bytes = base64.b64decode(encoded, validate=True)
-    except (ValueError, binascii.Error) as exc:
-        raise HTTPException(status_code=422, detail="The scene image data is invalid.") from exc
-    if len(image_bytes) > 8_000_000:
-        raise HTTPException(status_code=413, detail="The scene image must be smaller than 8 MB.")
+        job_info = await asyncio.to_thread(
+            submit_video_animation_job,
+            image_data=payload.image_data,
+            motion_prompt=payload.motion_prompt,
+            camera_motion=payload.camera_motion,
+            duration_seconds=payload.duration_seconds,
+            fps=payload.fps,
+            motion_strength=payload.motion_strength,
+            seed=payload.seed,
+            project_id=project_id,
+            scene_number=scene_number,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        status = 413 if "exceeds" in msg.lower() else 422
+        raise HTTPException(status_code=status, detail=msg) from exc
+    return {"project_id": project_id, "scene_number": scene_number, **job_info}
 
-    space_id = os.getenv("HF_VIDEO_SPACE", "zerogpu-aoti/wan2-2-fp8da-aoti-faster").strip()
-    host = space_id.replace("/", "-").replace("_", "-").replace(".", "-").lower()
-    base_url = f"https://{host}.hf.space"
-    headers = {}
-    hf_token = os.getenv("HF_TOKEN", "").strip()
-    if hf_token:
-        headers["Authorization"] = f"Bearer {hf_token}"
-    session_hash = "sanatan" + uuid.uuid4().hex[:20]
 
+@app.post("/api/studio/animate", status_code=202)
+async def animate_standalone_studio(payload: SceneAnimationRequest) -> dict:
+    if not payload.image_data.startswith("data:image/") or ";base64," not in payload.image_data:
+        raise HTTPException(status_code=422, detail="Upload a valid image before animation.")
     try:
-        async with httpx.AsyncClient(
-            http2=True, timeout=httpx.Timeout(900.0, connect=45.0), follow_redirects=True
-        ) as client:
-            config_response = await client.get(base_url + "/config", headers=headers)
-            config_response.raise_for_status()
-            config = config_response.json()
-            api_prefix = config.get("api_prefix", "/gradio_api")
-            # Gradio 6 exposes the stable REST call API. Do not depend on
-            # config.dependencies/api_name/fn_index: public Spaces can omit those
-            # metadata fields even while the callable endpoint is available.
-            api_prefix = config.get("api_prefix") or "/gradio_api"
-            upload_response = await client.post(
-                base_url + api_prefix + "/upload",
-                headers=headers,
-                files={"files": (f"scene-{scene_number}.jpg", image_bytes, mime_type)},
-            )
-            upload_response.raise_for_status()
-            uploaded_paths = upload_response.json()
-            if not uploaded_paths:
-                raise ValueError("The Wan Space did not accept the scene image.")
-            image_file = {"path": uploaded_paths[0], "meta": {"_type": "gradio.FileData"}}
-            negative_prompt = (
-                "static image, frozen subject, flicker, jitter, morphing face, changing identity, "
-                "extra limbs, deformed hands, duplicated objects, text, subtitles, watermark, "
-                "sudden scene cut, camera shake"
-            )
-            call_payload = {
-                "data": [
-                    image_file, payload.motion_prompt, 4, negative_prompt,
-                    payload.duration_seconds, 1, 1, payload.seed, False,
-                ]
-            }
-            submitted = await client.post(
-                base_url + api_prefix + "/call/generate_video",
-                headers=headers,
-                json=call_payload,
-            )
-            submitted.raise_for_status()
-            event_id = submitted.json().get("event_id")
-            if not event_id:
-                raise ValueError("The Wan Space did not return a Gradio event ID.")
-            completed = None
-            async with client.stream(
-                "GET", base_url + api_prefix + "/call/generate_video/" + event_id,
-                headers=headers,
-            ) as stream:
-                stream.raise_for_status()
-                current_event = ""
-                async for line in stream.aiter_lines():
-                    if line.startswith("event:"):
-                        current_event = line[6:].strip()
-                    elif line.startswith("data:"):
-                        raw = line[5:].strip()
-                        if not raw:
-                            continue
-                        if current_event == "error":
-                            raise RuntimeError(raw[:500])
-                        if current_event == "complete":
-                            completed = json.loads(raw)
-                            break
-            if not completed:
-                raise TimeoutError("The Wan queue ended without returning a video.")
+        return await asyncio.to_thread(
+            submit_video_animation_job,
+            image_data=payload.image_data,
+            motion_prompt=payload.motion_prompt,
+            camera_motion=payload.camera_motion,
+            duration_seconds=payload.duration_seconds,
+            fps=payload.fps,
+            motion_strength=payload.motion_strength,
+            seed=payload.seed,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        status = 413 if "exceeds" in msg.lower() else 422
+        raise HTTPException(status_code=status, detail=msg) from exc
 
-            def find_file(value):
-                if isinstance(value, dict):
-                    if value.get("url") or value.get("path"):
-                        return value
-                    for nested in value.values():
-                        found = find_file(nested)
-                        if found:
-                            return found
-                elif isinstance(value, list):
-                    for nested in value:
-                        found = find_file(nested)
-                        if found:
-                            return found
-                return None
 
-            video_file = find_file(completed)
-            if not video_file:
-                raise ValueError("Wan completed but did not return an MP4 file.")
-            video_url = video_file.get("url") or video_file.get("path")
-            if video_url.startswith("http"):
-                pass
-            elif video_url.startswith("/"):
-                video_url = base_url + video_url
-            else:
-                video_url = base_url + api_prefix + "/file=" + video_url
-            video_response = await client.get(video_url, headers=headers)
-            video_response.raise_for_status()
-            video_bytes = video_response.content
-            if not video_bytes or video_bytes[4:8] != b"ftyp":
-                raise ValueError("Wan returned a file that does not look like a valid MP4.")
-
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status in (401, 403):
-            detail = "Hugging Face rejected the public Space request. It may require login or its queue may be unavailable."
-        elif status == 429:
-            detail = "Hugging Face free GPU quota or run limit reached. Wait for the quota reset; no paid fallback was used."
-        else:
-            detail = f"Hugging Face Wan Space returned HTTP {status}."
-        raise HTTPException(status_code=503, detail=detail) from exc
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, RuntimeError, TimeoutError, json.JSONDecodeError) as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Free AI animation is temporarily unavailable: {str(exc)[:400]}",
-        ) from exc
-
-    return {
-        "project_id": project_id,
-        "scene_number": scene_number,
-        "mime_type": "video/mp4",
-        "video_data": base64.b64encode(video_bytes).decode("ascii"),
-        "provider": "Hugging Face public ZeroGPU",
-        "model": "Wan 2.2 I2V 14B",
-        "duration_seconds": payload.duration_seconds,
-        "fps": 16,
-        "resolution_note": "The public Space resizes the long edge to at most 832 pixels.",
-        "free_queue": True,
-    }
+@app.get("/api/studio/jobs/{job_id}")
+def studio_job_status(job_id: str) -> dict:
+    job = poll_studio_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Animation job not found or expired.")
+    return job
 
 
 class VoiceCloneRequestError(Exception):
