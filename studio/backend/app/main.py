@@ -1909,10 +1909,15 @@ def google_drive_oauth_start():
     from urllib.parse import urlencode
     _init_drive_tables()
     state = secrets.token_urlsafe(32)
+    created_at = datetime.now(timezone.utc)
+    # Keep independent OAuth attempts valid; do not invalidate another browser tab's state.
+    # Remove only expired attempts (10-minute lifetime).
+    cutoff = (created_at - __import__("datetime").timedelta(minutes=10)).isoformat()
     with engine.begin() as connection:
-        connection.execute(text("DELETE FROM google_drive_oauth_states"))
+        connection.execute(text("DELETE FROM google_drive_oauth_states WHERE created_at < :cutoff"),
+                           {"cutoff": cutoff})
         connection.execute(text("INSERT INTO google_drive_oauth_states (state, created_at) VALUES (:state, :created_at)"),
-                           {"state": state, "created_at": datetime.now(timezone.utc).isoformat()})
+                           {"state": state, "created_at": created_at.isoformat()})
     params = {"client_id": client_id, "redirect_uri": GOOGLE_DRIVE_CALLBACK, "response_type": "code",
               "scope": GOOGLE_DRIVE_SCOPES, "access_type": "offline", "prompt": "consent",
               "include_granted_scopes": "true", "state": state}
