@@ -5,15 +5,28 @@ import SongsStudio from "./SongsStudio.jsx";
 import VisualAnimationStudio from "./VisualAnimationStudio.jsx";
 import {
   CAMERA_MOTION_OPTIONS,
+  IMAGE_MODEL_CHOICES,
   IMAGE_STYLE_PRESETS,
+  PROJECT_VOICE_OPTIONS,
+  VIDEO_ENGINE_CHOICES,
+  clearStudioAccessToken,
+  createRequestTimeoutSignal,
+  exportMediaFile,
+  formatApiError,
+  getStudioAccessToken,
+  mediaFileStamp,
   resizeImageDataUrl,
+  safeParseJson,
+  setStudioAccessToken,
   studioFetch,
+  studioFetchBlobUrl,
   submitAndPollAnimationJob,
+  unicodeSafeSlug,
 } from "./studioApi.js";
 import {
-  ArrowLeft, AudioLines, Clapperboard, Film, FolderOpen, Image, Layers3,
-  LoaderCircle, Plus, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
-  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn
+  ArrowLeft, AudioLines, Clapperboard, Cloud, CloudOff, Film, FolderOpen, Image, Layers3,
+  LoaderCircle, Plus, RefreshCw, Save, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
+  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn, ExternalLink
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -32,20 +45,23 @@ const IMAGE_STORE = "scene-images";
 const AUDIO_STORE = "voiceovers";
 const VIDEO_STORE = "scene-videos";
 const SOUND_STORE = "sound-effects";
+const SOUND_LIBRARY_STORE = "sound-library";
 function downloadSlug(value, fallback = "sanatan-content") {
-  return String(value || "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 64) || fallback;
+  return unicodeSafeSlug(value, fallback);
 }
 function downloadStamp() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}-${String(d.getMinutes()).padStart(2,"0")}-${String(d.getSeconds()).padStart(2,"0")}`;
+  return mediaFileStamp();
 }
 function openMediaDB() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(IMAGE_DB, 4);
-    request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(IMAGE_STORE)) request.result.createObjectStore(IMAGE_STORE, { keyPath: "key" });
+    const request = indexedDB.open(IMAGE_DB, 5);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(IMAGE_STORE)) request.result.createObjectStore(IMAGE_STORE, { keyPath: "key" });
       if (!request.result.objectStoreNames.contains(AUDIO_STORE)) request.result.createObjectStore(AUDIO_STORE, { keyPath: "projectId" });
       if (!request.result.objectStoreNames.contains(VIDEO_STORE)) request.result.createObjectStore(VIDEO_STORE, { keyPath: "key" });
-      if (!request.result.objectStoreNames.contains(SOUND_STORE)) request.result.createObjectStore(SOUND_STORE, { keyPath: "projectId" }); };
+      if (!request.result.objectStoreNames.contains(SOUND_STORE)) request.result.createObjectStore(SOUND_STORE, { keyPath: "projectId" });
+      if (!request.result.objectStoreNames.contains(SOUND_LIBRARY_STORE)) request.result.createObjectStore(SOUND_LIBRARY_STORE, { keyPath: "id" });
+    };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
@@ -117,10 +133,34 @@ async function loadProjectSounds(projectId) {
   db.close();
   return row?.effects || [];
 }
+async function loadLibrarySoundsFromDB() {
+  const db = await openMediaDB();
+  const rows = await new Promise((resolve, reject) => {
+    const req = db.transaction(SOUND_LIBRARY_STORE, "readonly").objectStore(SOUND_LIBRARY_STORE).getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return rows;
+}
+async function saveLibrarySoundsToDB(effects) {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(SOUND_LIBRARY_STORE, "readwrite");
+    const store = tx.objectStore(SOUND_LIBRARY_STORE);
+    store.clear();
+    (effects || []).forEach(item => {
+      if (item && item.id) store.put(item);
+    });
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
 async function clearAllStudioMedia() {
   const db = await openMediaDB();
   await new Promise((resolve, reject) => {
-    const stores = [IMAGE_STORE, AUDIO_STORE, VIDEO_STORE, SOUND_STORE].filter(name => db.objectStoreNames.contains(name));
+    const stores = [IMAGE_STORE, AUDIO_STORE, VIDEO_STORE, SOUND_STORE, SOUND_LIBRARY_STORE].filter(name => db.objectStoreNames.contains(name));
     const tx = db.transaction(stores, "readwrite");
     stores.forEach(name => tx.objectStore(name).clear());
     tx.oncomplete = resolve;
@@ -169,12 +209,52 @@ function App() {
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const [soundEffects, setSoundEffects] = useState([]);
-  const [librarySoundEffects, setLibrarySoundEffects] = useState(() => { try { return JSON.parse(localStorage.getItem("sanatan-studio-sound-library") || "[]"); } catch { return []; } });
+  const [librarySoundEffects, setLibrarySoundEffects] = useState([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tokenInput, setTokenInput] = useState("");
+  const [authNeeded, setAuthNeeded] = useState(false);
+  const [healthBanner, setHealthBanner] = useState("");
+  const [driveStatus, setDriveStatus] = useState({ oauth_configured: false, connected: false, auto_save_enabled: false, account_email: "", asset_count: 0, redirect_uri: "" });
+  const [driveAssets, setDriveAssets] = useState([]);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveError, setDriveError] = useState("");
+  const [projectVoiceChoice, setProjectVoiceChoice] = useState("Charon");
+  const [projectImageModel, setProjectImageModel] = useState("auto");
+  const [projectVideoEngine, setProjectVideoEngine] = useState("auto_cinematic");
+  const [showWatermark, setShowWatermark] = useState(false);
+  const [watermarkText, setWatermarkText] = useState("SANATAN STUDIO");
+  const [planDirty, setPlanDirty] = useState(false);
+  const [planSaving, setPlanSaving] = useState(false);
+  const [planSavedNote, setPlanSavedNote] = useState("");
 
-  function updateLibrarySoundEffects(nextEffects) {
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        let rows = await loadLibrarySoundsFromDB();
+        const legacyRaw = localStorage.getItem("sanatan-studio-sound-library");
+        if (legacyRaw) {
+          try {
+            const parsed = JSON.parse(legacyRaw);
+            if (Array.isArray(parsed) && parsed.length && !rows.length) {
+              rows = parsed;
+              await saveLibrarySoundsToDB(parsed);
+            }
+          } catch { /* ignore */ }
+          localStorage.removeItem("sanatan-studio-sound-library");
+        }
+        if (active && Array.isArray(rows)) setLibrarySoundEffects(rows);
+      } catch {
+        // Ignore IndexedDB unavailability cleanly.
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+
+  async function updateLibrarySoundEffects(nextEffects) {
     setLibrarySoundEffects(nextEffects);
-    try { localStorage.setItem("sanatan-studio-sound-library", JSON.stringify(nextEffects)); }
-    catch { setNotice("Browser storage is full. Remove older sound effects or use a project sound track."); }
+    try { await saveLibrarySoundsToDB(nextEffects); }
+    catch { setNotice("Browser IndexedDB storage is full. Remove older sound effects or export your track."); }
   }
 
   const formatLabel = useMemo(() => form.format === "reel" ? "9:16 · Vertical Reel" : "16:9 · YouTube", [form.format]);
@@ -206,41 +286,216 @@ function App() {
     }
   }
 
-  async function loadProjects() {
+  async function loadDriveStatusAndAssets() {
     try {
+      const dsRes = await studioFetch(`${API}/api/drive/status`);
+      if (!dsRes.ok) return;
+      const ds = await safeParseJson(dsRes);
+      setDriveStatus(ds);
+      if (ds.connected) {
+        const aRes = await studioFetch(`${API}/api/drive/assets?limit=40`);
+        if (aRes.ok) {
+          const ad = await safeParseJson(aRes);
+          setDriveAssets(Array.isArray(ad.assets) ? ad.assets : []);
+        }
+      } else {
+        setDriveAssets([]);
+      }
+    } catch {
+      // Optional Drive status check silently skipped when offline.
+    }
+  }
+
+  async function loadProjects() {
+    setApiState("checking");
+    setHealthBanner("Checking Studio server health (Render cold start takes ~15–35s if asleep)...");
+    const wakeTimer = window.setTimeout(() => {
+      setHealthBanner("Render backend is waking up from sleep... Please wait a few seconds.");
+    }, 4500);
+    try {
+      const healthRes = await fetch(`${API}/api/health`);
+      window.clearTimeout(wakeTimer);
+      if (!healthRes.ok) throw new Error("Backend warming up or database offline");
+
+      const savedToken = await getStudioAccessToken();
+      if (savedToken) setTokenInput(savedToken);
+
       const response = await studioFetch(`${API}/api/projects`);
+      if (response.status === 401 || response.status === 503) {
+        setApiState("online");
+        setAuthNeeded(true);
+        setHealthBanner("Backend awake! Enter your Private Studio Access Key in Settings to unlock workspace data.");
+        return;
+      }
       if (!response.ok) throw new Error("API unavailable");
-      const data = await response.json();
+      const data = await safeParseJson(response);
       setProjects(data.projects || []);
       setApiState("online");
+      setAuthNeeded(false);
+      setHealthBanner("");
       try {
         const statusResponse = await studioFetch(API + "/api/media/status");
         if (statusResponse.ok) {
-          const ms = await statusResponse.json();
+          const ms = await safeParseJson(statusResponse);
           setMediaStatus(ms);
           setImageServiceConfigured(ms.image_generation_configured === true);
           setReferenceImageServiceConfigured(ms.reference_image_generation_configured === true);
         }
       } catch { setImageServiceConfigured(false); }
+      await loadDriveStatusAndAssets();
     } catch {
+      window.clearTimeout(wakeTimer);
       setApiState("offline");
+      setHealthBanner("Backend server is asleep or unreachable. Tap Wake / Retry to reconnect.");
     }
   }
 
-  useEffect(() => { loadProjects(); }, []);
+  useEffect(() => {
+    loadProjects();
+    function onAuthRequired() {
+      setAuthNeeded(true);
+      setSettingsOpen(true);
+    }
+    function onDriveMessage(event) {
+      if (event?.data?.type === "sanatan-drive-connected") {
+        setDriveError("");
+        loadDriveStatusAndAssets();
+      }
+    }
+    window.addEventListener("sanatan-auth-required", onAuthRequired);
+    window.addEventListener("message", onDriveMessage);
+    return () => {
+      window.removeEventListener("sanatan-auth-required", onAuthRequired);
+      window.removeEventListener("message", onDriveMessage);
+    };
+  }, []);
+
+  async function saveWorkspaceToken(e) {
+    e?.preventDefault();
+    await setStudioAccessToken(tokenInput);
+    setAuthNeeded(false);
+    await loadProjects();
+  }
+
+  async function connectGoogleDrive() {
+    setDriveBusy(true);
+    setDriveError("");
+    try {
+      const res = await studioFetch(`${API}/api/drive/auth/start?origin=${encodeURIComponent(window.location.origin)}`);
+      const data = await safeParseJson(res);
+      if (!res.ok) throw new Error(data.detail || "Could not start Google Drive OAuth flow.");
+      window.open(data.auth_url, "sanatan_drive_oauth", "width=540,height=680");
+    } catch (err) {
+      setDriveError(err.message || "Google Drive connection failed.");
+    } finally {
+      setDriveBusy(false);
+    }
+  }
+
+  async function disconnectGoogleDrive() {
+    setDriveBusy(true);
+    setDriveError("");
+    try {
+      await studioFetch(`${API}/api/drive/disconnect`, { method: "POST" });
+      await loadDriveStatusAndAssets();
+    } catch (err) {
+      setDriveError(err.message || "Could not disconnect Google Drive.");
+    } finally {
+      setDriveBusy(false);
+    }
+  }
+
+  async function downloadDriveAsset(asset) {
+    if (!asset?.id) return;
+    try {
+      const { blobUrl } = await studioFetchBlobUrl(`${API}/api/drive/assets/${encodeURIComponent(asset.id)}/stream`, 120000);
+      try {
+        const fetched = await fetch(blobUrl);
+        const blob = await fetched.blob();
+        await exportMediaFile({
+          blob,
+          fileName: asset.file_name || `drive-asset-${asset.id}.bin`,
+          title: asset.file_name || "Drive Asset",
+        });
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
+    } catch (err) {
+      setDriveError(err.message || "Could not download file from Google Drive.");
+    }
+  }
 
   async function openProject(project) {
-    setSelectedProject(project); setSelectedPlan(null); setPlanError(""); setSceneImages({}); setAnimatedClips({}); setAnimationError(""); setImageError("");
+    setSelectedProject(project);
+    setSelectedPlan(null);
+    setPlanError("");
+    setPlanDirty(false);
+    setPlanSavedNote("");
+    setSceneImages({});
+    setAnimatedClips({});
+    setAnimationError("");
+    setImageError("");
+    setVoiceoverUrl("");
+    setSoundEffects([]);
+    setWebmBlob(null);
+    setRenderProgress(0);
+    setMp4Progress(0);
+    setMp4Status("");
+    setVoiceError("");
+    setRenderError("");
     try {
       setSceneImages(await loadProjectImages(project.id));
       setAnimatedClips(await loadProjectVideos(project.id));
       setVoiceoverUrl(await loadVoiceover(project.id));
       setSoundEffects(await loadProjectSounds(project.id));
     } catch { setImageError("Saved project media could not be read from this browser. Downloaded copies remain safe."); }
-    try { const response = await studioFetch(`${API}/api/projects/${project.id}/plan`);
+    try {
+      const response = await studioFetch(`${API}/api/projects/${project.id}/plan`);
       if (!response.ok) throw new Error("Could not load this project plan.");
-      const data = await response.json(); setSelectedPlan(data.plan || null);
+      const data = await safeParseJson(response);
+      const loaded = data.plan || null;
+      setSelectedPlan(loaded);
+      if (loaded) {
+        if (loaded.voice_id) setProjectVoiceChoice(loaded.voice_id);
+        if (loaded.image_model_choice) setProjectImageModel(loaded.image_model_choice);
+        if (loaded.video_engine) setProjectVideoEngine(loaded.video_engine);
+        if (typeof loaded.show_watermark === "boolean") setShowWatermark(loaded.show_watermark);
+        if (loaded.watermark_text) setWatermarkText(loaded.watermark_text);
+      }
     } catch (error) { setPlanError(error.message || "Could not load the saved plan."); }
+  }
+
+  async function saveProjectPlanEdits(overridePlan = null) {
+    if (!selectedProject) return;
+    const planToSave = overridePlan || selectedPlan;
+    if (!planToSave) return;
+    setPlanSaving(true);
+    setPlanSavedNote("");
+    try {
+      const enriched = {
+        ...planToSave,
+        voice_id: projectVoiceChoice,
+        image_model_choice: projectImageModel,
+        video_engine: projectVideoEngine,
+        show_watermark: showWatermark,
+        watermark_text: watermarkText,
+      };
+      const res = await studioFetch(`${API}/api/projects/${selectedProject.id}/plan`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plan: enriched }),
+      });
+      const data = await safeParseJson(res);
+      if (!res.ok) throw new Error(data.detail || "Could not save storyboard edits.");
+      if (data.plan) setSelectedPlan(data.plan);
+      setPlanDirty(false);
+      setPlanSavedNote("Saved to PostgreSQL database.");
+      window.setTimeout(() => setPlanSavedNote(""), 2800);
+    } catch (err) {
+      setPlanError(err.message || "Could not save storyboard edits.");
+    } finally {
+      setPlanSaving(false);
+    }
   }
 
   async function updateSoundEffects(nextEffects) {
@@ -255,7 +510,7 @@ function App() {
     if (!selectedProject) return;
     setPlanBusy(true); setPlanError("");
     try { const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/plan`, { method: "POST" });
-      const data = await response.json();
+      const data = await safeParseJson(response);
       if (!response.ok) throw new Error(data.detail || "Script generation failed.");
       setSelectedPlan(data.plan);
       setProjects(current => current.map(project => project.id === selectedProject.id ? {...project, status:"script_ready"} : project));
@@ -276,6 +531,7 @@ function App() {
         ),
       };
     });
+    setPlanDirty(true);
   }
 
   async function enhanceScenePrompt(scene) {
@@ -346,10 +602,12 @@ function App() {
         const identity = characterIdentityText(character);
         const prompt = `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. Identity bible: ${identity.slice(0, 700)}. Tradition: ${(character.tradition_note || "").slice(0, 100)}. The actor wears physically real handcrafted costume, real antique gold metal crown and jewellery, detailed fabric, practical prosthetic makeup and realistic skin pores. Photographed on a real cinematic set with a dark atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
         const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/0/image`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt, aspect_ratio: "16:9" })
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: createRequestTimeoutSignal(165_000),
+          body: JSON.stringify({ prompt, aspect_ratio: "16:9", style_preset: defaultSceneStyle, model_choice: projectImageModel })
         });
-        const data = await response.json();
+        const data = await safeParseJson(response);
         if (!response.ok) throw new Error(data.detail || `Could not create the ${character.display_name} character sheet.`);
         const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
         setSceneImages(current => ({ ...current, [key]: imageUrl }));
@@ -392,16 +650,18 @@ function App() {
       const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: createRequestTimeoutSignal(165_000),
         body: JSON.stringify({
           prompt,
           aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9",
           style_preset: scene.style_preset || defaultSceneStyle,
+          model_choice: projectImageModel,
           reference_images: referenceImages,
           reference_labels: referenceImageServiceConfigured ? characters.slice(0, 4).map(character => character.display_name) : [],
           reference_weight: 0.75
         })
       });
-      const data = await response.json();
+      const data = await safeParseJson(response);
       if (!response.ok) throw new Error(data.detail || "Image generation failed.");
       const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
       setSceneImages(current => ({ ...current, [key]: imageUrl }));
@@ -430,13 +690,14 @@ function App() {
     } finally { setBatchBusy(false); }
   }
 
-  function downloadSceneImage(scene) {
+  async function downloadSceneImage(scene) {
     const imageUrl = sceneImages[String(scene.scene_number)];
     if (!imageUrl) return;
-    const link = document.createElement("a");
-    link.href = imageUrl;
-    link.download = `${downloadSlug(selectedProject?.title)}_scene-${String(scene.scene_number).padStart(2,"0")}_${downloadStamp()}.png`;
-    document.body.appendChild(link); link.click(); link.remove();
+    await exportMediaFile({
+      dataUrl: imageUrl,
+      fileName: `${downloadSlug(selectedProject?.title)}_scene-${String(scene.scene_number).padStart(2,"0")}_${downloadStamp()}.png`,
+      title: `Scene ${scene.scene_number}`,
+    });
   }
 
   async function animateScene(scene) {
@@ -453,6 +714,7 @@ function App() {
           image_data: sceneImages[sceneNumber],
           motion_prompt: `${scene.animation_prompt}. Preserve exact character face, costume and sacred attributes with smooth natural motion.`,
           camera_motion: scene.camera_motion || "dolly_push_in",
+          video_engine: projectVideoEngine,
           duration_seconds: requestedDur,
           fps: Number(scene.anim_fps) || 24,
           motion_strength: Number(scene.motion_strength) || 0.65,
@@ -461,8 +723,11 @@ function App() {
         API,
         jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Animating...")
       );
-      const videoUrl = `data:${data.mime_type || "video/mp4"};base64,${data.video_data}`;
+      const videoUrl = data.videoDataUrl || (data.video_data ? `data:${data.mime_type || "video/mp4"};base64,${data.video_data}` : "");
       const record = { dataUrl: videoUrl, metadata: { provider: data.provider, model: data.model, duration_seconds: data.duration_seconds, fps: data.fps, resolution_note: data.resolution_note } };
+      if (data.videoBlobUrl && data.videoBlobUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(data.videoBlobUrl); } catch {}
+      }
       await saveSceneVideo(selectedProject.id, sceneNumber, videoUrl, record.metadata);
       setAnimatedClips(current => ({ ...current, [sceneNumber]: record }));
     } catch (error) {
@@ -473,21 +738,34 @@ function App() {
     }
   }
 
-  function downloadAnimatedClip(sceneNumber) {
+  async function downloadAnimatedClip(sceneNumber) {
     const clip = animatedClips[String(sceneNumber)];
     if (!clip?.dataUrl) return;
-    const link = document.createElement("a");
-    link.href = clip.dataUrl;
-    link.download = `${downloadSlug(selectedProject?.title)}_scene-${String(sceneNumber).padStart(2,"0")}_ai-motion_${downloadStamp()}.mp4`;
-    document.body.appendChild(link); link.click(); link.remove();
+    await exportMediaFile({
+      dataUrl: clip.dataUrl,
+      fileName: `${downloadSlug(selectedProject?.title)}_scene-${String(sceneNumber).padStart(2,"0")}_ai-motion_${downloadStamp()}.mp4`,
+      title: `Animated Scene ${sceneNumber}`,
+    });
   }
 
   async function generateVoiceover() {
     if (!selectedProject || !selectedPlan?.full_narration?.trim()) return;
     setVoiceBusy(true); setVoiceError("");
     try {
-      const response = await studioFetch(API + "/api/projects/" + selectedProject.id + "/voiceover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: selectedPlan.full_narration, language: selectedProject.language, voice: "Gacrux" }) });
-      const data = await response.json();
+      const selectedVoiceOpt = PROJECT_VOICE_OPTIONS.find(v => v.id === projectVoiceChoice);
+      const isToddler = Boolean(selectedVoiceOpt?.presetId);
+      const response = await studioFetch(API + "/api/projects/" + selectedProject.id + "/voiceover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: selectedPlan.full_narration,
+          language: selectedProject.language,
+          voice: selectedVoiceOpt?.presetId ? "Puck" : projectVoiceChoice,
+          preset_id: selectedVoiceOpt?.presetId || "",
+          toddler_articulation: isToddler,
+        }),
+      });
+      const data = await safeParseJson(response);
       if (!response.ok) throw new Error(data.detail || "Voiceover generation failed.");
       const url = "data:" + data.mime_type + ";base64," + data.audio_data;
       setVoiceoverUrl(url);
@@ -495,7 +773,14 @@ function App() {
     } catch (error) { setVoiceError(error.message || "Could not generate the voiceover."); }
     finally { setVoiceBusy(false); }
   }
-  function downloadVoiceover() { if (!voiceoverUrl) return; const link = document.createElement("a"); link.href = voiceoverUrl; link.download = `${downloadSlug(selectedProject?.title, "sanatan-narration")}_narration_${downloadStamp()}.wav`; document.body.appendChild(link); link.click(); link.remove(); }
+  async function downloadVoiceover() {
+    if (!voiceoverUrl) return;
+    await exportMediaFile({
+      dataUrl: voiceoverUrl,
+      fileName: `${downloadSlug(selectedProject?.title, "sanatan-narration")}_narration_${downloadStamp()}.wav`,
+      title: "Project Narration",
+    });
+  }
   async function renderCinematicDraft() {
     const scenes = (selectedPlan?.scenes || []).filter(scene => {
       const num = String(scene.scene_number);
@@ -631,8 +916,10 @@ function App() {
           shade.addColorStop(1, "rgba(0,0,0,0.88)");
           ctx.fillStyle = shade; ctx.fillRect(0, height - 300, width, 300);
           ctx.textAlign = "center"; ctx.textBaseline = "middle";
-          ctx.font = "600 18px sans-serif"; ctx.fillStyle = "#d8b66f";
-          ctx.fillText("SANATAN KA RAHASYA", width / 2, 54);
+          if (showWatermark && watermarkText.trim()) {
+            ctx.font = "600 18px sans-serif"; ctx.fillStyle = "#d8b66f";
+            ctx.fillText(watermarkText.trim().slice(0, 48), width / 2, 54);
+          }
           if (sceneText) {
             ctx.font = "600 30px 'Noto Sans Devanagari', sans-serif";
             ctx.fillStyle = "#fff4df";
@@ -658,12 +945,11 @@ function App() {
       if (audioContext) await audioContext.close();
       const blob = new Blob(chunks, { type: mimeType });
       setWebmBlob(blob);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${downloadSlug(selectedProject.title)}_cinematic-draft_${downloadStamp()}.webm`;
-      document.body.appendChild(link); link.click(); link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      await exportMediaFile({
+        blob,
+        fileName: `${downloadSlug(selectedProject.title)}_cinematic-draft_${downloadStamp()}.webm`,
+        title: `${selectedProject.title} WebM Draft`,
+      });
       setRenderProgress(100);
     } catch (error) { setRenderError(error.message || "Could not render the video draft."); }
     finally {
@@ -719,13 +1005,21 @@ function App() {
       setMp4Status("Preparing download…");
       const output = await ffmpeg.readFile("sanatan-output.mp4");
       const mp4 = new Blob([output.buffer], { type: "video/mp4" });
-      const url = URL.createObjectURL(mp4);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${downloadSlug(selectedProject.title)}_${downloadStamp()}.mp4`;
-      document.body.appendChild(link); link.click(); link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      setMp4Progress(100); setMp4Status("MP4 ready — download started.");
+      const mp4FileName = `${downloadSlug(selectedProject.title)}_${downloadStamp()}.mp4`;
+      await exportMediaFile({ blob: mp4, fileName: mp4FileName, title: `${selectedProject.title} MP4` });
+      if (driveStatus?.connected) {
+        setMp4Status("Syncing exported MP4 to 5 TB Google Drive...");
+        const upForm = new FormData();
+        upForm.append("file", mp4, mp4FileName);
+        upForm.append("source_studio", "projects");
+        upForm.append("asset_type", "video");
+        upForm.append("project_id", selectedProject.id);
+        upForm.append("file_name", mp4FileName);
+        studioFetch(`${API}/api/drive/upload`, { method: "POST", body: upForm })
+          .then(() => loadDriveStatusAndAssets())
+          .catch(() => {});
+      }
+      setMp4Progress(100); setMp4Status("MP4 ready — export finished.");
     } catch (error) {
       setMp4Status("Conversion stopped.");
       setRenderError("MP4 conversion failed: " + (error.message || "browser memory or codec limitation") + ". On phone/tablet, try a shorter draft or use desktop Chrome.");
@@ -784,7 +1078,7 @@ function App() {
         })
       });
       if (!response.ok) throw new Error("Could not save the project. Check that the backend is running.");
-      const data = await response.json();
+      const data = await safeParseJson(response);
       setProjects(current => [data.project, ...current]);
       setNotice("Project brief saved. Open it from My Projects to create the script, artwork, voiceover and video draft.");
       setForm(initialForm);
@@ -840,8 +1134,47 @@ function App() {
         <header className="topbar">
           <button className="icon-btn menu-btn" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20}/></button>
           <div className="breadcrumb">Workspace <span>/</span> <b>{nav.find(n => n.id === active)?.label}</b></div>
-          <div className="topbar-right"><span className="private-pill"><span/> PRIVATE WORKSPACE</span><div className="avatar">S</div></div>
+          <div className="topbar-right">
+            <button
+              type="button"
+              className={`drive-pill ${driveStatus?.connected ? "connected" : ""}`}
+              onClick={() => setSettingsOpen(true)}
+              title="Open Workspace Settings & 5 TB Google Drive Auto-Save"
+            >
+              {driveStatus?.connected ? <Cloud size={13}/> : <CloudOff size={13}/>}
+              <span>{driveStatus?.connected ? "Drive Connected · Auto-Save ON" : "Connect Google Drive"}</span>
+            </button>
+            {(apiState === "offline" || authNeeded) && (
+              <button type="button" className="text-copy-btn" onClick={loadProjects}>
+                <RefreshCw size={12}/> Wake / Retry
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn settings-trigger-btn"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Workspace Settings & Google Drive"
+              title="Settings, Private Key & Google Drive"
+            >
+              <Settings2 size={18}/>
+            </button>
+            <span className="private-pill"><span/> PRIVATE WORKSPACE</span>
+            <div className="avatar">S</div>
+          </div>
         </header>
+
+        {(healthBanner || authNeeded) && (
+          <div className={`health-banner ${apiState === "offline" || authNeeded ? "warn" : ""}`} role="status" aria-live="polite">
+            <div className="health-banner-copy">
+              {apiState === "checking" ? <LoaderCircle className="spin" size={14}/> : <AlertCircle size={14}/>}
+              <span>{healthBanner || "Workspace access key required."}</span>
+            </div>
+            <div className="health-banner-actions">
+              <button type="button" className="text-copy-btn" onClick={loadProjects}><RefreshCw size={12}/> Retry</button>
+              <button type="button" className="text-copy-btn" onClick={() => setSettingsOpen(true)}><Settings2 size={12}/> Settings</button>
+            </div>
+          </div>
+        )}
 
         {active === "create" && <section className="content">
           <div className="hero-row divine-hero">
@@ -908,6 +1241,18 @@ function App() {
             <div className="plan-block"><label>OPENING HOOK</label><p>{selectedPlan.hook}</p></div>
             <div className="plan-block"><label>FULL NARRATION</label><p className="narration-text">{selectedPlan.full_narration}</p>
               <div className="voiceover-tools">
+                <label className="vs-inline-select">
+                  <span>Project Voice</span>
+                  <select
+                    value={projectVoiceChoice}
+                    onChange={e => {
+                      setProjectVoiceChoice(e.target.value);
+                      setPlanDirty(true);
+                    }}
+                  >
+                    {PROJECT_VOICE_OPTIONS.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
+                  </select>
+                </label>
                 <button className="secondary-btn" type="button" onClick={generateVoiceover} disabled={voiceBusy}>{voiceBusy ? <LoaderCircle className="spin" size={15}/> : <AudioLines size={15}/>} {voiceBusy ? "Generating Hindi voice…" : voiceoverUrl ? "Regenerate voiceover" : "Generate AI voiceover"}</button>
                 {voiceoverUrl && <button className="secondary-btn" type="button" onClick={downloadVoiceover}><Download size={15}/> Download WAV</button>}
               </div>
@@ -919,10 +1264,8 @@ function App() {
               <div>
                 <strong>Stage 2 · Automatic character sheets, scene artwork &amp; AI motion</strong>
                 <span>
-                  {mediaStatus?.cloudflare_configured
-                    ? `Cloudflare ${mediaStatus.model} + ${(mediaStatus.hf_image_models || []).join(" / ")} fallback ready.`
-                    : "Multi-provider image generation ready."}
-                  {referenceImageServiceConfigured ? " Character reference image locking is enabled." : ""}
+                  Pipeline: NVIDIA FLUX.1-dev → Google Imagen 3 / Gemini Image → Cloudflare → Pollinations
+                  {referenceImageServiceConfigured ? " · Character reference locking ON." : "."}
                 </span>
               </div>
               <label className="vs-inline-select">
@@ -931,11 +1274,68 @@ function App() {
                   {IMAGE_STYLE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
                 </select>
               </label>
+              <label className="vs-inline-select">
+                <span>Image Model</span>
+                <select
+                  value={projectImageModel}
+                  onChange={e => {
+                    setProjectImageModel(e.target.value);
+                    setPlanDirty(true);
+                  }}
+                >
+                  {IMAGE_MODEL_CHOICES.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+                </select>
+              </label>
+              <label className="vs-inline-select">
+                <span>Video Engine</span>
+                <select
+                  value={projectVideoEngine}
+                  onChange={e => {
+                    setProjectVideoEngine(e.target.value);
+                    setPlanDirty(true);
+                  }}
+                >
+                  {VIDEO_ENGINE_CHOICES.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
+                </select>
+              </label>
+              <label className="vs-inline-select watermark-toggle-label">
+                <input
+                  type="checkbox"
+                  checked={showWatermark}
+                  onChange={e => {
+                    setShowWatermark(e.target.checked);
+                    setPlanDirty(true);
+                  }}
+                />
+                <span>Watermark</span>
+                {showWatermark && (
+                  <input
+                    className="watermark-inline-input"
+                    value={watermarkText}
+                    onChange={e => {
+                      setWatermarkText(e.target.value);
+                      setPlanDirty(true);
+                    }}
+                    placeholder="Channel / Brand mark"
+                    maxLength={48}
+                  />
+                )}
+              </label>
+              <button
+                className={planDirty ? "primary-btn" : "secondary-btn"}
+                type="button"
+                onClick={() => saveProjectPlanEdits()}
+                disabled={planSaving}
+              >
+                {planSaving ? <LoaderCircle className="spin" size={15}/> : <Save size={15}/>}
+                {planSaving ? "Saving edits…" : planDirty ? "Save Storyboard Edits" : "Storyboard Saved"}
+              </button>
               <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || !!imageBusy || characterSheetBusy || imageServiceConfigured === false}>{batchBusy || characterSheetBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy || characterSheetBusy ? "Building character sheets & scenes…" : "Generate character sheets + all scenes"}</button>
-              {imageServiceConfigured === false && <span className="service-warning">Configure Cloudflare credentials or HF_TOKENS in Render to enable image generation.</span>}
+              {imageServiceConfigured === false && <span className="service-warning">Configure NVIDIA, Gemini, or Cloudflare credentials in Render to enable image generation.</span>}
               <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || (!Object.keys(sceneImages).length && !Object.keys(animatedClips).length)}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
               <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
               {(mp4Busy || mp4Status) && <div className="mp4-progress-panel" role="status" aria-live="polite"><div className="mp4-progress-copy"><span>{mp4Status}</span><strong>{mp4Progress}%</strong></div><div className="mp4-progress-track"><div className="mp4-progress-fill" style={{width: mp4Progress + "%"}}/></div></div>}
+              {planSavedNote && <span className="draft-status">{planSavedNote}</span>}
               <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
               <button className="secondary-btn" type="button" onClick={() => copyPrompt((selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\n${scene.visual_prompt || ""}`).join("\n\n"), "all")}>
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
@@ -1057,6 +1457,15 @@ function App() {
                 </article>
               );
             })}</div>
+            <div className="plan-block">
+              <div className="storyboard-sfx-header">
+                <div>
+                  <label>PROJECT SOUND EFFECTS TIMELINE</label>
+                  <p>Attach temple bells, conch, flute or ambient soundscapes directly into your rendered MP4 mix.</p>
+                </div>
+              </div>
+              <SoundEffectsPanel effects={soundEffects} onChange={updateSoundEffects} />
+            </div>
             <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
             <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
             <div className="plan-block"><label>HASHTAGS</label><p>{(selectedPlan.hashtags || []).join(" ")}</p></div>
@@ -1099,33 +1508,35 @@ function App() {
                 "02",
                 "Multi-Provider Scene Artwork & 4K Upscaler",
                 mediaStatus
-                  ? `${mediaStatus.cloudflare_configured ? `Primary ${mediaStatus.model}` : "Cloudflare unconfigured"} · HF fallback (${mediaStatus.hf_tokens_count || 0} tokens) · 6 style presets & 2x/4x upscaler`
+                  ? `NVIDIA FLUX.1-dev → Google Imagen 3 / Gemini Image → ${mediaStatus.cloudflare_configured ? `Cloudflare ${mediaStatus.model}` : "Cloudflare"} → Pollinations · 6 style presets`
                   : "Checking /api/media/status...",
                 Boolean(mediaStatus?.image_generation_configured),
               ],
               [
                 Film,
                 "03",
-                "Async ZeroGPU AI Scene Animation",
+                "Async AI Scene Animation (LTX-2 / Wan 2.2)",
                 mediaStatus
-                  ? `${mediaStatus.ai_video_model || "Wan 2.2"} async job queue · ${(mediaStatus.camera_motions || []).length} camera motions · 16/24 FPS smoothing`
-                  : "Async Wan 2.2 animation engine",
+                  ? `${mediaStatus.ai_video_model || "LTX-2 / Wan 2.2"} async job queue · ${(mediaStatus.camera_motions || []).length} camera motions · 16/24 FPS smoothing`
+                  : "Async LTX-2 / Wan 2.2 animation engine",
                 Boolean(mediaStatus?.ai_video_provider_integrated),
               ],
               [
                 AudioLines,
                 "04",
-                "Voiceover & Indian Bhajan Audio",
+                "Voiceover, Hindi Toddler Cloning & Bhajan Audio",
                 mediaStatus?.voiceover_generation_configured
-                  ? "Gemini TTS + AI4Bharat Indic + Edge-TTS + Sound Effects ready"
-                  : "Edge-TTS / local audio engines ready (set GEMINI_API_KEY for Gemini TTS)",
+                  ? "Gemini TTS + Zero-Shot Hindi Toddler Cloning (Boy 3–4 yrs / Baby Girl 2 yrs) + Sonex Pāṇini + Songs & SFX ready"
+                  : "Zero-Shot Hindi Cloning + Songs & SFX ready (set GEMINI_API_KEY for Gemini TTS)",
                 Boolean(mediaStatus?.voiceover_generation_configured),
               ],
               [
                 Clapperboard,
                 "05",
-                "AI Video Clip + WebM/MP4 Export",
-                "Renders real AI-animated Wan 2.2 video clips & synced audio into WebM and H.264 MP4",
+                "AI Video Clip + WebM/MP4 + 5 TB Google Drive Auto-Save",
+                driveStatus?.connected
+                  ? "Renders WebM/H.264 MP4 & streams 1 MB chunks to Sanatan AI Studio/ in Google Drive"
+                  : "Renders real AI-animated video clips & synced audio into WebM and H.264 MP4",
                 true,
               ],
             ].map(([Icon,num,title,desc,ready]) => (
@@ -1141,6 +1552,137 @@ function App() {
 
         <footer className="footer"><span>© SANATAN AI VIDEO STUDIO</span><span>BUILT FOR DEVOTIONAL STORYTELLING</span></footer>
       </main>
+
+      {settingsOpen && (
+        <div className="settings-drawer-backdrop" role="dialog" aria-modal="true" aria-label="Workspace Settings and Google Drive">
+          <div className="settings-drawer">
+            <div className="settings-drawer-head">
+              <div>
+                <div className="eyebrow"><span/> WORKSPACE &amp; CLOUD SYNC</div>
+                <h2>Settings &amp; 5 TB Google Drive</h2>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setSettingsOpen(false)} aria-label="Close settings">
+                <X size={20}/>
+              </button>
+            </div>
+
+            <form className="settings-card" onSubmit={saveWorkspaceToken}>
+              <label className="field-label">PRIVATE STUDIO ACCESS KEY (X-STUDIO-ACCESS-TOKEN)</label>
+              <p className="settings-help">Stored securely on this device only. No browser prompts on startup.</p>
+              <div className="settings-row">
+                <input
+                  type="password"
+                  className="text-input"
+                  value={tokenInput}
+                  onChange={e => setTokenInput(e.target.value)}
+                  placeholder="Enter your STUDIO_ACCESS_TOKEN"
+                  autoComplete="off"
+                />
+              </div>
+              <div className="settings-actions">
+                <button type="submit" className="primary-btn"><Save size={14}/> Save Key &amp; Connect</button>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={async () => {
+                    await clearStudioAccessToken();
+                    setTokenInput("");
+                    setAuthNeeded(true);
+                  }}
+                >
+                  Clear Key
+                </button>
+              </div>
+            </form>
+
+            <div className="settings-card">
+              <div className="settings-drive-head">
+                <div>
+                  <label className="field-label">5 TB GOOGLE DRIVE AUTO-SAVE</label>
+                  <p className="settings-help">
+                    {driveStatus?.connected
+                      ? `Connected${driveStatus.account_email ? ` as ${driveStatus.account_email}` : ""}. All images, AI animations, Hindi voiceovers, songs & final MP4 exports auto-stream under Sanatan AI Studio/.`
+                      : "Connect your Google Drive once. Uses official OAuth2 drive.file scope with 1 MB chunked resumable streaming."}
+                  </p>
+                </div>
+                <span className={`drive-pill ${driveStatus?.connected ? "connected" : ""}`}>
+                  {driveStatus?.connected ? <Cloud size={13}/> : <CloudOff size={13}/>}
+                  <span>{driveStatus?.connected ? "Auto-Save ON" : "Not Connected"}</span>
+                </span>
+              </div>
+
+              <div className="settings-uri-box">
+                <small>Authorized Google Cloud OAuth Redirect URI:</small>
+                <div className="settings-uri-row">
+                  <code>{`${API.replace(/\/$/, "")}/api/drive/auth/callback`}</code>
+                  <button
+                    type="button"
+                    className="text-copy-btn"
+                    onClick={() => copyPrompt(`${API.replace(/\/$/, "")}/api/drive/auth/callback`, "redirect-uri")}
+                  >
+                    {copiedPrompt === "redirect-uri" ? <Check size={12}/> : <Copy size={12}/>} Copy
+                  </button>
+                </div>
+              </div>
+
+              {driveError && <div className="notice"><AlertCircle size={15}/>{driveError}</div>}
+
+              <div className="settings-actions">
+                {driveStatus?.connected ? (
+                  <>
+                    <button type="button" className="secondary-btn" onClick={loadDriveStatusAndAssets} disabled={driveBusy}>
+                      <RefreshCw size={14}/> Refresh Drive Sync
+                    </button>
+                    <button type="button" className="secondary-btn" onClick={disconnectGoogleDrive} disabled={driveBusy}>
+                      <CloudOff size={14}/> Disconnect Drive
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={connectGoogleDrive}
+                    disabled={driveBusy || driveStatus?.oauth_configured === false}
+                  >
+                    {driveBusy ? <LoaderCircle className="spin" size={14}/> : <Cloud size={14}/>}
+                    {driveStatus?.oauth_configured === false ? "Set GOOGLE_CLIENT_ID / SECRET on Render" : "Connect Google Drive"}
+                  </button>
+                )}
+              </div>
+
+              {driveStatus?.connected && (
+                <div className="drive-assets-section">
+                  <label className="field-label">RECENT DRIVE-SYNCED ASSETS ({driveAssets.length})</label>
+                  {driveAssets.length === 0 ? (
+                    <p className="settings-help">Generate any image, song, voiceover, or MP4 and it will appear here across your phone, tablet, and desktop.</p>
+                  ) : (
+                    <div className="drive-assets-list">
+                      {driveAssets.map(asset => (
+                        <div className="drive-asset-row" key={asset.id}>
+                          <div className="drive-asset-meta">
+                            <strong>{asset.file_name}</strong>
+                            <small>{asset.source_studio} · {asset.asset_type} {asset.size_bytes ? `· ${Math.max(1, Math.round(asset.size_bytes / 1024))} KB` : ""}</small>
+                          </div>
+                          <div className="drive-asset-actions">
+                            <button type="button" className="text-copy-btn" onClick={() => downloadDriveAsset(asset)}>
+                              <Download size={12}/> Download
+                            </button>
+                            {asset.web_view_link && (
+                              <a className="text-copy-btn" href={asset.web_view_link} target="_blank" rel="noreferrer">
+                                <ExternalLink size={12}/> Drive
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

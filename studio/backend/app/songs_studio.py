@@ -1,6 +1,7 @@
 """Songs Studio provider helpers for multi-engine Hugging Face Spaces, chunking, and crossfade stitching."""
 from __future__ import annotations
 
+from array import array
 import asyncio
 import base64
 import concurrent.futures
@@ -153,8 +154,8 @@ STUDIO_MASTER_FILTER = (
     "acompressor=threshold=-18dB:ratio=2.5:attack=20:release=150,"
     "loudnorm=I=-14:TP=-1.0:LRA=9"
 )
-_JOB_TTL_SECONDS = 7200
-_MAX_TRACKED_JOBS = 50
+_JOB_TTL_SECONDS = 1200
+_MAX_TRACKED_JOBS = 12
 
 ENGINE_DEFINITIONS: dict[str, dict[str, Any]] = {
     "acestep-v15": {
@@ -3722,7 +3723,7 @@ def _synthesize_local_tanpura_harmonium_kaharwa_wav(
     duration_seconds: float,
     caption: str = "",
 ) -> Path:
-    """Synthesize a warm C-major/Bhairavi Sa-Pa-Sa tanpura, harmonium pad, and Kaharwa rhythm bed WAV."""
+    """Stream a warm C-major/Bhairavi Sa-Pa-Sa tanpura, harmonium pad, and Kaharwa rhythm bed WAV in low-RAM chunks."""
     sample_rate = 44100
     target_secs = max(8.0, min(600.0, float(duration_seconds or 45.0)))
     total_frames = int(round(target_secs * sample_rate))
@@ -3736,62 +3737,84 @@ def _synthesize_local_tanpura_harmonium_kaharwa_wav(
         if use_bhairavi
         else ((261.63, 329.63, 392.00), (220.00, 261.63, 349.23))  # Bilawal/C-major: C-E-G -> F/A-C
     )
+    fade_in = min(total_frames // 4, int(0.4 * sample_rate))
+    fade_out = min(total_frames // 3, int(1.2 * sample_rate))
 
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         import numpy as np  # type: ignore
 
-        t = np.arange(cycle_frames, dtype=np.float64) / float(sample_rate)
-        # Sa-Pa-Sa Tanpura drone (C3, G3, C4) with subtle string pluck shimmer
-        sa_lo, pa_mid, sa_hi = 130.81, 196.00, 261.63
-        pluck_env = 0.72 + 0.28 * np.sin(2.0 * math.pi * 0.5 * t)
+        t = np.arange(cycle_frames, dtype=np.float32) / np.float32(sample_rate)
+        pluck_env = np.float32(0.72) + np.float32(0.28) * np.sin(np.float32(2.0 * math.pi * 0.5) * t)
+        sa_lo, pa_mid, sa_hi = np.float32(130.81), np.float32(196.00), np.float32(261.63)
         tanpura = pluck_env * (
-            0.34 * np.sin(2.0 * math.pi * sa_lo * t)
-            + 0.10 * np.sin(2.0 * math.pi * (sa_lo * 2.0) * t)
-            + 0.24 * np.sin(2.0 * math.pi * pa_mid * t)
-            + 0.20 * np.sin(2.0 * math.pi * sa_hi * t)
+            np.float32(0.34) * np.sin(np.float32(2.0 * math.pi) * sa_lo * t)
+            + np.float32(0.10) * np.sin(np.float32(4.0 * math.pi) * sa_lo * t)
+            + np.float32(0.24) * np.sin(np.float32(2.0 * math.pi) * pa_mid * t)
+            + np.float32(0.20) * np.sin(np.float32(2.0 * math.pi) * sa_hi * t)
         )
 
-        # Warm harmonium reed bed switching chord gently at midpoint (2.0s)
         half = cycle_frames // 2
-        harm = np.zeros(cycle_frames, dtype=np.float64)
+        harm = np.zeros(cycle_frames, dtype=np.float32)
         for seg_idx, (sl, chord) in enumerate(((slice(0, half), chord_prog[0]), (slice(half, cycle_frames), chord_prog[1]))):
-            ts = t[sl] - (0.0 if seg_idx == 0 else 2.0)
-            swell = np.sin(math.pi * np.clip(ts / 2.0, 0.0, 1.0)) ** 0.45
-            tone = sum(np.sin(2.0 * math.pi * f * ts) + 0.25 * np.sin(2.0 * math.pi * (2.0 * f) * ts) for f in chord)
-            harm[sl] = 0.09 * swell * tone
+            ts = t[sl] - np.float32(0.0 if seg_idx == 0 else 2.0)
+            swell = np.sin(np.float32(math.pi) * np.clip(ts / np.float32(2.0), 0.0, 1.0)) ** np.float32(0.45)
+            tone = sum(
+                np.sin(np.float32(2.0 * math.pi * f) * ts) + np.float32(0.25) * np.sin(np.float32(4.0 * math.pi * f) * ts)
+                for f in chord
+            )
+            harm[sl] = np.float32(0.09) * swell * tone
 
-        # Kaharwa 8-beat dholak + soft manjeera pulse (0.5s/beat)
-        beat_len = 0.5
+        beat_len = np.float32(0.5)
         beat_idx = np.floor(t / beat_len).astype(np.int32) % 8
         beat_rel = t - np.floor(t / beat_len) * beat_len
         bayaa_mask = np.isin(beat_idx, [0, 1, 6])
         chanti_mask = np.isin(beat_idx, [0, 2, 4, 6])
-        bayaa = np.where(bayaa_mask, 0.30 * np.exp(-beat_rel * 16.0) * np.sin(2.0 * math.pi * 88.0 * beat_rel), 0.0)
-        manjeera = np.where(chanti_mask, 0.08 * np.exp(-beat_rel * 42.0) * np.sin(2.0 * math.pi * 920.0 * beat_rel), 0.0)
+        bayaa = np.where(
+            bayaa_mask,
+            np.float32(0.30) * np.exp(-beat_rel * np.float32(16.0)) * np.sin(np.float32(2.0 * math.pi * 88.0) * beat_rel),
+            np.float32(0.0),
+        )
+        manjeera = np.where(
+            chanti_mask,
+            np.float32(0.08) * np.exp(-beat_rel * np.float32(42.0)) * np.sin(np.float32(2.0 * math.pi * 920.0) * beat_rel),
+            np.float32(0.0),
+        )
 
-        mono_cycle = np.clip(tanpura + harm + bayaa + manjeera, -0.92, 0.92)
-        left_cycle = np.clip(0.96 * mono_cycle + 0.04 * harm, -0.95, 0.95)
-        right_cycle = np.clip(0.96 * mono_cycle - 0.04 * harm, -0.95, 0.95)
+        mono_cycle = np.clip(tanpura + harm + bayaa + manjeera, -0.92, 0.92).astype(np.float32)
+        left_cycle = np.clip(np.float32(0.96) * mono_cycle + np.float32(0.04) * harm, -0.95, 0.95)
+        right_cycle = np.clip(np.float32(0.96) * mono_cycle - np.float32(0.04) * harm, -0.95, 0.95)
+        stereo_cycle = np.column_stack((left_cycle, right_cycle))  # Only ~1.4 MB (176400 x 2 x float32)
 
-        repeats = (total_frames + cycle_frames - 1) // cycle_frames
-        left = np.tile(left_cycle, repeats)[:total_frames]
-        right = np.tile(right_cycle, repeats)[:total_frames]
-
-        fade_in = min(total_frames // 4, int(0.4 * sample_rate))
-        fade_out = min(total_frames // 3, int(1.2 * sample_rate))
-        if fade_in > 0:
-            ramp_in = np.linspace(0.0, 1.0, fade_in)
-            left[:fade_in] *= ramp_in
-            right[:fade_in] *= ramp_in
-        if fade_out > 0:
-            ramp_out = np.linspace(1.0, 0.0, fade_out)
-            left[-fade_out:] *= ramp_out
-            right[-fade_out:] *= ramp_out
-
-        stereo = np.column_stack((left, right))
-        pcm_bytes = np.clip(stereo * 22000.0, -32767.0, 32767.0).astype("<i2").tobytes()
+        with wave.open(str(output_path), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            written = 0
+            while written < total_frames:
+                chunk_len = min(cycle_frames, total_frames - written)
+                block = stereo_cycle[:chunk_len].copy()
+                if fade_in > 0 and written < fade_in:
+                    in_end = min(chunk_len, fade_in - written)
+                    ramp = np.linspace(written / float(fade_in), (written + in_end) / float(fade_in), in_end, dtype=np.float32)[:, None]
+                    block[:in_end] *= ramp
+                fade_out_start = total_frames - fade_out
+                if fade_out > 0 and (written + chunk_len) > fade_out_start:
+                    out_local_start = max(0, fade_out_start - written)
+                    rem_out_len = chunk_len - out_local_start
+                    pos0 = written + out_local_start - fade_out_start
+                    ramp_out = np.linspace(
+                        max(0.0, 1.0 - pos0 / float(fade_out)),
+                        max(0.0, 1.0 - (pos0 + rem_out_len) / float(fade_out)),
+                        rem_out_len,
+                        dtype=np.float32,
+                    )[:, None]
+                    block[out_local_start:] *= ramp_out
+                wf.writeframes(np.clip(block * np.float32(22000.0), -32767.0, 32767.0).astype("<i2").tobytes())
+                written += chunk_len
+        return output_path
     except Exception:
-        # Pure-Python deterministic fallback (22.05kHz upsampled/stored directly as 44.1kHz stereo).
+        # Pure-Python low-RAM fallback writing directly cycle-by-cycle into wave.open.
         beat_frames = int(0.5 * sample_rate)
         cycle_pcm = bytearray()
         two_pi = 2.0 * math.pi
@@ -3817,21 +3840,16 @@ def _synthesize_local_tanpura_harmonium_kaharwa_wav(
             cycle_pcm.extend(struct.pack("<hh", sample_i16, sample_i16))
 
         cycle_raw = bytes(cycle_pcm)
-        pcm_out = bytearray()
-        full_cycles, rem_frames = divmod(total_frames, cycle_frames)
-        for _ in range(full_cycles):
-            pcm_out.extend(cycle_raw)
-        if rem_frames:
-            pcm_out.extend(cycle_raw[: rem_frames * 4])
-        pcm_bytes = bytes(pcm_out)
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(output_path), "wb") as wf:
-        wf.setnchannels(2)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(pcm_bytes)
-    return output_path
+        with wave.open(str(output_path), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            full_cycles, rem_frames = divmod(total_frames, cycle_frames)
+            for _ in range(full_cycles):
+                wf.writeframes(cycle_raw)
+            if rem_frames:
+                wf.writeframes(cycle_raw[: rem_frames * 4])
+        return output_path
 
 
 def generate_local_bhajan_track(
@@ -4872,73 +4890,94 @@ def _download_hls_playlist_audio(m3u8_url: str, output_dir: Path, hf_token: str 
     return str(aac_path)
 
 
-def _normalize_pcm_frames(
+def _normalize_pcm_to_stereo_int16_array(
     frames: bytes,
     *,
     src_rate: int,
     src_channels: int,
     src_width: int,
     dst_rate: int,
-    dst_channels: int = 2,
-) -> list[tuple[int, int]]:
-    """Pure-Python PCM normalization to 16-bit stereo samples at dst_rate (Python 3.14 safe)."""
+) -> array:
+    """Normalize raw WAV frames into compact little-endian int16 interleaved stereo array('h') (low RAM, Python 3.14 safe)."""
     if src_width not in (1, 2, 4):
         raise ValueError(f"Unsupported WAV sample width: {src_width}")
     frame_size = src_width * src_channels
     total_frames = len(frames) // frame_size
     if total_frames == 0:
-        return []
+        return array("h")
 
-    stereo_samples: list[tuple[int, int]] = []
-    for idx in range(total_frames):
-        offset = idx * frame_size
-        ch_vals: list[int] = []
-        for ch in range(src_channels):
-            pos = offset + ch * src_width
+    stereo = array("h")
+    if src_width == 2:
+        raw_i16 = array("h")
+        raw_i16.frombytes(frames[: total_frames * frame_size])
+        if sys.byteorder != "little":
+            raw_i16.byteswap()
+        if src_channels == 2:
+            stereo = raw_i16
+        elif src_channels == 1:
+            stereo = array("h", (0,)) * (total_frames * 2)
+            stereo[0::2] = raw_i16
+            stereo[1::2] = raw_i16
+        else:
+            stereo = array("h", (0,)) * (total_frames * 2)
+            stereo[0::2] = raw_i16[0::src_channels]
+            stereo[1::2] = raw_i16[1::src_channels]
+    else:
+        for idx in range(total_frames):
+            offset = idx * frame_size
             if src_width == 1:
-                val = (frames[pos] - 128) * 256
-            elif src_width == 2:
-                val = struct.unpack_from("<h", frames, pos)[0]
+                left = (frames[offset] - 128) * 256
+                right = (frames[offset + 1] - 128) * 256 if src_channels >= 2 else left
             else:
-                val = struct.unpack_from("<i", frames, pos)[0] >> 16
-            ch_vals.append(val)
-        left = ch_vals[0]
-        right = ch_vals[1] if src_channels >= 2 else ch_vals[0]
-        stereo_samples.append((left, right) if dst_channels == 2 else (left, left))
+                left = struct.unpack_from("<i", frames, offset)[0] >> 16
+                right = (struct.unpack_from("<i", frames, offset + 4)[0] >> 16) if src_channels >= 2 else left
+            stereo.append(left)
+            stereo.append(right)
 
-    if src_rate == dst_rate or not stereo_samples:
-        return stereo_samples
+    if src_rate == dst_rate or not stereo:
+        return stereo
 
-    out_len = max(1, int(round(len(stereo_samples) * dst_rate / src_rate)))
-    resampled: list[tuple[int, int]] = []
-    max_src = len(stereo_samples) - 1
-    for i in range(out_len):
-        src_pos = i * (len(stereo_samples) - 1) / max(1, out_len - 1) if out_len > 1 else 0.0
+    in_frames = len(stereo) // 2
+    out_frames = max(1, int(round(in_frames * dst_rate / src_rate)))
+    resampled = array("h", (0,)) * (out_frames * 2)
+    max_src = in_frames - 1
+    for i in range(out_frames):
+        src_pos = i * max_src / max(1, out_frames - 1) if out_frames > 1 else 0.0
         lo = int(src_pos)
         hi = min(max_src, lo + 1)
         frac = src_pos - lo
-        l0, r0 = stereo_samples[lo]
-        l1, r1 = stereo_samples[hi]
-        resampled.append((int(l0 + (l1 - l0) * frac), int(r0 + (r1 - r0) * frac)))
+        l0, r0 = stereo[lo * 2], stereo[lo * 2 + 1]
+        l1, r1 = stereo[hi * 2], stereo[hi * 2 + 1]
+        resampled[i * 2] = int(l0 + (l1 - l0) * frac)
+        resampled[i * 2 + 1] = int(r0 + (r1 - r0) * frac)
     return resampled
 
 
-def _trim_wav_silence_samples(
-    samples: list[tuple[int, int]],
-    threshold: int = 184,
-) -> list[tuple[int, int]]:
-    """Strip leading and trailing near-silent PCM frames (approx -45dB)."""
-    if not samples:
+def _trim_silence_stereo_array(samples: array, threshold: int = 184) -> array:
+    """Strip leading and trailing near-silent frames in-place over compact stereo int16 array('h')."""
+    n_frames = len(samples) // 2
+    if n_frames == 0:
         return samples
     start = 0
-    end = len(samples) - 1
-    while start < len(samples) and abs(samples[start][0]) <= threshold and abs(samples[start][1]) <= threshold:
+    end = n_frames - 1
+    while start < n_frames and abs(samples[start * 2]) <= threshold and abs(samples[start * 2 + 1]) <= threshold:
         start += 1
-    if start >= len(samples):
+    if start >= n_frames:
         return samples
-    while end > start and abs(samples[end][0]) <= threshold and abs(samples[end][1]) <= threshold:
+    while end > start and abs(samples[end * 2]) <= threshold and abs(samples[end * 2 + 1]) <= threshold:
         end -= 1
-    return samples[start : end + 1]
+    return samples[start * 2 : (end + 1) * 2]
+
+
+def _write_stereo_array_le(out_wf: wave.Wave_write, samples: array) -> None:
+    if not samples:
+        return
+    if sys.byteorder != "little":
+        copy_arr = array("h", samples)
+        copy_arr.byteswap()
+        out_wf.writeframes(copy_arr.tobytes())
+    else:
+        out_wf.writeframes(samples.tobytes())
 
 
 def _stitch_wav_chunks_pure_python(
@@ -4946,50 +4985,83 @@ def _stitch_wav_chunks_pure_python(
     output_path: Path,
     crossfade_seconds: float = CROSSFADE_SECONDS,
 ) -> Path:
-    """Trim silence and stitch WAV chunks with linear crossfade using Python's wave module."""
-    decoded: list[list[tuple[int, int]]] = []
+    """Trim silence and stream-stitch WAV chunks with linear crossfade using compact array('h') buffers."""
+    if not chunk_paths:
+        raise ValueError("No WAV chunks provided for stitching.")
+
     target_rate = 44100
-    for idx, path in enumerate(chunk_paths):
-        with wave.open(str(path), "rb") as wf:
-            rate = wf.getframerate()
-            channels = wf.getnchannels()
-            width = wf.getsampwidth()
-            raw = wf.readframes(wf.getnframes())
-        if idx == 0 and rate >= 8000:
-            target_rate = rate
-        norm = _normalize_pcm_frames(raw, src_rate=rate, src_channels=channels, src_width=width, dst_rate=target_rate)
-        decoded.append(_trim_wav_silence_samples(norm))
-
-    merged: list[tuple[int, int]] = list(decoded[0])
-    fade_frames = max(0, int(target_rate * crossfade_seconds))
-
-    for next_samples in decoded[1:]:
-        if not next_samples:
-            continue
-        overlap = min(fade_frames, len(merged) // 3, len(next_samples) // 3)
-        if overlap > 0:
-            tail = merged[-overlap:]
-            head = next_samples[:overlap]
-            blended: list[tuple[int, int]] = []
-            for i in range(overlap):
-                w_next = (i + 1) / (overlap + 1)
-                w_prev = 1.0 - w_next
-                l_val = max(-32768, min(32767, int(tail[i][0] * w_prev + head[i][0] * w_next)))
-                r_val = max(-32768, min(32767, int(tail[i][1] * w_prev + head[i][1] * w_next)))
-                blended.append((l_val, r_val))
-            merged = merged[:-overlap] + blended + next_samples[overlap:]
-        else:
-            merged.extend(next_samples)
-
-    pcm_bytes = bytearray()
-    for left, right in merged:
-        pcm_bytes.extend(struct.pack("<hh", left, right))
+    fade_frames = 0
+    tail_buf = array("h")
+    total_merged_frames = 0
+    stream_block_samples = 32768  # 16384 stereo frames (~64 KB per write)
 
     with wave.open(str(output_path), "wb") as out_wf:
-        out_wf.setnchannels(2)
-        out_wf.setsampwidth(2)
-        out_wf.setframerate(target_rate)
-        out_wf.writeframes(bytes(pcm_bytes))
+        for idx, path in enumerate(chunk_paths):
+            with wave.open(str(path), "rb") as wf:
+                rate = wf.getframerate()
+                channels = wf.getnchannels()
+                width = wf.getsampwidth()
+                raw = wf.readframes(wf.getnframes())
+            if idx == 0:
+                if rate >= 8000:
+                    target_rate = rate
+                out_wf.setnchannels(2)
+                out_wf.setsampwidth(2)
+                out_wf.setframerate(target_rate)
+                fade_frames = max(0, int(target_rate * crossfade_seconds))
+
+            cur = _trim_silence_stereo_array(
+                _normalize_pcm_to_stereo_int16_array(
+                    raw,
+                    src_rate=rate,
+                    src_channels=channels,
+                    src_width=width,
+                    dst_rate=target_rate,
+                )
+            )
+            del raw
+            cur_frames = len(cur) // 2
+            if cur_frames == 0:
+                continue
+
+            if total_merged_frames == 0:
+                tail_buf = cur
+                total_merged_frames = cur_frames
+                if len(tail_buf) > fade_frames * 2 and fade_frames > 0:
+                    flush_end = len(tail_buf) - fade_frames * 2
+                    for off in range(0, flush_end, stream_block_samples):
+                        _write_stereo_array_le(out_wf, tail_buf[off : min(flush_end, off + stream_block_samples)])
+                    tail_buf = tail_buf[flush_end:]
+                continue
+
+            overlap = min(fade_frames, total_merged_frames // 3, cur_frames // 3, len(tail_buf) // 2)
+            if overlap > 0:
+                pre_end = len(tail_buf) - overlap * 2
+                if pre_end > 0:
+                    _write_stereo_array_le(out_wf, tail_buf[:pre_end])
+                blended = array("h", (0,)) * (overlap * 2)
+                for i in range(overlap):
+                    w_next = (i + 1) / (overlap + 1)
+                    w_prev = 1.0 - w_next
+                    t_idx = pre_end + i * 2
+                    c_idx = i * 2
+                    blended[c_idx] = max(-32768, min(32767, int(tail_buf[t_idx] * w_prev + cur[c_idx] * w_next)))
+                    blended[c_idx + 1] = max(-32768, min(32767, int(tail_buf[t_idx + 1] * w_prev + cur[c_idx + 1] * w_next)))
+                tail_buf = blended + cur[overlap * 2 :]
+                total_merged_frames += cur_frames - overlap
+            else:
+                _write_stereo_array_le(out_wf, tail_buf)
+                tail_buf = cur
+                total_merged_frames += cur_frames
+
+            if fade_frames > 0 and len(tail_buf) > fade_frames * 2:
+                flush_end = len(tail_buf) - fade_frames * 2
+                for off in range(0, flush_end, stream_block_samples):
+                    _write_stereo_array_le(out_wf, tail_buf[off : min(flush_end, off + stream_block_samples)])
+                tail_buf = tail_buf[flush_end:]
+
+        for off in range(0, len(tail_buf), stream_block_samples):
+            _write_stereo_array_le(out_wf, tail_buf[off : off + stream_block_samples])
 
     return output_path
 
@@ -5126,6 +5198,22 @@ def _close_client_safely(client: Any) -> None:
         pass
 
 
+def _cleanup_song_job_record(record: dict[str, Any]) -> None:
+    _close_client_safely(record.get("client"))
+    work_dir = record.get("work_dir")
+    if work_dir:
+        shutil.rmtree(str(work_dir), ignore_errors=True)
+    # Clean temporary uncached output files that are not stored in persistent songs_cache/.
+    audio_path = record.get("audio_path")
+    if audio_path and not record.get("cached"):
+        try:
+            p = Path(str(audio_path))
+            if songs_cache_dir() not in p.parents:
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _prune_old_jobs_locked(now: float) -> None:
     expired = [
         jid for jid, record in _SONGS_JOBS.items()
@@ -5134,7 +5222,7 @@ def _prune_old_jobs_locked(now: float) -> None:
     for jid in expired:
         record = _SONGS_JOBS.pop(jid, None)
         if record:
-            _close_client_safely(record.get("client"))
+            _cleanup_song_job_record(record)
 
     if len(_SONGS_JOBS) > _MAX_TRACKED_JOBS:
         ordered = sorted(
@@ -5144,7 +5232,7 @@ def _prune_old_jobs_locked(now: float) -> None:
         for jid, _ in ordered[: len(_SONGS_JOBS) - _MAX_TRACKED_JOBS]:
             record = _SONGS_JOBS.pop(jid, None)
             if record:
-                _close_client_safely(record.get("client"))
+                _cleanup_song_job_record(record)
 
 
 def _ordered_indexed_tokens(
@@ -5877,6 +5965,7 @@ def submit_hf_song_job(
     hf_token: str | None = None,
     vocal_direction: str | None = None,
     ref_audio: str | None = None,
+    async_submit: bool = False,
 ) -> dict[str, Any]:
     """Submit a song generation job (auto lyrics-fit duration, Hindi guide ref_audio, single-pass or macro-sections)."""
     resolved_engine = resolve_engine_id(engine or model)
@@ -5983,69 +6072,183 @@ def submit_hf_song_job(
             "provider": HF_PROVIDER_NAME,
         }
 
-    if resolved_engine == "local-bhajan-synth" or not candidates:
-        job_id = f"hf-{uuid4().hex}"
-        local_resp = _complete_job_with_local_bhajan_synth(
-            job_id=job_id,
-            caption=caption,
+    def _finish_song_submission(preset_job_id: str | None = None) -> dict[str, Any]:
+        nonlocal resolved_ref, vocal_style
+        if resolved_engine == "local-bhajan-synth" or not candidates:
+            job_id_local = preset_job_id or f"hf-{uuid4().hex}"
+            local_resp = _complete_job_with_local_bhajan_synth(
+                job_id=job_id_local,
+                caption=caption,
+                lyrics=source_lyrics,
+                vocal_mode=vocal_mode,
+                duration_seconds=resolved_duration,
+                audio_format=audio_format,
+                cache_key=cache_key,
+                fallback_used=(resolved_engine != "local-bhajan-synth"),
+            )
+            local_resp["vocal_guide_generated"] = False
+            local_resp["provider"] = LOCAL_BHAJAN_PROVIDER_NAME
+            return local_resp
+
+        if _should_use_native_hindi_pipeline(
+            engine=resolved_engine,
+            language=enforced_language,
             lyrics=source_lyrics,
             vocal_mode=vocal_mode,
-            duration_seconds=resolved_duration,
-            audio_format=audio_format,
-            cache_key=cache_key,
-            fallback_used=(resolved_engine != "local-bhajan-synth"),
-        )
-        local_resp["vocal_guide_generated"] = False
-        local_resp["provider"] = LOCAL_BHAJAN_PROVIDER_NAME
-        return local_resp
-
-    if _should_use_native_hindi_pipeline(
-        engine=resolved_engine,
-        language=enforced_language,
-        lyrics=source_lyrics,
-        vocal_mode=vocal_mode,
-        explicit_voice_clone_selected=explicit_voice_clone_selected,
-        explicit_ref_disabled=explicit_ref_disabled,
-    ):
-        pipeline_dir = Path(tempfile.mkdtemp(prefix="sanatan-native-hindi-"))
-        lead_res = synthesize_hindi_lead_vocal_track(
-            source_lyrics,
-            vocal_mode=vocal_mode,
-            output_dir=pipeline_dir,
-            opening_silence_sec=NATIVE_HINDI_OPENING_SILENCE_SEC,
-            ref_audio=resolved_ref if not explicit_ref_disabled else None,
-            hf_token=hf_token,
-        )
-        if lead_res is not None:
-            lead_vocal_path, vocal_dur = lead_res
-            job_id = f"hf-{uuid4().hex}"
-            now = time.time()
-            all_tokens = hf_tokens_list(hf_token)
-            tok_label = _token_label(0 if all_tokens else None, len(all_tokens))
-            with _JOBS_LOCK:
-                _prune_old_jobs_locked(now)
-                _SONGS_JOBS[job_id] = {
-                    "job_id": job_id,
-                    "multichunk": False,
-                    "native_hindi_pipeline": True,
-                    "gradio_job": None,
-                    "client": None,
-                    "engine": resolved_engine,
-                    "space_id": candidates[0] if candidates else DEFAULT_HF_SONGS_SPACE,
-                    "candidate_spaces": candidates,
-                    "candidate_index": 0,
-                    "token_index": 1 if all_tokens else None,
-                    "token_count": len(all_tokens),
-                    "active_token": tok_label,
-                    "model": engine_cfg["default_model"],
-                    "audio_format": audio_format,
-                    "duration_seconds": float(max(resolved_duration, vocal_dur)),
+            explicit_voice_clone_selected=explicit_voice_clone_selected,
+            explicit_ref_disabled=explicit_ref_disabled,
+        ):
+            pipeline_dir = Path(tempfile.mkdtemp(prefix="sanatan-native-hindi-"))
+            lead_res = synthesize_hindi_lead_vocal_track(
+                source_lyrics,
+                vocal_mode=vocal_mode,
+                output_dir=pipeline_dir,
+                opening_silence_sec=NATIVE_HINDI_OPENING_SILENCE_SEC,
+                ref_audio=resolved_ref if not explicit_ref_disabled else None,
+                hf_token=hf_token,
+            )
+            if lead_res is not None:
+                lead_vocal_path, vocal_dur = lead_res
+                job_id_nat = preset_job_id or f"hf-{uuid4().hex}"
+                now_nat = time.time()
+                all_tokens = hf_tokens_list(hf_token)
+                tok_label = _token_label(0 if all_tokens else None, len(all_tokens))
+                with _JOBS_LOCK:
+                    _prune_old_jobs_locked(now_nat)
+                    _SONGS_JOBS[job_id_nat] = {
+                        "job_id": job_id_nat,
+                        "multichunk": False,
+                        "native_hindi_pipeline": True,
+                        "work_dir": str(pipeline_dir),
+                        "gradio_job": None,
+                        "client": None,
+                        "engine": resolved_engine,
+                        "space_id": candidates[0] if candidates else DEFAULT_HF_SONGS_SPACE,
+                        "candidate_spaces": candidates,
+                        "candidate_index": 0,
+                        "token_index": 1 if all_tokens else None,
+                        "token_count": len(all_tokens),
+                        "active_token": tok_label,
+                        "model": engine_cfg["default_model"],
+                        "audio_format": audio_format,
+                        "duration_seconds": float(max(resolved_duration, vocal_dur)),
+                        "current_part": 1,
+                        "total_parts": 1,
+                        "progress_message": "Generated pure Hindi lead vocal; preparing Seed-VC & AI instrumental...",
+                        "queue_position": None,
+                        "created_at": now_nat,
+                        "updated_at": now_nat,
+                        "status": "queued",
+                        "error": "",
+                        "audio_path": None,
+                        "audio_url": None,
+                        "cache_key": cache_key,
+                        "cached": False,
+                    }
+                worker = threading.Thread(
+                    target=_run_native_hindi_pipeline_worker,
+                    args=(job_id_nat,),
+                    kwargs={
+                        "lead_vocal_path": lead_vocal_path,
+                        "lead_vocal_duration": vocal_dur,
+                        "caption": caption,
+                        "lyrics": source_lyrics,
+                        "music_style": music_style,
+                        "requested_duration": float(resolved_duration),
+                        "target_format": audio_format,
+                        "model": model,
+                        "seed": fixed_seed,
+                        "ref_audio": resolved_ref,
+                        "hf_token": hf_token,
+                        "space_id": space_id,
+                        "cache_key": cache_key,
+                        "engine": resolved_engine,
+                        "vocal_mode": vocal_mode,
+                        "vocal_style": vocal_style,
+                    },
+                    daemon=True,
+                )
+                worker.start()
+                return {
+                    "job_id": job_id_nat,
+                    "status": "queued",
+                    "queue_position": None,
                     "current_part": 1,
                     "total_parts": 1,
                     "progress_message": "Generated pure Hindi lead vocal; preparing Seed-VC & AI instrumental...",
+                    "active_token": tok_label,
+                    "token_index": 1 if all_tokens else None,
+                    "token_count": len(all_tokens),
+                    "duration_seconds": float(max(resolved_duration, vocal_dur)),
+                    "vocal_guide_generated": True,
+                    "native_hindi_pipeline": True,
+                    "engine": resolved_engine,
+                    "provider": HF_PROVIDER_NAME,
+                }
+            shutil.rmtree(pipeline_dir, ignore_errors=True)
+            if resolved_engine in ("ai4bharat-indic", "native-hindi-ai") and strip_descriptive_bracket_instructions(source_lyrics):
+                raise RuntimeError("Lead Hindi vocal generation returned empty or silent audio; refusing to render instrumental-only output.")
+
+        should_synthesize_guide = (
+            resolved_ref is None
+            and not explicit_ref_disabled
+            and engine_cfg["supports_vocals"]
+            and vocal_mode != "instrumental"
+            and _is_hindi_or_sanatan_context(caption, source_lyrics, music_style, enforced_language)
+        )
+        guide_used = False
+        if should_synthesize_guide and len(chunks) == 1:
+            guide_path = synthesize_hindi_vocal_guide(source_lyrics, vocal_mode=vocal_mode)
+            if guide_path is not None:
+                resolved_ref = str(guide_path)
+                guide_used = True
+
+        request_params = {
+            "caption": caption,
+            "lyrics": source_lyrics,
+            "duration_seconds": resolved_duration,
+            "language": enforced_language,
+            "model": model,
+            "vocal_style": vocal_style,
+            "vocal_direction": vocal_direction,
+            "music_style": music_style,
+            "audio_format": audio_format,
+            "seed": fixed_seed,
+            "ref_audio": resolved_ref,
+            "use_voice_continuation": explicit_voice_clone_selected,
+        }
+
+        if len(chunks) > 1:
+            job_id_mc = preset_job_id or f"hf-{uuid4().hex}"
+            now_mc = time.time()
+            all_tokens = hf_tokens_list(hf_token)
+            first_token_label = _token_label(0 if all_tokens else None, len(all_tokens))
+            with _JOBS_LOCK:
+                _prune_old_jobs_locked(now_mc)
+                _SONGS_JOBS[job_id_mc] = {
+                    "job_id": job_id_mc,
+                    "multichunk": True,
+                    "gradio_job": None,
+                    "client": None,
+                    "engine": resolved_engine,
+                    "space_id": candidates[0],
+                    "candidate_spaces": candidates,
+                    "candidate_index": 0,
+                    "request_params": request_params,
+                    "explicit_hf_token": hf_token,
+                    "hf_token": hf_token_value(hf_token),
+                    "token_index": 1 if all_tokens else None,
+                    "token_count": len(all_tokens),
+                    "active_token": first_token_label,
+                    "model": engine_cfg["default_model"],
+                    "audio_format": audio_format,
+                    "duration_seconds": float(resolved_duration),
+                    "current_part": 1,
+                    "total_parts": len(chunks),
+                    "progress_message": f"{first_token_label} Starting part 1 of {len(chunks)}...",
                     "queue_position": None,
-                    "created_at": now,
-                    "updated_at": now,
+                    "created_at": now_mc,
+                    "updated_at": now_mc,
                     "status": "queued",
                     "error": "",
                     "audio_path": None,
@@ -6053,109 +6256,114 @@ def submit_hf_song_job(
                     "cache_key": cache_key,
                     "cached": False,
                 }
+
             worker = threading.Thread(
-                target=_run_native_hindi_pipeline_worker,
-                args=(job_id,),
+                target=_run_multichunk_job_worker,
+                args=(job_id_mc,),
                 kwargs={
-                    "lead_vocal_path": lead_vocal_path,
-                    "lead_vocal_duration": vocal_dur,
-                    "caption": caption,
-                    "lyrics": source_lyrics,
-                    "music_style": music_style,
-                    "requested_duration": float(resolved_duration),
-                    "target_format": audio_format,
-                    "model": model,
+                    "chunks": chunks,
+                    "base_request_params": request_params,
+                    "candidates": candidates,
                     "seed": fixed_seed,
-                    "ref_audio": resolved_ref,
+                    "target_format": audio_format,
                     "hf_token": hf_token,
-                    "space_id": space_id,
+                    "vocal_mode": vocal_mode,
+                    "auto_vocal_guide": should_synthesize_guide,
                     "cache_key": cache_key,
                     "engine": resolved_engine,
-                    "vocal_mode": vocal_mode,
-                    "vocal_style": vocal_style,
+                    "total_duration_seconds": float(resolved_duration),
                 },
                 daemon=True,
             )
             worker.start()
             return {
-                "job_id": job_id,
+                "job_id": job_id_mc,
                 "status": "queued",
                 "queue_position": None,
                 "current_part": 1,
-                "total_parts": 1,
-                "progress_message": "Generated pure Hindi lead vocal; preparing Seed-VC & AI instrumental...",
-                "active_token": tok_label,
+                "total_parts": len(chunks),
+                "progress_message": f"{first_token_label} Starting part 1 of {len(chunks)}...",
+                "active_token": first_token_label,
                 "token_index": 1 if all_tokens else None,
                 "token_count": len(all_tokens),
-                "duration_seconds": float(max(resolved_duration, vocal_dur)),
-                "vocal_guide_generated": True,
-                "native_hindi_pipeline": True,
+                "duration_seconds": float(resolved_duration),
+                "vocal_guide_generated": should_synthesize_guide,
                 "engine": resolved_engine,
                 "provider": HF_PROVIDER_NAME,
             }
-        if resolved_engine in ("ai4bharat-indic", "native-hindi-ai") and strip_descriptive_bracket_instructions(source_lyrics):
-            raise RuntimeError("Lead Hindi vocal generation returned empty or silent audio; refusing to render instrumental-only output.")
 
-    should_synthesize_guide = (
-        resolved_ref is None
-        and not explicit_ref_disabled
-        and engine_cfg["supports_vocals"]
-        and vocal_mode != "instrumental"
-        and _is_hindi_or_sanatan_context(caption, source_lyrics, music_style, enforced_language)
-    )
-    guide_used = False
-    if should_synthesize_guide and len(chunks) == 1:
-        guide_path = synthesize_hindi_vocal_guide(source_lyrics, vocal_mode=vocal_mode)
-        if guide_path is not None:
-            resolved_ref = str(guide_path)
-            guide_used = True
+        single_params = {
+            **request_params,
+            "lyrics": chunks[0]["lyrics"],
+            "duration_seconds": chunks[0]["duration_seconds"],
+        }
+        try:
+            submission = _submit_on_candidate_list(
+                candidates,
+                start_index=0,
+                start_token_index=0,
+                request_params=single_params,
+                hf_token=hf_token,
+            )
+        except Exception as exc:
+            err_msg = format_hf_job_error(exc, has_token=bool(hf_tokens_list(hf_token)))
+            if _is_local_fallback_trigger_error(err_msg):
+                job_id_fb = preset_job_id or f"hf-{uuid4().hex}"
+                local_resp = _complete_job_with_local_bhajan_synth(
+                    job_id=job_id_fb,
+                    caption=caption,
+                    lyrics=source_lyrics,
+                    vocal_mode=vocal_mode,
+                    duration_seconds=resolved_duration,
+                    audio_format=audio_format,
+                    cache_key=cache_key,
+                    fallback_used=True,
+                )
+                local_resp["vocal_guide_generated"] = False
+                local_resp["provider"] = LOCAL_BHAJAN_PROVIDER_NAME
+                return local_resp
+            raise
+        metadata = submission["metadata"]
+        token_label = submission["token_label"]
+        token_count = int(submission.get("token_count") or 0)
+        token_idx = int(submission.get("token_index") or 0)
 
-    request_params = {
-        "caption": caption,
-        "lyrics": source_lyrics,
-        "duration_seconds": resolved_duration,
-        "language": enforced_language,
-        "model": model,
-        "vocal_style": vocal_style,
-        "vocal_direction": vocal_direction,
-        "music_style": music_style,
-        "audio_format": audio_format,
-        "seed": fixed_seed,
-        "ref_audio": resolved_ref,
-        "use_voice_continuation": explicit_voice_clone_selected,
-    }
-
-    if len(chunks) > 1:
-        job_id = f"hf-{uuid4().hex}"
-        now = time.time()
-        all_tokens = hf_tokens_list(hf_token)
-        first_token_label = _token_label(0 if all_tokens else None, len(all_tokens))
+        job_id_single = preset_job_id or f"hf-{uuid4().hex}"
+        now_single = time.time()
         with _JOBS_LOCK:
-            _prune_old_jobs_locked(now)
-            _SONGS_JOBS[job_id] = {
-                "job_id": job_id,
-                "multichunk": True,
-                "gradio_job": None,
-                "client": None,
+            _prune_old_jobs_locked(now_single)
+            _SONGS_JOBS[job_id_single] = {
+                "job_id": job_id_single,
+                "multichunk": False,
+                "gradio_job": submission["gradio_job"],
+                "client": submission["client"],
                 "engine": resolved_engine,
-                "space_id": candidates[0],
+                "space_id": submission["space_id"],
                 "candidate_spaces": candidates,
-                "candidate_index": 0,
-                "request_params": request_params,
+                "candidate_index": submission["candidate_index"],
+                "token_index": (token_idx + 1) if token_count else None,
+                "token_zero_index": token_idx,
+                "token_count": token_count,
+                "active_token": token_label,
+                "tried_pairs": {(int(submission["candidate_index"]), token_idx)},
+                "request_params": single_params,
+                "vocal_mode": vocal_mode,
                 "explicit_hf_token": hf_token,
-                "hf_token": hf_token_value(hf_token),
-                "token_index": 1 if all_tokens else None,
-                "token_count": len(all_tokens),
-                "active_token": first_token_label,
-                "model": engine_cfg["default_model"],
-                "audio_format": audio_format,
-                "duration_seconds": float(resolved_duration),
+                "hf_token": submission.get("hf_token_used") or hf_token_value(hf_token),
+                "api_info": submission["api_info"],
+                "api_name": submission["api_name"],
+                "generation_args": submission["generation_args"],
+                "init_status": submission["init_status"],
+                "retried_init": False,
+                "model": metadata["model"],
+                "audio_format": metadata["audio_format"],
+                "duration_seconds": metadata["duration_seconds"],
                 "current_part": 1,
-                "total_parts": len(chunks),
-                "progress_message": f"{first_token_label} Starting part 1 of {len(chunks)}...",
-                "queue_position": None,
-                "created_at": now,
-                "updated_at": now,
+                "total_parts": 1,
+                "progress_message": f"{token_label} Generating on {submission['space_id']}...",
+                "queue_position": submission["queue_position"],
+                "created_at": now_single,
+                "updated_at": now_single,
                 "status": "queued",
                 "error": "",
                 "audio_path": None,
@@ -6164,112 +6372,50 @@ def submit_hf_song_job(
                 "cached": False,
             }
 
-        worker = threading.Thread(
-            target=_run_multichunk_job_worker,
-            args=(job_id,),
-            kwargs={
-                "chunks": chunks,
-                "base_request_params": request_params,
-                "candidates": candidates,
-                "seed": fixed_seed,
-                "target_format": audio_format,
-                "hf_token": hf_token,
-                "vocal_mode": vocal_mode,
-                "auto_vocal_guide": should_synthesize_guide,
-                "cache_key": cache_key,
-                "engine": resolved_engine,
-                "total_duration_seconds": float(resolved_duration),
-            },
-            daemon=True,
-        )
-        worker.start()
         return {
-            "job_id": job_id,
+            "job_id": job_id_single,
             "status": "queued",
-            "queue_position": None,
+            "queue_position": submission["queue_position"],
             "current_part": 1,
-            "total_parts": len(chunks),
-            "progress_message": f"{first_token_label} Starting part 1 of {len(chunks)}...",
-            "active_token": first_token_label,
-            "token_index": 1 if all_tokens else None,
-            "token_count": len(all_tokens),
+            "total_parts": 1,
+            "progress_message": f"{token_label} Generating on {submission['space_id']}...",
+            "active_token": token_label,
+            "token_index": (token_idx + 1) if token_count else None,
+            "token_count": token_count,
             "duration_seconds": float(resolved_duration),
-            "vocal_guide_generated": should_synthesize_guide,
+            "vocal_guide_generated": guide_used,
             "engine": resolved_engine,
             "provider": HF_PROVIDER_NAME,
         }
 
-    # Single-chunk fast path (preserves direct Gradio Job polling).
-    single_params = {
-        **request_params,
-        "lyrics": chunks[0]["lyrics"],
-        "duration_seconds": chunks[0]["duration_seconds"],
-    }
-    try:
-        submission = _submit_on_candidate_list(
-            candidates,
-            start_index=0,
-            start_token_index=0,
-            request_params=single_params,
-            hf_token=hf_token,
-        )
-    except Exception as exc:
-        err_msg = format_hf_job_error(exc, has_token=bool(hf_tokens_list(hf_token)))
-        if _is_local_fallback_trigger_error(err_msg):
-            job_id = f"hf-{uuid4().hex}"
-            local_resp = _complete_job_with_local_bhajan_synth(
-                job_id=job_id,
-                caption=caption,
-                lyrics=source_lyrics,
-                vocal_mode=vocal_mode,
-                duration_seconds=resolved_duration,
-                audio_format=audio_format,
-                cache_key=cache_key,
-                fallback_used=True,
-            )
-            local_resp["vocal_guide_generated"] = False
-            local_resp["provider"] = LOCAL_BHAJAN_PROVIDER_NAME
-            return local_resp
-        raise
-    metadata = submission["metadata"]
-    token_label = submission["token_label"]
-    token_count = int(submission.get("token_count") or 0)
-    token_idx = int(submission.get("token_index") or 0)
+    if not async_submit:
+        return _finish_song_submission()
 
     job_id = f"hf-{uuid4().hex}"
     now = time.time()
+    all_tokens = hf_tokens_list(hf_token)
+    tok_label = _token_label(0 if all_tokens else None, len(all_tokens))
     with _JOBS_LOCK:
         _prune_old_jobs_locked(now)
         _SONGS_JOBS[job_id] = {
             "job_id": job_id,
             "multichunk": False,
-            "gradio_job": submission["gradio_job"],
-            "client": submission["client"],
+            "gradio_job": None,
+            "client": None,
             "engine": resolved_engine,
-            "space_id": submission["space_id"],
+            "space_id": candidates[0] if candidates else DEFAULT_HF_SONGS_SPACE,
             "candidate_spaces": candidates,
-            "candidate_index": submission["candidate_index"],
-            "token_index": (token_idx + 1) if token_count else None,
-            "token_zero_index": token_idx,
-            "token_count": token_count,
-            "active_token": token_label,
-            "tried_pairs": {(int(submission["candidate_index"]), token_idx)},
-            "request_params": single_params,
-            "vocal_mode": vocal_mode,
-            "explicit_hf_token": hf_token,
-            "hf_token": submission.get("hf_token_used") or hf_token_value(hf_token),
-            "api_info": submission["api_info"],
-            "api_name": submission["api_name"],
-            "generation_args": submission["generation_args"],
-            "init_status": submission["init_status"],
-            "retried_init": False,
-            "model": metadata["model"],
-            "audio_format": metadata["audio_format"],
-            "duration_seconds": metadata["duration_seconds"],
+            "candidate_index": 0,
+            "token_index": 1 if all_tokens else None,
+            "token_count": len(all_tokens),
+            "active_token": tok_label,
+            "model": engine_cfg["default_model"],
+            "audio_format": audio_format,
+            "duration_seconds": float(resolved_duration),
             "current_part": 1,
-            "total_parts": 1,
-            "progress_message": f"{token_label} Generating on {submission['space_id']}...",
-            "queue_position": submission["queue_position"],
+            "total_parts": len(chunks),
+            "progress_message": "Queued song generation in background worker...",
+            "queue_position": None,
             "created_at": now,
             "updated_at": now,
             "status": "queued",
@@ -6280,18 +6426,32 @@ def submit_hf_song_job(
             "cached": False,
         }
 
+    def _async_submit_worker() -> None:
+        try:
+            _finish_song_submission(preset_job_id=job_id)
+        except Exception as exc:
+            err_msg = format_hf_job_error(exc, has_token=bool(hf_tokens_list(hf_token)))
+            with _JOBS_LOCK:
+                rec = _SONGS_JOBS.get(job_id)
+                if rec is not None:
+                    rec["status"] = "failed"
+                    rec["error"] = err_msg[:500]
+                    rec["progress_message"] = "Song submission failed."
+                    rec["updated_at"] = time.time()
+
+    threading.Thread(target=_async_submit_worker, daemon=True).start()
     return {
         "job_id": job_id,
         "status": "queued",
-        "queue_position": submission["queue_position"],
+        "queue_position": None,
         "current_part": 1,
-        "total_parts": 1,
-        "progress_message": f"{token_label} Generating on {submission['space_id']}...",
-        "active_token": token_label,
-        "token_index": (token_idx + 1) if token_count else None,
-        "token_count": token_count,
+        "total_parts": len(chunks),
+        "progress_message": "Queued song generation in background worker...",
+        "active_token": tok_label,
+        "token_index": 1 if all_tokens else None,
+        "token_count": len(all_tokens),
         "duration_seconds": float(resolved_duration),
-        "vocal_guide_generated": guide_used,
+        "vocal_guide_generated": False,
         "engine": resolved_engine,
         "provider": HF_PROVIDER_NAME,
     }
@@ -6375,7 +6535,9 @@ def _job_response_dict(record: dict[str, Any], *, queue_position: int | None = N
 
 def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
     """Check the current state of a Hugging Face Space song generation job."""
+    now = time.time()
     with _JOBS_LOCK:
+        _prune_old_jobs_locked(now)
         record = _SONGS_JOBS.get(job_id)
         if record is None:
             return None
@@ -6622,9 +6784,10 @@ def poll_hf_song_job(job_id: str) -> dict[str, Any] | None:
 
 
 def detect_audio_media_type(file_path: Path, fallback_format: str = "mp3") -> str:
-    """Detect MIME type from audio file header bytes and suffix."""
+    """Detect MIME type from audio file header bytes and suffix without loading full file into RAM."""
     try:
-        header = file_path.read_bytes()[:16]
+        with file_path.open("rb") as fh:
+            header = fh.read(16)
     except OSError:
         header = b""
     if header.startswith(b"fLaC"):
@@ -6652,9 +6815,11 @@ def detect_audio_media_type(file_path: Path, fallback_format: str = "mp3") -> st
     return f"audio/{fallback_format.lower()}"
 
 
-def read_hf_song_audio(job_id: str) -> tuple[bytes, str] | None:
-    """Return (bytes, media_type) for a completed Hugging Face Space song job."""
+def get_hf_song_audio_file(job_id: str) -> tuple[Path, str] | None:
+    """Return (Path, media_type) on disk for streaming a completed song job."""
+    now = time.time()
     with _JOBS_LOCK:
+        _prune_old_jobs_locked(now)
         record = _SONGS_JOBS.get(job_id)
         if record is None:
             return None
@@ -6664,9 +6829,18 @@ def read_hf_song_audio(job_id: str) -> tuple[bytes, str] | None:
     if not audio_path_str:
         return None
     audio_path = Path(audio_path_str)
-    if not audio_path.is_file():
+    if not audio_path.is_file() or audio_path.stat().st_size == 0:
         return None
+    return audio_path, detect_audio_media_type(audio_path, fallback_format=fallback_fmt)
+
+
+def read_hf_song_audio(job_id: str) -> tuple[bytes, str] | None:
+    """Return (bytes, media_type) for a completed Hugging Face Space song job."""
+    resolved = get_hf_song_audio_file(job_id)
+    if resolved is None:
+        return None
+    audio_path, media_type = resolved
     data = audio_path.read_bytes()
     if not data:
         return None
-    return data, detect_audio_media_type(audio_path, fallback_format=fallback_fmt)
+    return data, media_type

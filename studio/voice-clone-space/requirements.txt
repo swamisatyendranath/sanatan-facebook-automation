@@ -1,4 +1,5 @@
 gradio
+fastapi
 spaces
 transformers
 accelerate

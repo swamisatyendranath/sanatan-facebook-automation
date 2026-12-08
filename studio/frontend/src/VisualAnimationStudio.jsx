@@ -5,10 +5,14 @@ import {
   IMAGE_MODEL_CHOICES,
   IMAGE_STYLE_PRESETS,
   VIDEO_ENGINE_CHOICES,
+  createRequestTimeoutSignal,
+  exportMediaFile,
   formatApiError,
+  mediaFileStamp,
   resizeImageDataUrl,
   studioFetch,
   submitAndPollAnimationJob,
+  unicodeSafeSlug,
 } from "./studioApi.js";
 import {
   AlertCircle,
@@ -195,9 +199,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     setImageBusy(true);
     setImageError("");
     const activeSeed = useRandomSeed ? Math.floor(Math.random() * 1_000_000) : Number(seed) || 108;
-    const requestSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(120000)
-      : undefined;
+    const requestSignal = createRequestTimeoutSignal(165_000);
     try {
       const res = await studioFetch(`${API}/api/studio/images/generate`, {
         method: "POST",
@@ -283,14 +285,13 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     animSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  function downloadActiveImage() {
+  async function downloadActiveImage() {
     if (!activeImage?.dataUrl) return;
-    const link = document.createElement("a");
-    link.href = activeImage.dataUrl;
-    link.download = `sanatan-${activeImage.stylePreset || "art"}_${activeImage.imageSize || "hd"}.png`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    await exportMediaFile({
+      dataUrl: activeImage.dataUrl,
+      fileName: `${unicodeSafeSlug(activeImage.prompt?.slice(0, 48), "sanatan-art")}_${activeImage.stylePreset || "art"}_${activeImage.imageSize || "hd"}_${mediaFileStamp()}.png`,
+      title: "Sanatan Sacred Artwork",
+    });
   }
 
   async function handleAnimSourceUpload(event) {
@@ -331,8 +332,13 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         API,
         jobUpdate => setAnimStatus(jobUpdate)
       );
-      const videoUrl = `data:${result.mime_type || "video/mp4"};base64,${result.video_data}`;
-      setAnimResult({ ...result, videoUrl });
+      const videoUrl = result.videoBlobUrl || result.videoDataUrl || (result.video_data ? `data:${result.mime_type || "video/mp4"};base64,${result.video_data}` : "");
+      setAnimResult(prev => {
+        if (prev?.videoBlobUrl && prev.videoBlobUrl.startsWith("blob:")) {
+          try { URL.revokeObjectURL(prev.videoBlobUrl); } catch {}
+        }
+        return { ...result, videoUrl };
+      });
     } catch (err) {
       setAnimError(formatApiError(err?.message || err, "AI animation failed."));
     } finally {
@@ -340,14 +346,20 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     }
   }
 
-  function downloadAnimMp4() {
+  async function downloadAnimMp4() {
     if (!animResult?.videoUrl) return;
-    const link = document.createElement("a");
-    link.href = animResult.videoUrl;
-    link.download = `sanatan-ai-motion-${cameraMotion}_${animResult.fps || animFps}fps.mp4`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    const fileName = `${unicodeSafeSlug(motionPrompt.slice(0, 48), "sanatan-ai-motion")}-${cameraMotion}_${animResult.fps || animFps}fps.mp4`;
+    if (animResult.videoDataUrl || (animResult.videoUrl && animResult.videoUrl.startsWith("data:"))) {
+      await exportMediaFile({
+        dataUrl: animResult.videoDataUrl || animResult.videoUrl,
+        fileName,
+        title: "Sanatan AI Animated Clip",
+      });
+      return;
+    }
+    const resp = await fetch(animResult.videoUrl);
+    const blob = await resp.blob();
+    await exportMediaFile({ blob, fileName, title: "Sanatan AI Animated Clip" });
   }
 
   async function removeGalleryItem(id) {

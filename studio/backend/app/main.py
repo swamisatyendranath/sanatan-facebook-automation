@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from array import array
 import asyncio
 import base64
-import audioop
 import binascii
 import json
 import uuid
@@ -52,9 +52,13 @@ app = FastAPI(title="Sanatan AI Video Studio API", version="0.3.0")
 
 @app.middleware("http")
 async def studio_api_access_guard(request, call_next):
-    # CORS preflight and health checks must remain reachable; all other API routes
-    # require the owner-managed token before any database/provider work can run.
-    if request.url.path.startswith("/api/") and request.url.path != "/api/health" and request.method != "OPTIONS":
+    # CORS preflight, health checks, and Google OAuth redirect callback must remain reachable;
+    # all other API routes require the owner-managed token before any database/provider work can run.
+    if (
+        request.url.path.startswith("/api/")
+        and request.url.path not in ("/api/health", "/api/drive/auth/callback")
+        and request.method != "OPTIONS"
+    ):
         expected = os.getenv("STUDIO_ACCESS_TOKEN", "").strip()
         supplied = request.headers.get("X-Studio-Access-Token", "").strip()
         if not supplied and request.url.path == "/api/songs/audio":
@@ -101,7 +105,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip().rstrip("/") for origin in allowed_origins if origin.strip()],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-Studio-Access-Token"],
 )
 
@@ -145,6 +149,7 @@ def init_db() -> None:
                 created_at VARCHAR(40) NOT NULL
             )
         """))
+    init_drive_tables(engine)
 
 
 @app.on_event("startup")
@@ -210,6 +215,43 @@ def get_project_plan(project_id: str) -> dict:
     if not row:
         return {"plan": None}
     return {"plan": json.loads(row["plan_json"]), "created_at": row["created_at"]}
+
+
+class PlanPatchRequest(BaseModel):
+    plan: dict
+
+
+@app.patch("/api/projects/{project_id}/plan")
+def patch_project_plan(project_id: str, payload: PlanPatchRequest) -> dict:
+    """Persist inline scene/narration/hook edits made in the Project Workspace storyboard."""
+    with engine.connect() as connection:
+        project_row = connection.execute(
+            text("SELECT id FROM projects WHERE id = :project_id"),
+            {"project_id": project_id},
+        ).mappings().first()
+        existing_row = connection.execute(
+            text("SELECT plan_json, created_at FROM project_plans WHERE project_id = :project_id"),
+            {"project_id": project_id},
+        ).mappings().first()
+    if not project_row:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    merged_plan = json.loads(existing_row["plan_json"]) if existing_row else {}
+    incoming = payload.plan or {}
+    for top_key in ("title", "hook", "intro", "full_narration", "thumbnail_prompt", "description", "hashtags", "youtube_tags", "editing_notes", "watermark_text", "show_watermark", "voice_id", "image_model_choice", "video_engine"):
+        if top_key in incoming:
+            merged_plan[top_key] = incoming[top_key]
+    if isinstance(incoming.get("scenes"), list):
+        merged_plan["scenes"] = incoming["scenes"]
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM project_plans WHERE project_id = :project_id"), {"project_id": project_id})
+        connection.execute(
+            text("INSERT INTO project_plans (project_id, plan_json, created_at) VALUES (:project_id, :plan_json, :created_at)"),
+            {"project_id": project_id, "plan_json": json.dumps(merged_plan), "created_at": now_iso},
+        )
+    return {"plan": merged_plan, "saved": True, "updated_at": now_iso}
 
 
 def build_gemini_prompt(project: dict) -> str:
@@ -371,10 +413,39 @@ async def generate_project_plan(project_id: str) -> dict:
 from .media_studio import (
     enhance_image_prompt,
     generate_studio_image,
+    get_studio_job_video_file,
     get_studio_media_status,
     poll_studio_job,
     submit_video_animation_job,
     upscale_studio_image,
+)
+from .drive_sync import (
+    build_google_auth_url,
+    create_oauth_state,
+    disconnect_google_drive,
+    exchange_code_and_store_integration,
+    get_drive_status,
+    get_media_asset_by_id,
+    get_valid_access_token,
+    init_drive_tables,
+    is_drive_connected,
+    list_media_assets,
+    resolve_google_redirect_uri,
+    schedule_drive_base64_upload,
+    schedule_drive_file_upload,
+    upload_file_to_drive_resumable,
+    verify_oauth_state,
+    GOOGLE_DRIVE_FILES_URL,
+)
+from .voice_cloning import (
+    _download_or_resolve_ref_audio,
+    _read_wav_duration_seconds,
+    format_toddler_hindi,
+    get_curated_voice_preset,
+    list_curated_voice_presets,
+    synthesize_toddler_gemini_fallback,
+    synthesize_via_voice_clone_api_url,
+    synthesize_via_voice_clone_space,
 )
 
 
@@ -476,11 +547,39 @@ def _scene_image_kwargs(payload: SceneImageRequest) -> dict:
     }
 
 
+_DRIVE_AUTO_UPLOADED_LOCK = __import__("threading").Lock()
+_DRIVE_AUTO_UPLOADED_IDS: set[str] = set()
+
+
+def _mark_job_drive_autosave_once(key: str) -> bool:
+    with _DRIVE_AUTO_UPLOADED_LOCK:
+        if key in _DRIVE_AUTO_UPLOADED_IDS:
+            return False
+        if len(_DRIVE_AUTO_UPLOADED_IDS) > 500:
+            _DRIVE_AUTO_UPLOADED_IDS.clear()
+        _DRIVE_AUTO_UPLOADED_IDS.add(key)
+        return True
+
+
+def _lookup_project_title(project_id: str | None) -> str | None:
+    if not project_id:
+        return None
+    try:
+        with engine.connect() as connection:
+            row = connection.execute(
+                text("SELECT title FROM projects WHERE id = :project_id"),
+                {"project_id": project_id},
+            ).mappings().first()
+        return str(row["title"]) if row and row.get("title") else None
+    except Exception:
+        return None
+
+
 @app.post("/api/projects/{project_id}/scenes/{scene_number}/image")
 async def generate_scene_image(project_id: str, scene_number: int, payload: SceneImageRequest) -> dict:
     with engine.connect() as connection:
         project_row = connection.execute(
-            text("SELECT id, format FROM projects WHERE id = :project_id"),
+            text("SELECT id, title, format FROM projects WHERE id = :project_id"),
             {"project_id": project_id},
         ).mappings().first()
     if not project_row:
@@ -490,6 +589,22 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         result = await asyncio.to_thread(generate_studio_image, **_scene_image_kwargs(payload))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)[:800]) from exc
+
+    if result.get("image_data"):
+        mime = result.get("mime_type") or "image/png"
+        ext = "jpg" if "jpeg" in mime else "png"
+        schedule_drive_base64_upload(
+            engine,
+            b64_data=result["image_data"],
+            file_name=f"scene-{scene_number:02d}_{uuid4().hex[:6]}.{ext}",
+            mime_type=mime,
+            source_studio="projects",
+            asset_type="image",
+            project_id=project_id,
+            project_title=project_row.get("title"),
+            scene_number=scene_number,
+            metadata={"provider": result.get("provider"), "model": result.get("model"), "style": payload.style_preset},
+        )
 
     return {
         "project_id": project_id,
@@ -501,9 +616,23 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
 @app.post("/api/studio/images/generate")
 async def generate_standalone_image(payload: SceneImageRequest) -> dict:
     try:
-        return await asyncio.to_thread(generate_studio_image, **_scene_image_kwargs(payload))
+        result = await asyncio.to_thread(generate_studio_image, **_scene_image_kwargs(payload))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)[:800]) from exc
+
+    if result.get("image_data"):
+        mime = result.get("mime_type") or "image/png"
+        ext = "jpg" if "jpeg" in mime else "png"
+        schedule_drive_base64_upload(
+            engine,
+            b64_data=result["image_data"],
+            file_name=f"artwork_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:6]}.{ext}",
+            mime_type=mime,
+            source_studio="visuals",
+            asset_type="image",
+            metadata={"provider": result.get("provider"), "model": result.get("model"), "style": payload.style_preset},
+        )
+    return result
 
 
 @app.post("/api/studio/images/enhance-prompt")
@@ -604,7 +733,39 @@ def studio_job_status(job_id: str) -> dict:
     job = poll_studio_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Animation job not found or expired.")
+    if job.get("status") == "succeeded" and _mark_job_drive_autosave_once(f"video:{job_id}"):
+        video_file = get_studio_job_video_file(job_id)
+        if video_file is not None:
+            vpath, vmime = video_file
+            proj_id = job.get("project_id")
+            sc_num = job.get("scene_number")
+            schedule_drive_file_upload(
+                engine,
+                file_path=vpath,
+                file_name=f"animation_{job_id[:12]}.mp4",
+                mime_type=vmime,
+                source_studio="projects" if proj_id else "visuals",
+                asset_type="video",
+                project_id=proj_id,
+                project_title=_lookup_project_title(proj_id),
+                scene_number=sc_num,
+                metadata={"provider": job.get("provider"), "model": job.get("model"), "fps": job.get("fps")},
+                cleanup_after=False,
+            )
     return job
+
+
+@app.get("/api/studio/jobs/{job_id}/video")
+def stream_studio_job_video(job_id: str) -> Response:
+    resolved = get_studio_job_video_file(job_id)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Animated video clip was not found or expired.")
+    video_path, media_type = resolved
+    return FileResponse(
+        str(video_path),
+        media_type=media_type,
+        headers={"Content-Disposition": "inline", "Cache-Control": "no-store"},
+    )
 
 
 class VoiceCloneRequestError(Exception):
@@ -636,14 +797,27 @@ def require_persistent_voice_storage() -> None:
 
 @app.get("/api/voiceclone/status")
 def voiceclone_status(_: None = Depends(require_voiceclone_access)) -> dict:
-    configured = bool(os.getenv("SONEX_API_KEY", "").strip())
+    sonex_configured = bool(os.getenv("SONEX_API_KEY", "").strip())
+    space_configured = bool(os.getenv("VOICE_CLONE_SPACE_ID", "").strip())
+    api_configured = bool(os.getenv("VOICE_CLONE_API_URL", "").strip())
+    gemini_configured = bool(os.getenv("GEMINI_API_KEY", "").strip())
+    curated_presets = list_curated_voice_presets()
     return {
-        "configured": configured,
+        "configured": bool(sonex_configured or space_configured or api_configured or gemini_configured),
+        "sonex_configured": sonex_configured,
+        "zero_shot_space_configured": space_configured,
+        "zero_shot_space_id": os.getenv("VOICE_CLONE_SPACE_ID", "").strip() or None,
+        "zero_shot_api_configured": api_configured,
         "persistent_storage_ready": bool(DATABASE_URL),
         "access_protection": bool(os.getenv("STUDIO_ACCESS_TOKEN", "").strip()),
-        "provider": "Sonex Labs Pāṇini" if configured else "Sonex API key not configured",
+        "curated_presets": curated_presets,
+        "provider": (
+            "Sonex Labs Pāṇini + HF Zero-Shot Hindi Clone"
+            if (sonex_configured and (space_configured or api_configured))
+            else ("HF Zero-Shot Hindi Clone (IndicF5 / Qwen3-TTS / Chatterbox)" if (space_configured or api_configured) else ("Sonex Labs Pāṇini" if sonex_configured else "Gemini Expressive Hindi + Curated Presets"))
+        ),
         "language_support": ["Hindi", "English", "Hinglish"],
-        "privacy": "Voice samples are sent to Sonex Labs only when you request cloning. The Studio does not save uploaded samples in its project database.",
+        "privacy": "Voice samples are processed in temporary memory or private Space requests and removed after synthesis.",
     }
 
 
@@ -656,14 +830,16 @@ def _sonex_headers() -> dict:
 
 @app.get("/api/voiceclone/profiles")
 def get_saved_voice_profiles(_: None = Depends(require_voiceclone_access)) -> dict:
+    curated_presets = list_curated_voice_presets()
     if not DATABASE_URL:
-        return {"voices": [], "storage_ready": False}
+        return {"voices": [], "presets": curated_presets, "storage_ready": False}
     with engine.connect() as connection:
         rows = connection.execute(
             text("SELECT voice_id, voice_name, created_at FROM voice_profiles ORDER BY created_at ASC")
         ).mappings().all()
     return {
-        "voices": [{"id": row["voice_id"], "name": row["voice_name"], "created_at": row["created_at"]} for row in rows],
+        "voices": [{"id": row["voice_id"], "name": row["voice_name"], "created_at": row["created_at"], "age_category": "custom"} for row in rows],
+        "presets": curated_presets,
         "storage_ready": True,
     }
 
@@ -840,6 +1016,8 @@ def split_speech_for_language_detection(source_text: str) -> list[str]:
 class PronunciationPreviewRequest(BaseModel):
     text: str = Field(min_length=1, max_length=5000)
     pronunciation_rules: str = Field(default="", max_length=4000)
+    preset_id: str = Field(default="", max_length=80)
+    toddler_articulation: bool = Field(default=False)
 
 
 @app.post("/api/voiceclone/pronunciation-preview")
@@ -847,7 +1025,7 @@ def preview_voice_pronunciation(
     payload: PronunciationPreviewRequest,
     _: None = Depends(require_voiceclone_access),
 ) -> dict:
-    """Preview written-to-spoken substitutions without calling or billing a TTS provider."""
+    """Preview written-to-spoken substitutions & optional toddler Hindi articulation without billing a TTS provider."""
     source_text = prepare_voiceclone_text(payload.text)
     if not source_text:
         raise HTTPException(status_code=400, detail="Narration text is empty.")
@@ -877,9 +1055,16 @@ def preview_voice_pronunciation(
 
     normalized_rules = "\n".join(f"{item['written']} => {item['spoken']}" for item in accepted_rules)
     preview_text, applied_count = apply_pronunciation_rules(source_text, normalized_rules)
+    if payload.toddler_articulation or "toddler" in (payload.preset_id or "").lower():
+        preview_text = format_toddler_hindi(
+            preview_text,
+            preset_id=payload.preset_id or "hindi_toddler_boy_3_4",
+            articulation_enabled=bool(payload.toddler_articulation),
+        )
     return {
         "preview_text": preview_text,
         "rules_applied": applied_count,
+        "toddler_articulation_applied": bool(payload.toddler_articulation),
         "rules_accepted": len(accepted_rules),
         "accepted_rules": accepted_rules,
         "ignored_lines": ignored_lines,
@@ -945,8 +1130,46 @@ def repair_repeating_digital_artifacts(frames: bytes, sample_width: int, channel
     return result.tobytes()
 
 
+def _pcm_to_mono_int16_array(frames: bytes, channels: int, width: int, src_rate: int, dst_rate: int) -> array:
+    if width not in (1, 2, 3, 4):
+        raise ValueError("Unsupported sample width.")
+    frame_bytes = channels * width
+    n_frames = len(frames) // frame_bytes
+    mono = array("h", (0,)) * n_frames
+    for i in range(n_frames):
+        off = i * frame_bytes
+        if width == 1:
+            s = (frames[off] - 128) * 256
+            if channels >= 2:
+                s = (s + (frames[off + 1] - 128) * 256) // 2
+        elif width == 2:
+            s = int.from_bytes(frames[off : off + 2], "little", signed=True)
+            if channels >= 2:
+                s2 = int.from_bytes(frames[off + 2 : off + 4], "little", signed=True)
+                s = (s + s2) // 2
+        else:
+            s = int.from_bytes(frames[off + width - 2 : off + width], "little", signed=True)
+            if channels >= 2:
+                s2 = int.from_bytes(frames[off + 2 * width - 2 : off + 2 * width], "little", signed=True)
+                s = (s + s2) // 2
+        mono[i] = max(-32768, min(32767, s))
+
+    if src_rate == dst_rate or not mono:
+        return mono
+    out_frames = max(1, int(round(n_frames * dst_rate / src_rate)))
+    out = array("h", (0,)) * out_frames
+    max_src = n_frames - 1
+    for i in range(out_frames):
+        pos = i * max_src / max(1, out_frames - 1) if out_frames > 1 else 0.0
+        lo = int(pos)
+        hi = min(max_src, lo + 1)
+        frac = pos - lo
+        out[i] = int(mono[lo] + (mono[hi] - mono[lo]) * frac)
+    return out
+
+
 def join_wav_segments(audio_segments: list[bytes]) -> bytes:
-    """Normalize Sonex WAV chunks to one PCM format before joining them."""
+    """Normalize WAV chunks to 24kHz mono PCM without audioop (Python 3.13+ safe)."""
     if not audio_segments:
         raise ValueError("No audio segments were returned.")
 
@@ -959,30 +1182,24 @@ def join_wav_segments(audio_segments: list[bytes]) -> bytes:
         try:
             with wave.open(io.BytesIO(audio), "rb") as wav:
                 if wav.getcomptype() != "NONE":
-                    raise ValueError("Sonex returned compressed WAV audio; uncompressed PCM is required.")
+                    raise ValueError("Returned compressed WAV audio; uncompressed PCM is required.")
                 channels = wav.getnchannels()
                 width = wav.getsampwidth()
                 rate = wav.getframerate()
                 frames = wav.readframes(wav.getnframes())
         except (wave.Error, EOFError) as exc:
-            raise ValueError("Sonex returned audio that is not a valid WAV file.") from exc
+            raise ValueError("Returned audio is not a valid WAV file.") from exc
 
         if channels not in (1, 2) or width not in (1, 2, 3, 4) or rate <= 0:
-            raise ValueError("Sonex returned an unsupported WAV channel, sample-width, or rate format.")
+            raise ValueError("Unsupported WAV channel, sample-width, or rate format.")
 
-        if width == 1:
-            frames = audioop.bias(frames, 1, -128)
-        if channels == 2:
-            frames = audioop.tomono(frames, width, 0.5, 0.5)
-        if width != target_width:
-            frames = audioop.lin2lin(frames, width, target_width)
-        if rate != target_rate:
-            frames, _ = audioop.ratecv(frames, target_width, target_channels, rate, target_rate, None)
+        mono_arr = _pcm_to_mono_int16_array(frames, channels, width, rate, target_rate)
+        if sys.byteorder != "little":
+            mono_arr.byteswap()
+        norm_bytes = repair_repeating_digital_artifacts(mono_arr.tobytes(), target_width, target_channels)
+        normalized_frames.append(norm_bytes)
 
-        frames = repair_repeating_digital_artifacts(frames, target_width, target_channels)
-        normalized_frames.append(frames)
-
-    silence = b"\\x00" * int(target_rate * 0.18) * target_width * target_channels
+    silence = b"\x00" * int(target_rate * 0.18) * target_width * target_channels
     output = io.BytesIO()
     with wave.open(output, "wb") as joined:
         joined.setnchannels(target_channels)
@@ -1000,67 +1217,247 @@ async def sonex_clone_speech(
     text: str = Form(..., min_length=1, max_length=5000),
     voice_id: str = Form(..., min_length=1, max_length=120),
     speed: float = Form(1.0, ge=0.5, le=2.0),
+    expressiveness: float = Form(0.78, ge=0.0, le=1.0),
     pronunciation_rules: str = Form("", max_length=4000),
+    toddler_articulation: str = Form("false"),
+    engine: str = Form("auto"),
+    reference_text: str = Form("", max_length=3000),
+    reference_audio: UploadFile | None = File(None),
     _: None = Depends(require_voiceclone_access),
 ) -> dict:
-    require_persistent_voice_storage()
+    chosen_id = voice_id.strip()
+    curated = get_curated_voice_preset(chosen_id)
+    articulation_on = toddler_articulation.strip().lower() == "true"
+    eff_speed = max(0.5, min(2.0, float(speed)))
+    eff_expr = max(0.0, min(1.0, float(expressiveness)))
+
     spoken_text, pronunciation_rules_applied = apply_pronunciation_rules(text.strip(), pronunciation_rules)
     spoken_text = prepare_voiceclone_text(spoken_text)
+    if articulation_on or (curated and "toddler" in (curated.get("age_category") or "")):
+        spoken_text = format_toddler_hindi(
+            spoken_text,
+            preset_id=chosen_id,
+            articulation_enabled=articulation_on,
+        )
     if not spoken_text:
         raise HTTPException(status_code=400, detail="Narration text is empty after pronunciation processing.")
 
-    # Keep the narration in one provider request to preserve the same cloned voice and
-    # avoid audible joins. Text is normalized above: hidden Unicode controls and
-    # formatting-only line breaks are removed before the provider sees the script.
-    payload = {
-        "text": spoken_text,
-        "voice_id": voice_id.strip(),
-        "speed": speed,
-        "output_format": "wav",
-        "sample_rate": 24000,
-    }
-    try:
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            response = await client.post(
-                "https://api.sonexlabs.com/v1/speech",
-                headers=_sonex_headers(),
-                json=payload,
-            )
-        if response.status_code >= 400:
-            detail = "Sonex speech generation failed."
-            try:
-                detail = response.json().get("detail") or response.json().get("message") or detail
-            except Exception:
-                pass
-            raise HTTPException(status_code=502, detail=f"Sonex speech failed ({response.status_code}): {str(detail)[:240]}")
-        if response.headers.get("X-Voice-Fallback", "").lower() == "true":
-            raise HTTPException(status_code=502, detail="Sonex did not recognize the saved voice ID and used its default voice. Your clone was not used; please check the saved voice profile.")
+    voice_clone_api_url = os.getenv("VOICE_CLONE_API_URL", "").strip()
+    voice_clone_space_id = os.getenv("VOICE_CLONE_SPACE_ID", "").strip()
+    sonex_key = os.getenv("SONEX_API_KEY", "").strip()
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    req_engine = (engine or "auto").strip().lower()
 
-        audio_bytes = response.content
-        try:
-            with wave.open(io.BytesIO(audio_bytes), "rb") as generated:
-                if generated.getcomptype() != "NONE" or generated.getnframes() == 0:
-                    raise ValueError("Sonex returned an empty or compressed WAV response.")
-                audio_duration = generated.getnframes() / generated.getframerate()
-        except (wave.Error, EOFError) as exc:
-            raise HTTPException(status_code=502, detail="Sonex did not return a valid WAV audio file. No altered audio was returned.") from exc
+    ref_upload_bytes = await reference_audio.read() if reference_audio is not None else b""
+    if ref_upload_bytes and len(ref_upload_bytes) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Uploaded reference audio must be 20 MB or smaller.")
 
-        return {
-            "audio_data": base64.b64encode(audio_bytes).decode("ascii"),
-            "mime_type": "audio/wav",
-            "provider": "Sonex Labs Pāṇini",
-            "voice_id": voice_id.strip(),
-            "characters_billed": response.headers.get("X-Chars-Billed"),
-            "voice_fallback": False,
-            "pronunciation_rules_applied": pronunciation_rules_applied,
-            "segments_processed": 1,
-            "audio_duration_seconds": round(audio_duration, 2),
-            "pronunciation_rules_note": "The complete narration was generated in one Sonex request using your selected cloned voice. No separate audio segments were stitched or converted.",
+    errors: list[str] = []
+    # 1. Try zero-shot GPU HTTP API or Hugging Face Space (IndicF5 / Qwen3-TTS / Chatterbox) when configured
+    if req_engine in ("auto", "api_url", "hf_space") and (voice_clone_api_url or voice_clone_space_id):
+        if curated is not None or ref_upload_bytes:
+            with tempfile.TemporaryDirectory(prefix="sanatan_vc_req_") as tmp_dir:
+                tmp_path = Path(tmp_dir)
+                ref_path: Path | None = None
+                eff_ref_text = reference_text.strip()
+                if ref_upload_bytes:
+                    suffix = Path((reference_audio.filename if reference_audio else "") or "ref.wav").suffix or ".wav"
+                    ref_path = tmp_path / f"upload{suffix}"
+                    ref_path.write_bytes(ref_upload_bytes)
+                elif curated is not None:
+                    ref_path = await asyncio.to_thread(_download_or_resolve_ref_audio, curated, tmp_path)
+                    if not eff_ref_text:
+                        eff_ref_text = curated.get("reference_text") or ""
+
+                if ref_path is not None and req_engine in ("auto", "api_url") and voice_clone_api_url:
+                    try:
+                        audio_bytes, mime_type, provider_name = await asyncio.to_thread(
+                            synthesize_via_voice_clone_api_url,
+                            api_url=voice_clone_api_url,
+                            text=spoken_text,
+                            ref_audio_path=ref_path,
+                            ref_text=eff_ref_text,
+                            speed=eff_speed,
+                            expressiveness=eff_expr,
+                            preset_id=chosen_id if curated else "",
+                            toddler_articulation=articulation_on,
+                        )
+                        b64_out = base64.b64encode(audio_bytes).decode("ascii")
+                        schedule_drive_base64_upload(
+                            engine,
+                            b64_data=b64_out,
+                            file_name=f"voice_{chosen_id}_{uuid4().hex[:6]}.wav",
+                            mime_type=mime_type,
+                            source_studio="voiceclone",
+                            asset_type="audio",
+                            metadata={"provider": provider_name, "voice_id": chosen_id},
+                        )
+                        return {
+                            "audio_data": b64_out,
+                            "mime_type": mime_type,
+                            "provider": provider_name,
+                            "voice_id": chosen_id,
+                            "formatted_text": spoken_text,
+                            "voice_fallback": False,
+                            "pronunciation_rules_applied": pronunciation_rules_applied,
+                            "toddler_articulation": articulation_on,
+                            "audio_duration_seconds": _read_wav_duration_seconds(audio_bytes),
+                            "pronunciation_rules_note": "Generated with zero-shot Hindi cloning (formant-preserving, zero robotic pitch shift).",
+                        }
+                    except Exception as exc:
+                        errors.append(f"VOICE_CLONE_API_URL: {exc}")
+
+                if req_engine in ("auto", "hf_space") and voice_clone_space_id and (ref_path is not None or curated is not None):
+                    try:
+                        audio_bytes, mime_type, provider_name = await asyncio.to_thread(
+                            synthesize_via_voice_clone_space,
+                            space_id=voice_clone_space_id,
+                            text=spoken_text,
+                            ref_audio_path=ref_path,
+                            ref_text=eff_ref_text,
+                            speed=eff_speed,
+                            expressiveness=eff_expr,
+                            preset_id=chosen_id if curated else "",
+                            toddler_articulation=articulation_on,
+                        )
+                        b64_out = base64.b64encode(audio_bytes).decode("ascii")
+                        schedule_drive_base64_upload(
+                            engine,
+                            b64_data=b64_out,
+                            file_name=f"voice_{chosen_id}_{uuid4().hex[:6]}.wav",
+                            mime_type=mime_type,
+                            source_studio="voiceclone",
+                            asset_type="audio",
+                            metadata={"provider": provider_name, "voice_id": chosen_id},
+                        )
+                        return {
+                            "audio_data": b64_out,
+                            "mime_type": mime_type,
+                            "provider": provider_name,
+                            "voice_id": chosen_id,
+                            "formatted_text": spoken_text,
+                            "voice_fallback": False,
+                            "pronunciation_rules_applied": pronunciation_rules_applied,
+                            "toddler_articulation": articulation_on,
+                            "audio_duration_seconds": _read_wav_duration_seconds(audio_bytes),
+                            "pronunciation_rules_note": "Generated via Hugging Face ZeroGPU Hindi Voice Cloning (zero pitch-shift distortion).",
+                        }
+                    except Exception as exc:
+                        errors.append(f"VOICE_CLONE_SPACE_ID: {exc}")
+
+    # 2. Sonex Labs Pāṇini (custom saved clone ID OR mapped curated Sonex voice ID)
+    sonex_voice_id = (curated.get("sonex_voice_id") if curated else chosen_id) or ""
+    if req_engine in ("auto", "sonex") and sonex_key and sonex_voice_id and sonex_voice_id != "custom_upload":
+        if not curated:
+            require_persistent_voice_storage()
+        payload = {
+            "text": spoken_text,
+            "voice_id": sonex_voice_id.strip(),
+            "speed": eff_speed,
+            "output_format": "wav",
+            "sample_rate": 24000,
         }
-    except HTTPException:
-        raise
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=503, detail="Sonex speech service is unavailable. Please try again later.") from exc
+        try:
+            async with httpx.AsyncClient(timeout=180.0) as client:
+                response = await client.post(
+                    "https://api.sonexlabs.com/v1/speech",
+                    headers=_sonex_headers(),
+                    json=payload,
+                )
+            if response.status_code >= 400:
+                detail = "Sonex speech generation failed."
+                try:
+                    detail = response.json().get("detail") or response.json().get("message") or detail
+                except Exception:
+                    pass
+                raise HTTPException(status_code=502, detail=f"Sonex speech failed ({response.status_code}): {str(detail)[:240]}")
+            if response.headers.get("X-Voice-Fallback", "").lower() == "true":
+                raise HTTPException(status_code=502, detail="Sonex did not recognize the saved voice ID and used its default voice. Your clone was not used; please check the saved voice profile.")
+
+            audio_bytes = response.content
+            try:
+                with wave.open(io.BytesIO(audio_bytes), "rb") as generated:
+                    if generated.getcomptype() != "NONE" or generated.getnframes() == 0:
+                        raise ValueError("Sonex returned an empty or compressed WAV response.")
+                    audio_duration = generated.getnframes() / generated.getframerate()
+            except (wave.Error, EOFError) as exc:
+                raise HTTPException(status_code=502, detail="Sonex did not return a valid WAV audio file. No altered audio was returned.") from exc
+
+            b64_out = base64.b64encode(audio_bytes).decode("ascii")
+            schedule_drive_base64_upload(
+                engine,
+                b64_data=b64_out,
+                file_name=f"sonex_{chosen_id}_{uuid4().hex[:6]}.wav",
+                mime_type="audio/wav",
+                source_studio="voiceclone",
+                asset_type="audio",
+                metadata={"provider": "Sonex Labs Pāṇini", "voice_id": sonex_voice_id.strip()},
+            )
+            return {
+                "audio_data": b64_out,
+                "mime_type": "audio/wav",
+                "provider": "Sonex Labs Pāṇini",
+                "voice_id": sonex_voice_id.strip(),
+                "formatted_text": spoken_text,
+                "characters_billed": response.headers.get("X-Chars-Billed"),
+                "voice_fallback": False,
+                "pronunciation_rules_applied": pronunciation_rules_applied,
+                "toddler_articulation": articulation_on,
+                "segments_processed": 1,
+                "audio_duration_seconds": round(audio_duration, 2),
+                "pronunciation_rules_note": "The complete narration was generated in one Sonex request using your selected cloned voice. No separate audio segments were stitched or converted.",
+            }
+        except HTTPException:
+            if not curated:
+                raise
+            errors.append("Sonex fallback unavailable")
+        except httpx.HTTPError as exc:
+            if not curated:
+                raise HTTPException(status_code=503, detail="Sonex speech service is unavailable. Please try again later.") from exc
+            errors.append(f"Sonex HTTP error: {type(exc).__name__}")
+
+    # 3. Expressive Gemini Toddler Persona fallback for curated toddler presets (no pitch shift!)
+    if curated is not None and gemini_key:
+        try:
+            audio_bytes, mime_type, provider_name = await asyncio.to_thread(
+                synthesize_toddler_gemini_fallback,
+                text=spoken_text,
+                preset=curated,
+                speed=eff_speed,
+                expressiveness=eff_expr,
+            )
+            b64_out = base64.b64encode(audio_bytes).decode("ascii")
+            schedule_drive_base64_upload(
+                engine,
+                b64_data=b64_out,
+                file_name=f"toddler_{chosen_id}_{uuid4().hex[:6]}.wav",
+                mime_type=mime_type,
+                source_studio="voiceclone",
+                asset_type="audio",
+                metadata={"provider": provider_name, "voice_id": chosen_id},
+            )
+            return {
+                "audio_data": b64_out,
+                "mime_type": mime_type,
+                "provider": provider_name,
+                "voice_id": chosen_id,
+                "formatted_text": spoken_text,
+                "voice_fallback": bool(voice_clone_space_id or voice_clone_api_url or sonex_key),
+                "pronunciation_rules_applied": pronunciation_rules_applied,
+                "toddler_articulation": articulation_on,
+                "audio_duration_seconds": _read_wav_duration_seconds(audio_bytes),
+                "pronunciation_rules_note": "Synthesized via age-matched Gemini expressive toddler delivery with breath pauses (zero pitch-shift artifacts). Add reference.wav or VOICE_CLONE_SPACE_ID for true zero-shot cloning.",
+            }
+        except Exception as exc:
+            errors.append(f"Gemini fallback: {exc}")
+
+    if not curated:
+        require_persistent_voice_storage()
+        _sonex_headers()
+    raise HTTPException(
+        status_code=503,
+        detail="; ".join(errors)[:500] or "No voice cloning provider (VOICE_CLONE_SPACE_ID, VOICE_CLONE_API_URL, SONEX_API_KEY, or GEMINI_API_KEY) succeeded.",
+    )
 
 
 class VoiceoverRequest(BaseModel):
@@ -1071,6 +1468,10 @@ class VoiceoverRequest(BaseModel):
     pace: Literal["slow", "measured", "conversational", "brisk"] = "measured"
     emotion: Literal["warm", "devotional", "serious", "joyful", "dramatic", "gentle", "neutral"] = "warm"
     accent: Literal["Indian Hindi", "Neutral Hindi"] = "Indian Hindi"
+    preset_id: str = Field(default="", max_length=80)
+    speed: float = Field(default=1.0, ge=0.80, le=1.20)
+    expressiveness: float = Field(default=0.78, ge=0.0, le=1.0)
+    toddler_articulation: bool = Field(default=False)
 
 
 @app.post("/api/voiceover/gemini")
@@ -1078,6 +1479,30 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(status_code=503, detail="Gemini API key is not configured on the Studio backend.")
+    curated = get_curated_voice_preset(payload.preset_id) if payload.preset_id else None
+    raw_text = payload.text.strip()
+    if payload.toddler_articulation or (curated and "toddler" in (curated.get("age_category") or "")):
+        raw_text = format_toddler_hindi(
+            raw_text,
+            preset_id=payload.preset_id or "hindi_toddler_boy_3_4",
+            articulation_enabled=bool(payload.toddler_articulation),
+        )
+    if curated is not None:
+        audio_bytes, mime_type, provider_name = await asyncio.to_thread(
+            synthesize_toddler_gemini_fallback,
+            text=raw_text,
+            preset=curated,
+            speed=payload.speed,
+            expressiveness=payload.expressiveness,
+        )
+        return {
+            "mime_type": mime_type,
+            "audio_data": base64.b64encode(audio_bytes).decode("ascii"),
+            "provider": provider_name,
+            "model": os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip(),
+            "voice": curated["name"],
+            "formatted_text": raw_text,
+        }
     model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
     voice = payload.voice.strip()
     styles = {
@@ -1103,9 +1528,13 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         if payload.language in ("Hindi", "Hinglish")
         else "Speak in clear natural English with authentic pronunciation and connected phrasing."
     )
+    speed_note = (
+        " slightly relaxed unhurried pace," if payload.speed <= 0.9
+        else (" slightly brisk energetic pace," if payload.speed >= 1.1 else "")
+    )
     style = (
         f"{language_direction} Use a human-sounding voice performance: {styles[payload.delivery_style]}, "
-        f"{paces[payload.pace]}, {emotions[payload.emotion]}. Keep the narration smooth and continuous, "
+        f"{paces[payload.pace]},{speed_note} {emotions[payload.emotion]}. Keep the narration smooth and continuous, "
         "with brief pauses only at commas and clear sentence endings; avoid repeated stop-start delivery, "
         "unnatural gaps, clipped word endings, breathy fragments, flat monotone, robotic cadence, "
         "exaggerated theatricality, and rushed syllables. Maintain consistent volume and speaking distance. "
@@ -1114,7 +1543,7 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
     request_body = {
         "model": model,
         "input": [{"type": "user_input", "content": [{
-            "type": "text", "text": payload.text.strip(),
+            "type": "text", "text": raw_text,
             "annotations": [{"type": "speech_metadata", "style": style}]
         }]}],
         "response_format": {"type": "audio"},
@@ -1139,6 +1568,15 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
             audio_b64 = data["output_audio"].get("data")
         if not audio_b64:
             raise ValueError("Gemini returned no audio data.")
+        schedule_drive_base64_upload(
+            engine,
+            b64_data=audio_b64,
+            file_name=f"voiceover_{voice}_{uuid4().hex[:6]}.wav",
+            mime_type="audio/wav",
+            source_studio="voiceover",
+            asset_type="audio",
+            metadata={"provider": "Gemini TTS", "voice": voice, "language": payload.language},
+        )
         return {"mime_type": "audio/wav", "audio_data": audio_b64,
                 "provider": "Gemini TTS", "model": model, "voice": voice}
     except httpx.HTTPStatusError as exc:
@@ -1160,16 +1598,53 @@ async def generate_project_voiceover(project_id: str, payload: VoiceoverRequest)
         raise HTTPException(status_code=503, detail="Gemini API key is not configured on the Studio backend.")
     with engine.connect() as connection:
         project_row = connection.execute(
-            text("SELECT id FROM projects WHERE id = :project_id"),
+            text("SELECT id, title FROM projects WHERE id = :project_id"),
             {"project_id": project_id},
         ).mappings().first()
     if not project_row:
         raise HTTPException(status_code=404, detail="Project not found")
 
+    curated = get_curated_voice_preset(payload.preset_id) if payload.preset_id else None
+    raw_text = payload.text.strip()
+    if payload.toddler_articulation or (curated and "toddler" in (curated.get("age_category") or "")):
+        raw_text = format_toddler_hindi(
+            raw_text,
+            preset_id=payload.preset_id or "hindi_toddler_boy_3_4",
+            articulation_enabled=bool(payload.toddler_articulation),
+        )
+    if curated is not None:
+        audio_bytes, mime_type, provider_name = await asyncio.to_thread(
+            synthesize_toddler_gemini_fallback,
+            text=raw_text,
+            preset=curated,
+            speed=payload.speed,
+            expressiveness=payload.expressiveness,
+        )
+        b64_out = base64.b64encode(audio_bytes).decode("ascii")
+        schedule_drive_base64_upload(
+            engine,
+            b64_data=b64_out,
+            file_name=f"voiceover_{curated['id']}_{uuid4().hex[:6]}.wav",
+            mime_type=mime_type,
+            source_studio="projects",
+            asset_type="audio",
+            project_id=project_id,
+            project_title=project_row.get("title"),
+            metadata={"provider": provider_name, "voice": curated["name"]},
+        )
+        return {
+            "project_id": project_id,
+            "mime_type": mime_type,
+            "audio_data": b64_out,
+            "provider": provider_name,
+            "model": os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip(),
+            "voice": curated["name"],
+        }
+
     model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
     voice = payload.voice.strip()
     style = (
-        "Speak in natural Hindi with a warm, emotionally expressive, dignified Indian male "
+        "Speak in natural Hindi with a warm, emotionally expressive Indian "
         "documentary narrator delivery. Clear pronunciation, measured pace, gentle gravitas, "
         "and natural pauses. Do not sing."
         if payload.language in ("Hindi", "Hinglish")
@@ -1181,7 +1656,7 @@ async def generate_project_voiceover(project_id: str, payload: VoiceoverRequest)
             "type": "user_input",
             "content": [{
                 "type": "text",
-                "text": payload.text.strip(),
+                "text": raw_text,
                 "annotations": [{"type": "speech_metadata", "style": style}],
             }],
         }],
@@ -1223,6 +1698,18 @@ async def generate_project_voiceover(project_id: str, payload: VoiceoverRequest)
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=502, detail=f"Voiceover response could not be processed: {type(exc).__name__}.") from exc
 
+    schedule_drive_base64_upload(
+        engine,
+        b64_data=audio_b64,
+        file_name=f"voiceover_{voice}_{uuid4().hex[:6]}.wav",
+        mime_type="audio/wav",
+        source_studio="projects",
+        asset_type="audio",
+        project_id=project_id,
+        project_title=project_row.get("title"),
+        metadata={"provider": "Gemini TTS", "voice": voice},
+    )
+
     return {
         "project_id": project_id,
         "mime_type": "audio/wav",
@@ -1238,11 +1725,13 @@ async def generate_project_voiceover(project_id: str, payload: VoiceoverRequest)
 # ACESTEP_SPACE_ID and ACESTEP_API_BASE_URL remain optional explicit overrides; no paid fallback is used.
 import urllib.error
 from urllib.parse import urlsplit, urlencode, parse_qsl
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from .songs_studio import (
     acestep_config as _acestep_config,
     compose_song_prompt,
     delete_voice_preset,
+    detect_audio_media_type,
+    get_hf_song_audio_file,
     get_hf_songs_status,
     get_hf_tokens_status,
     get_voice_preset_audio_path,
@@ -1369,15 +1858,15 @@ async def create_song_voice_preset(request: Request) -> dict:
 
 @app.get("/api/songs/voice-presets/{preset_id}/audio")
 async def get_song_voice_preset_audio(preset_id: str) -> Response:
-    """Stream saved custom singer reference audio for preview playback."""
+    """Stream saved custom singer reference audio via FileResponse."""
     if not re.fullmatch(r"[A-Za-z0-9._:-]{1,120}", preset_id):
         raise HTTPException(status_code=400, detail="Invalid voice preset ID.")
-    audio_result = await asyncio.to_thread(read_voice_preset_audio, preset_id)
-    if audio_result is None:
+    audio_path = await asyncio.to_thread(get_voice_preset_audio_path, preset_id)
+    if audio_path is None or not audio_path.is_file():
         raise HTTPException(status_code=404, detail="Saved singer voice preset was not found.")
-    audio_bytes, media_type = audio_result
-    return Response(
-        content=audio_bytes,
+    media_type = detect_audio_media_type(audio_path, fallback_format=audio_path.suffix.lstrip(".") or "mp3")
+    return FileResponse(
+        str(audio_path),
         media_type=media_type,
         headers={"Content-Disposition": "inline", "Cache-Control": "no-store"},
     )
@@ -1492,6 +1981,7 @@ async def create_song_generation(payload: SongGenerationRequest) -> dict:
                 ref_audio=payload.ref_audio,
                 audio_format=payload.audio_format,
                 seed=payload.seed,
+                async_submit=True,
             )
         except urllib.error.HTTPError as exc:
             detail = "ACE-Step Space queue is full. Please try again later." if exc.code == 429 else (
@@ -1544,6 +2034,20 @@ async def get_song_generation(job_id: str) -> dict:
         job_state = await asyncio.to_thread(poll_hf_song_job, job_id)
         if job_state is None:
             raise HTTPException(status_code=404, detail="Song job not found. Please submit the song again.")
+        if job_state.get("status") == "succeeded" and _mark_job_drive_autosave_once(f"song:{job_id}"):
+            audio_file = await asyncio.to_thread(get_hf_song_audio_file, job_id)
+            if audio_file is not None:
+                spath, smime = audio_file
+                schedule_drive_file_upload(
+                    engine,
+                    file_path=spath,
+                    file_name=f"song_{job_id[:12]}{spath.suffix or '.mp3'}",
+                    mime_type=smime,
+                    source_studio="songs",
+                    asset_type="audio",
+                    metadata={"engine": job_state.get("engine"), "model": job_state.get("model"), "duration_seconds": job_state.get("duration_seconds")},
+                    cleanup_after=False,
+                )
         return job_state
 
     try:
@@ -1598,12 +2102,15 @@ async def download_song_audio(job_id: str | None = None, path: str | None = None
     if job_id is not None:
         if not re.fullmatch(r"[A-Za-z0-9._:-]{1,120}", job_id):
             raise HTTPException(status_code=400, detail="Invalid song job ID.")
-        audio_result = await asyncio.to_thread(read_hf_song_audio, job_id)
-        if audio_result is None:
+        audio_file = await asyncio.to_thread(get_hf_song_audio_file, job_id)
+        if audio_file is None:
             raise HTTPException(status_code=404, detail="Generated song audio was not found.")
-        audio_bytes, media_type = audio_result
-        return Response(content=audio_bytes, media_type=media_type,
-                        headers={"Content-Disposition": "inline", "Cache-Control": "no-store"})
+        audio_path, media_type = audio_file
+        return FileResponse(
+            str(audio_path),
+            media_type=media_type,
+            headers={"Content-Disposition": "inline", "Cache-Control": "no-store"},
+        )
 
     if not path:
         raise HTTPException(status_code=400, detail="Provide either a song job_id or provider audio path.")
@@ -1629,3 +2136,146 @@ async def download_song_audio(job_id: str | None = None, path: str | None = None
         raise HTTPException(status_code=502, detail=f"Audio download failed (HTTP {exc.response.status_code}).") from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail="Audio download service is unavailable.") from exc
+
+
+# ---------------------- Google Drive 5 TB Auto-Save & Sync ----------------------
+from fastapi.responses import HTMLResponse, StreamingResponse
+
+
+@app.get("/api/drive/status")
+def drive_status(request: Request) -> dict:
+    return get_drive_status(engine, request)
+
+
+@app.get("/api/drive/auth/start")
+def drive_auth_start(request: Request, origin: str = "") -> dict:
+    redirect_uri = resolve_google_redirect_uri(request)
+    state = create_oauth_state(frontend_origin=origin)
+    try:
+        auth_url = build_google_auth_url(redirect_uri=redirect_uri, state=state)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"auth_url": auth_url, "redirect_uri": redirect_uri}
+
+
+@app.get("/api/drive/auth/callback")
+def google_drive_oauth_callback(request: Request, code: str = "", state: str = "", error: str = "") -> HTMLResponse:
+    if error:
+        return HTMLResponse(
+            f"<html><body style='font-family:sans-serif;background:#0b0b0d;color:#f5ebd6;padding:32px'>"
+            f"<h2>Google Drive connection cancelled</h2><p>{error}</p></body></html>",
+            status_code=400,
+        )
+    try:
+        state_data = verify_oauth_state(state)
+        redirect_uri = resolve_google_redirect_uri(request)
+        info = exchange_code_and_store_integration(engine, code=code, redirect_uri=redirect_uri)
+    except Exception as exc:
+        return HTMLResponse(
+            f"<html><body style='font-family:sans-serif;background:#0b0b0d;color:#f87171;padding:32px'>"
+            f"<h2>Google Drive connection failed</h2><p>{str(exc)[:300]}</p></body></html>",
+            status_code=400,
+        )
+    email = info.get("account_email") or "Google Account"
+    origin = state_data.get("origin") or "*"
+    safe_payload = json.dumps({"type": "sanatan-drive-connected", "connected": True, "account_email": email})
+    return HTMLResponse(
+        f"""<!DOCTYPE html>
+<html><body style="font-family:sans-serif;background:#0b0b0d;color:#f5ebd6;display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center;">
+<div style="max-width:440px;padding:28px;border:1px solid #d4af37;border-radius:14px;background:#16151a;">
+<h2 style="color:#f0c75e;margin-top:0;">Google Drive Connected</h2>
+<p>5 TB Auto-Save is now <strong>ON</strong> for <strong>{email}</strong>.</p>
+<p style="font-size:13px;color:#b8b2a6;">Folders created under <code>Sanatan AI Studio/</code>. You can close this tab and return to Studio.</p>
+</div>
+<script>
+try {{ if (window.opener) {{ window.opener.postMessage({safe_payload}, {json.dumps(origin)}); }} }} catch (e) {{}}
+setTimeout(function() {{ try {{ window.close(); }} catch (e) {{}} }}, 1400);
+</script>
+</body></html>"""
+    )
+
+
+@app.post("/api/drive/disconnect")
+def drive_disconnect() -> dict:
+    return disconnect_google_drive(engine)
+
+
+@app.get("/api/drive/assets")
+def drive_list_assets(source_studio: str | None = None, project_id: str | None = None, limit: int = 100) -> dict:
+    return {"assets": list_media_assets(engine, source_studio=source_studio, project_id=project_id, limit=limit)}
+
+
+@app.get("/api/drive/assets/{asset_id}/stream")
+async def drive_stream_asset(asset_id: str):
+    asset = get_media_asset_by_id(engine, asset_id)
+    if not asset or not asset.get("drive_file_id"):
+        raise HTTPException(status_code=404, detail="Synced Google Drive asset not found.")
+    try:
+        access_token = await asyncio.to_thread(get_valid_access_token, engine)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    drive_url = f"{GOOGLE_DRIVE_FILES_URL}/{asset['drive_file_id']}?alt=media"
+    client = httpx.AsyncClient(timeout=120.0)
+    req = client.build_request("GET", drive_url, headers={"Authorization": f"Bearer {access_token}"})
+    resp = await client.send(req, stream=True)
+    if resp.status_code >= 400:
+        await resp.aclose()
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"Google Drive download failed (HTTP {resp.status_code}).")
+
+    async def _iter_stream():
+        try:
+            async for chunk in resp.aiter_bytes(chunk_size=65536):
+                yield chunk
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        _iter_stream(),
+        media_type=asset.get("mime_type") or "application/octet-stream",
+        headers={"Content-Disposition": "inline", "Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/drive/upload")
+async def drive_upload_multipart(
+    file: UploadFile = File(...),
+    source_studio: str = Form("projects"),
+    asset_type: str = Form("video"),
+    project_id: str = Form(""),
+    file_name: str = Form(""),
+) -> dict:
+    if not is_drive_connected(engine):
+        raise HTTPException(status_code=400, detail="Google Drive is not connected yet.")
+    suffix = Path(file.filename or "export.mp4").suffix or ".bin"
+    tmp = tempfile.NamedTemporaryFile(prefix="sanatan_drv_up_", suffix=suffix, delete=False)
+    tmp_path = Path(tmp.name)
+    try:
+        while True:
+            chunk = await file.read(1_048_576)
+            if not chunk:
+                break
+            tmp.write(chunk)
+        tmp.close()
+        record = await asyncio.to_thread(
+            upload_file_to_drive_resumable,
+            engine,
+            file_path=tmp_path,
+            file_name=file_name.strip() or file.filename or f"export{suffix}",
+            mime_type=file.content_type or "application/octet-stream",
+            source_studio=source_studio,
+            asset_type=asset_type,
+            project_id=project_id.strip() or None,
+            project_title=_lookup_project_title(project_id.strip() or None),
+            cleanup_after=True,
+        )
+        return {"asset": record, "saved": True}
+    except Exception as exc:
+        try:
+            tmp.close()
+        except Exception:
+            pass
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=502, detail=f"Google Drive upload failed: {str(exc)[:300]}") from exc

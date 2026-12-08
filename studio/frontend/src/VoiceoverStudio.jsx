@@ -1,337 +1,1035 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
-import { studioFetch } from "./studioApi.js";
+import {
+  CURATED_TODDLER_PRESETS,
+  VOICE_AGE_CATEGORIES,
+  exportMediaFile,
+  mediaFileStamp,
+  safeParseJson,
+  studioFetch,
+  unicodeSafeSlug,
+} from "./studioApi.js";
 import { SecureStorage } from "@aparajita/capacitor-secure-storage";
 import { Filesystem, Directory } from "@capacitor/filesystem";
 import { Share } from "@capacitor/share";
-import { AudioLines, Download, LoaderCircle, Mic2, ShieldCheck, Sparkles, Trash2, Volume2, Play, Square } from "lucide-react";
+import {
+  AudioLines,
+  Download,
+  LoaderCircle,
+  Mic2,
+  Play,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Volume2,
+} from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+
 function audioFileSlug(value, fallback = "sanatan-voiceover") {
-  return String(value || "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 64) || fallback;
+  return unicodeSafeSlug(value, fallback);
 }
+
 function audioFileStamp() {
-  const d=new Date();
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}-${String(d.getMinutes()).padStart(2,"0")}-${String(d.getSeconds()).padStart(2,"0")}`;
+  return mediaFileStamp();
 }
+
 const voices = [
-  ["Zephyr","Bright · clear"],["Puck","Upbeat · lively"],["Charon","Informative · deep"],["Kore","Firm · confident"],
-  ["Fenrir","Excitable · energetic"],["Leda","Youthful · warm"],["Orus","Firm · steady"],["Aoede","Breezy · expressive"],
-  ["Callirrhoe","Easy-going · natural"],["Autonoe","Bright · gentle"],["Enceladus","Breathy · soft"],["Iapetus","Clear · measured"],
-  ["Umbriel","Easy-going · calm"],["Algieba","Smooth · rich"],["Despina","Smooth · friendly"],["Erinome","Clear · gentle"],
-  ["Algenib","Gravelly · textured"],["Rasalgethi","Informative · mature"],["Laomedeia","Upbeat · warm"],["Achernar","Soft · clear"],
-  ["Alnilam","Firm · resonant"],["Schedar","Even · composed"],["Gacrux","Mature · warm"],["Pulcherrima","Forward · bright"],
-  ["Achird","Friendly · natural"],["Zubenelgenubi","Casual · relaxed"],["Vindemiatrix","Gentle · melodic"],["Sadachbia","Lively · expressive"],
-  ["Sadaltager","Knowledgeable · calm"],["Sulafat","Warm · smooth"]
+  ["Zephyr", "Bright · clear"], ["Puck", "Upbeat · lively"], ["Charon", "Informative · deep"], ["Kore", "Firm · confident"],
+  ["Fenrir", "Excitable · energetic"], ["Leda", "Youthful · warm"], ["Orus", "Firm · steady"], ["Aoede", "Breezy · expressive"],
+  ["Callirrhoe", "Easy-going · natural"], ["Autonoe", "Bright · gentle"], ["Enceladus", "Breathy · soft"], ["Iapetus", "Clear · measured"],
+  ["Umbriel", "Easy-going · calm"], ["Algieba", "Smooth · rich"], ["Despina", "Smooth · friendly"], ["Erinome", "Clear · gentle"],
+  ["Algenib", "Gravelly · textured"], ["Rasalgethi", "Informative · mature"], ["Laomedeia", "Upbeat · warm"], ["Achernar", "Soft · clear"],
+  ["Alnilam", "Firm · resonant"], ["Schedar", "Even · composed"], ["Gacrux", "Mature · warm"], ["Pulcherrima", "Forward · bright"],
+  ["Achird", "Friendly · natural"], ["Zubenelgenubi", "Casual · relaxed"], ["Vindemiatrix", "Gentle · melodic"], ["Sadachbia", "Lively · expressive"],
+  ["Sadaltager", "Knowledgeable · calm"], ["Sulafat", "Warm · smooth"],
+];
+
+const MALE_VOICE_NAMES = [
+  "Achird", "Algenib", "Algieba", "Alnilam", "Charon", "Enceladus", "Fenrir", "Iapetus",
+  "Orus", "Puck", "Rasalgethi", "Sadachbia", "Sadaltager", "Schedar", "Umbriel", "Zubenelgenubi",
+];
+const FEMALE_VOICE_NAMES = [
+  "Achernar", "Aoede", "Autonoe", "Callirrhoe", "Despina", "Erinome", "Gacrux",
+  "Kore", "Laomedeia", "Leda", "Pulcherrima", "Sulafat", "Vindemiatrix", "Zephyr",
 ];
 
 export default function VoiceoverStudio() {
-  const [textValue,setTextValue]=useState("");
-  const [language,setLanguage]=useState("Hindi");
-  const [gender,setGender]=useState("Male");
-  const [voice,setVoice]=useState("Charon");
-  const [delivery,setDelivery]=useState("documentary");
-  const [pace,setPace]=useState("measured");
-  const [emotion,setEmotion]=useState("warm");
-  const [accent,setAccent]=useState("Indian Hindi");
-  const [audioUrl,setAudioUrl]=useState("");
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState("");
-  const [message,setMessage]=useState("");
-  const [voicePreviewBusy,setVoicePreviewBusy]=useState(false);
-  const [voicePreviewUrl,setVoicePreviewUrl]=useState("");
-  const [voicePreviewName,setVoicePreviewName]=useState("");
-  const [cloneFile,setCloneFile]=useState(null);
-  const [cloneTranscript,setCloneTranscript]=useState("");
-  const [cloneText,setCloneText]=useState("");
-  const [clonePronunciationRules,setClonePronunciationRules]=useState("");
-  const [pronunciationPreview,setPronunciationPreview]=useState(null);
-  const [pronunciationPreviewBusy,setPronunciationPreviewBusy]=useState(false);
-  const [cloneSpeed,setCloneSpeed]=useState("0.95");
-  const [cloneConsent,setCloneConsent]=useState(false);
-  const [cloneBusy,setCloneBusy]=useState(false);
-  const [cloneError,setCloneError]=useState("");
-  const [cloneMessage,setCloneMessage]=useState("");
-  const [cloneAudioUrl,setCloneAudioUrl]=useState("");
-  const [cloneAudioBase64,setCloneAudioBase64]=useState("");
-  const [cloneAudioMime,setCloneAudioMime]=useState("audio/wav");
-  const [cloneVoiceId,setCloneVoiceId]=useState("");
-  const [cloneVoices,setCloneVoices]=useState([]);
-  const [cloneVoiceName,setCloneVoiceName]=useState("My Sanatan Voice");
-  const [cloneProfileLoading,setCloneProfileLoading]=useState(false);
-  const [cloneDeleteBusy,setCloneDeleteBusy]=useState(false);
-  const [accessToken,setAccessToken]=useState("");
-  const [accessInput,setAccessInput]=useState("");
-  const [accessUnlocked,setAccessUnlocked]=useState(false);
-  const [accessStorageReady,setAccessStorageReady]=useState(false);
+  const [textValue, setTextValue] = useState("");
+  const [language, setLanguage] = useState("Hindi");
+  const [ageCategory, setAgeCategory] = useState("adult_male");
+  const [gender, setGender] = useState("Male");
+  const [voice, setVoice] = useState("Charon");
+  const [delivery, setDelivery] = useState("documentary");
+  const [pace, setPace] = useState("measured");
+  const [emotion, setEmotion] = useState("warm");
+  const [accent, setAccent] = useState("Indian Hindi");
+  const [audioUrl, setAudioUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [voicePreviewBusy, setVoicePreviewBusy] = useState(false);
+  const [voicePreviewUrl, setVoicePreviewUrl] = useState("");
+  const [voicePreviewName, setVoicePreviewName] = useState("");
 
-  useEffect(()=>{
-    let active=true;
-    (async()=>{
-      try{
-        let saved=Capacitor.isNativePlatform()?await SecureStorage.getItem("sanatan_voice_access_token"):localStorage.getItem("sanatan_voice_access_token");
-        if(!saved){const legacy=sessionStorage.getItem("sanatan_voice_access_token");if(legacy){saved=legacy;if(Capacitor.isNativePlatform())await SecureStorage.setItem("sanatan_voice_access_token",legacy);else localStorage.setItem("sanatan_voice_access_token",legacy);}}
-        if(active&&saved){setAccessInput(saved);setAccessToken(saved);}
-      }catch(error){if(active)setCloneError("Could not read the saved secure access key. Please enter it once again.");}
-      finally{if(active)setAccessStorageReady(true);}
-    })();
-    return ()=>{active=false;};
-  },[]);
+  // Phase 3: Expressive Hindi Voice Cloning & Curated Toddler Profiles
+  const [curatedPresets, setCuratedPresets] = useState(CURATED_TODDLER_PRESETS);
+  const [selectedCuratedPresetId, setSelectedCuratedPresetId] = useState("");
+  const [cloneFile, setCloneFile] = useState(null);
+  const [cloneText, setCloneText] = useState("");
+  const [clonePronunciationRules, setClonePronunciationRules] = useState("");
+  const [pronunciationPreview, setPronunciationPreview] = useState(null);
+  const [pronunciationPreviewBusy, setPronunciationPreviewBusy] = useState(false);
+  const [cloneSpeed, setCloneSpeed] = useState("1.00");
+  const [cloneExpressiveness, setCloneExpressiveness] = useState("0.78");
+  const [toddlerArticulation, setToddlerArticulation] = useState(false);
+  const [cloneEngine, setCloneEngine] = useState("auto");
+  const [cloneConsent, setCloneConsent] = useState(false);
+  const [cloneBusy, setCloneBusy] = useState(false);
+  const [cloneError, setCloneError] = useState("");
+  const [cloneMessage, setCloneMessage] = useState("");
+  const [cloneAudioUrl, setCloneAudioUrl] = useState("");
+  const [cloneAudioBase64, setCloneAudioBase64] = useState("");
+  const [cloneAudioMime, setCloneAudioMime] = useState("audio/wav");
+  const [cloneVoiceId, setCloneVoiceId] = useState("");
+  const [cloneVoices, setCloneVoices] = useState([]);
+  const [cloneVoiceName, setCloneVoiceName] = useState("My Sanatan Voice");
+  const [cloneProfileLoading, setCloneProfileLoading] = useState(false);
+  const [cloneDeleteBusy, setCloneDeleteBusy] = useState(false);
+  const [cloneStatusInfo, setCloneStatusInfo] = useState(null);
+  const [accessToken, setAccessToken] = useState("");
+  const [accessInput, setAccessInput] = useState("");
+  const [accessUnlocked, setAccessUnlocked] = useState(false);
+  const [accessStorageReady, setAccessStorageReady] = useState(false);
 
-  useEffect(()=>{
-    let active=true;
-    if(!accessStorageReady)return ()=>{active=false;};
-    if(!accessToken){setCloneProfileLoading(false);setAccessUnlocked(false);return ()=>{active=false;};}
-    setCloneProfileLoading(true);
-    const controller=new AbortController();
-    const timeout=setTimeout(()=>controller.abort(),20000);
-    fetch(API+"/api/voiceclone/profiles",{headers:{"X-Studio-Access-Token":accessToken},signal:controller.signal})
-      .then(async response=>{
-        let data={};
-        try{data=await response.json();}catch{throw new Error("Studio server returned an unreadable response. Please retry.");}
-        if(!response.ok)throw new Error(data.detail||"Could not load saved voice profile.");
-        if(active)setAccessUnlocked(true);
-        if(active&&data.storage_ready===false)setCloneError("Persistent database is not connected in Render yet. Connect PostgreSQL before creating or saving your voice clone.");
-        if(active&&Array.isArray(data.voices)&&data.voices.length){
-          setCloneVoices(data.voices);
-          setCloneVoiceId(data.voices[0].id);
-          setCloneVoiceName(data.voices[0].name||"My Sanatan Voice");
-          setCloneMessage(data.voices.length+" saved voice profile(s) ready. Choose one or upload another voice to add it.");
-        }
-        if(active&&(!Array.isArray(data.voices)||!data.voices.length)&&data.storage_ready===true)setCloneMessage("No saved voice profile yet. Upload a voice sample to create one.");
-      })
-      .catch(error=>{if(active){setAccessUnlocked(false);setCloneError(error.name==="AbortError"?"Studio server did not respond within 20 seconds. Check Render service status and try again.":(error.message||"Could not load saved voice profile."));}})
-      .finally(()=>{clearTimeout(timeout);if(active)setCloneProfileLoading(false);});
-    return ()=>{active=false;};
-  },[accessToken,accessStorageReady]);
+  const cloneAudioObjectUrlRef = useRef("");
 
-  async function unlockVoiceStudio(){
-    const value=accessInput.trim();
-    if(!value)return;
-    try{
-      if(Capacitor.isNativePlatform())await SecureStorage.setItem("sanatan_voice_access_token",value);
-      else localStorage.setItem("sanatan_voice_access_token",value);
-      sessionStorage.removeItem("sanatan_voice_access_token");
-      setCloneError("");setCloneMessage("");setCloneProfileLoading(true);setAccessToken(value);
-    }catch(error){setCloneError("Secure storage could not save the key. Please try again.");}
-  }
-
-  async function deleteSelectedClone(){
-    if(!cloneVoiceId||cloneDeleteBusy)return;
-    const selected=cloneVoices.find(item=>item.id===cloneVoiceId);
-    if(!selected)return;
-    if(!window.confirm(`“${selected.name}” ko Sonex account aur Studio dono se permanently delete kar dein? Isse undo nahi kiya ja sakta.`))return;
-    setCloneDeleteBusy(true);setCloneError("");setCloneMessage("");
-    try{
-      const response=await fetch(API+`/api/voiceclone/profiles/${encodeURIComponent(cloneVoiceId)}`,{method:"DELETE",headers:{"X-Studio-Access-Token":accessToken}});
-      const data=await response.json();
-      if(!response.ok)throw new Error(data.detail||"Could not delete saved voice.");
-      const remaining=cloneVoices.filter(item=>item.id!==cloneVoiceId);
-      setCloneVoices(remaining);
-      setCloneVoiceId(remaining[0]?.id||"");
-      setCloneVoiceName(remaining[0]?.name||"My Sanatan Voice");
-      setCloneFile(null);
-      setCloneMessage(data.message||"Voice permanently deleted from Sonex and removed from Studio.");
-    }catch(error){setCloneError(error.message||"Could not delete saved voice.");}
-    finally{setCloneDeleteBusy(false);}
-  }
-  async function previewPronunciation(){
-    if(!cloneText.trim())return;
-    setPronunciationPreviewBusy(true);setCloneError("");setPronunciationPreview(null);
-    try{
-      const response=await fetch(API+"/api/voiceclone/pronunciation-preview",{
-        method:"POST",
-        headers:{"Content-Type":"application/json","X-Studio-Access-Token":accessToken},
-        body:JSON.stringify({text:cloneText,pronunciation_rules:clonePronunciationRules})
-      });
-      const data=await response.json();
-      if(!response.ok)throw new Error(data.detail||"Could not preview pronunciation rules.");
-      setPronunciationPreview(data);
-    }catch(error){setCloneError(error.message||"Could not preview pronunciation rules.");}
-    finally{setPronunciationPreviewBusy(false);}
-  }
-  async function generateClone(){
-    if(!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile))return;
-    setCloneBusy(true);setCloneError("");setCloneMessage("");setCloneAudioUrl("");setCloneAudioBase64("");
-    try{
-      let voiceId=cloneVoiceId;
-      if(cloneFile){
-        const cloneBody=new FormData();
-        cloneBody.append("reference_audio",cloneFile);
-        cloneBody.append("name",cloneVoiceName.trim()||"My Sanatan Voice");
-        cloneBody.append("consent","true");
-        const cloneResponse=await fetch(API+"/api/voiceclone/clone",{method:"POST",headers:{"X-Studio-Access-Token":accessToken},body:cloneBody});
-        const cloneData=await cloneResponse.json();
-        if(!cloneResponse.ok)throw new Error(cloneData.detail||"Voice clone creation failed.");
-        voiceId=cloneData.voice?.id;
-        if(!voiceId)throw new Error("Sonex did not return a voice ID.");
-        const newVoice={id:voiceId,name:cloneData.voice.name||cloneVoiceName.trim()||"My Sanatan Voice"};
-        setCloneVoices(current=>[...current.filter(item=>item.id!==voiceId),newVoice]);
-        setCloneVoiceId(voiceId);
-        setCloneVoiceName(newVoice.name);
-        setCloneFile(null);
-        setCloneMessage("New voice saved separately. Your previous voice clones are محفوظ. Generating narration…");
+  function updateCloneAudioObjectUrl(nextUrl) {
+    if (cloneAudioObjectUrlRef.current && cloneAudioObjectUrlRef.current.startsWith("blob:")) {
+      try {
+        URL.revokeObjectURL(cloneAudioObjectUrlRef.current);
+      } catch {
+        // Ignore revoke errors cleanly.
       }
-      const speechBody=new FormData();
-      speechBody.append("voice_id",voiceId);
-      speechBody.append("text",cloneText.trim());
-      speechBody.append("speed",cloneSpeed);
-      speechBody.append("pronunciation_rules",clonePronunciationRules);
-      const speechResponse=await fetch(API+"/api/voiceclone/speech",{method:"POST",headers:{"X-Studio-Access-Token":accessToken},body:speechBody});
-      const speechData=await speechResponse.json();
-      if(!speechResponse.ok)throw new Error(speechData.detail||"Cloned voice narration failed.");
-      if(!speechData.audio_data)throw new Error("Voice provider returned no audio data.");
-      const binary=atob(speechData.audio_data);
-      const bytes=new Uint8Array(binary.length);
-      for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
-      const mimeType=speechData.mime_type||"audio/wav";
-      const audioBlob=new Blob([bytes],{type:mimeType});
+    }
+    cloneAudioObjectUrlRef.current = nextUrl;
+    setCloneAudioUrl(nextUrl);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (cloneAudioObjectUrlRef.current && cloneAudioObjectUrlRef.current.startsWith("blob:")) {
+        try {
+          URL.revokeObjectURL(cloneAudioObjectUrlRef.current);
+        } catch {
+          // Cleanup on unmount.
+        }
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        let saved = Capacitor.isNativePlatform()
+          ? await SecureStorage.getItem("sanatan_voice_access_token")
+          : localStorage.getItem("sanatan_voice_access_token");
+        if (!saved) {
+          const legacy = sessionStorage.getItem("sanatan_voice_access_token");
+          if (legacy) {
+            saved = legacy;
+            if (Capacitor.isNativePlatform()) await SecureStorage.setItem("sanatan_voice_access_token", legacy);
+            else localStorage.setItem("sanatan_voice_access_token", legacy);
+          }
+        }
+        if (active && saved) {
+          setAccessInput(saved);
+          setAccessToken(saved);
+        }
+      } catch {
+        if (active) setCloneError("Could not read the saved secure access key. Please enter it once again.");
+      } finally {
+        if (active) setAccessStorageReady(true);
+      }
+    })();
+    function onTokenUpdated(ev) {
+      const next = String(ev?.detail?.token ?? "");
+      if (active) {
+        setAccessInput(next);
+        setAccessToken(next);
+      }
+    }
+    window.addEventListener("sanatan-token-updated", onTokenUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener("sanatan-token-updated", onTokenUpdated);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (!accessStorageReady) return () => { active = false; };
+    if (!accessToken) {
+      setCloneProfileLoading(false);
+      setAccessUnlocked(false);
+      return () => { active = false; };
+    }
+    setCloneProfileLoading(true);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    fetch(API + "/api/voiceclone/profiles", {
+      headers: { "X-Studio-Access-Token": accessToken },
+      signal: controller.signal,
+    })
+      .then(async response => {
+        const data = await safeParseJson(response);
+        if (!response.ok) throw new Error(data.detail || "Could not load saved voice profile.");
+        if (!active) return;
+        setAccessUnlocked(true);
+        if (Array.isArray(data.presets) && data.presets.length) {
+          setCuratedPresets(data.presets);
+        }
+        if (data.storage_ready === false) {
+          setCloneError("PostgreSQL not connected for permanent custom clones, but curated Hindi Toddler presets remain ready.");
+        }
+        if (Array.isArray(data.voices) && data.voices.length) {
+          setCloneVoices(data.voices);
+          if (!cloneVoiceId) {
+            setCloneVoiceId(data.voices[0].id);
+            setCloneVoiceName(data.voices[0].name || "My Sanatan Voice");
+          }
+          setCloneMessage(data.voices.length + " saved voice profile(s) ready alongside curated Toddler Hindi voices.");
+        } else if (data.storage_ready === true) {
+          setCloneMessage("Curated Toddler Hindi voices ready. You can also upload a sample to create your own saved clone.");
+        }
+      })
+      .catch(err => {
+        if (active) {
+          setAccessUnlocked(false);
+          setCloneError(
+            err.name === "AbortError"
+              ? "Studio server did not respond within 20 seconds. Check Render service status and try again."
+              : (err.message || "Could not load saved voice profile.")
+          );
+        }
+      })
+      .finally(() => {
+        clearTimeout(timeout);
+        if (active) setCloneProfileLoading(false);
+      });
+
+    fetch(API + "/api/voiceclone/status", { headers: { "X-Studio-Access-Token": accessToken } })
+      .then(async r => (r.ok ? safeParseJson(r) : null))
+      .then(info => {
+        if (active && info) setCloneStatusInfo(info);
+      })
+      .catch(() => {});
+
+    return () => { active = false; };
+  }, [accessToken, accessStorageReady]);
+
+  function applyAgeCategory(catId) {
+    setAgeCategory(catId);
+    setVoicePreviewUrl("");
+    setVoicePreviewName("");
+    if (catId === "toddler_boy") {
+      const preset = curatedPresets.find(p => p.id === "hindi_toddler_boy_3_4") || CURATED_TODDLER_PRESETS[0];
+      setGender("Male");
+      setVoice("Puck");
+      setDelivery("children");
+      setEmotion("joyful");
+      setSelectedCuratedPresetId(preset.id);
+      setCloneVoiceId(preset.id);
+      setCloneVoiceName(preset.name);
+      setCloneSpeed(String(preset.default_speed ?? 1.0));
+      setCloneExpressiveness(String(preset.default_expressiveness ?? 0.78));
+      setToddlerArticulation(Boolean(preset.articulation_mode_default ?? true));
+    } else if (catId === "toddler_girl") {
+      const preset = curatedPresets.find(p => p.id === "hindi_toddler_girl_2") || CURATED_TODDLER_PRESETS[1];
+      setGender("Female");
+      setVoice("Leda");
+      setDelivery("children");
+      setEmotion("warm");
+      setSelectedCuratedPresetId(preset.id);
+      setCloneVoiceId(preset.id);
+      setCloneVoiceName(preset.name);
+      setCloneSpeed(String(preset.default_speed ?? 0.94));
+      setCloneExpressiveness(String(preset.default_expressiveness ?? 0.86));
+      setToddlerArticulation(Boolean(preset.articulation_mode_default ?? true));
+    } else if (catId === "adult_female") {
+      setGender("Female");
+      setVoice("Gacrux");
+      setDelivery("documentary");
+      setSelectedCuratedPresetId("");
+      setToddlerArticulation(false);
+      setCloneSpeed("1.00");
+    } else if (catId === "adult_male") {
+      setGender("Male");
+      setVoice("Charon");
+      setDelivery("documentary");
+      setSelectedCuratedPresetId("");
+      setToddlerArticulation(false);
+      setCloneSpeed("1.00");
+    } else if (catId === "custom") {
+      setSelectedCuratedPresetId("");
+      setToddlerArticulation(false);
+      if (cloneVoices.length) {
+        setCloneVoiceId(cloneVoices[0].id);
+        setCloneVoiceName(cloneVoices[0].name || "My Sanatan Voice");
+      }
+    } else {
+      setSelectedCuratedPresetId("");
+    }
+  }
+
+  async function unlockVoiceStudio() {
+    const value = accessInput.trim();
+    if (!value) return;
+    try {
+      if (Capacitor.isNativePlatform()) await SecureStorage.setItem("sanatan_voice_access_token", value);
+      else localStorage.setItem("sanatan_voice_access_token", value);
+      sessionStorage.removeItem("sanatan_voice_access_token");
+      setCloneError("");
+      setCloneMessage("");
+      setCloneProfileLoading(true);
+      setAccessToken(value);
+    } catch {
+      setCloneError("Secure storage could not save the key. Please try again.");
+    }
+  }
+
+  async function deleteSelectedClone() {
+    if (!cloneVoiceId || cloneDeleteBusy) return;
+    const selected = cloneVoices.find(item => item.id === cloneVoiceId);
+    if (!selected) return;
+    if (!window.confirm(`“${selected.name}” ko Sonex account aur Studio dono se permanently delete kar dein? Isse undo nahi kiya ja sakta.`)) return;
+    setCloneDeleteBusy(true);
+    setCloneError("");
+    setCloneMessage("");
+    try {
+      const response = await fetch(API + `/api/voiceclone/profiles/${encodeURIComponent(cloneVoiceId)}`, {
+        method: "DELETE",
+        headers: { "X-Studio-Access-Token": accessToken },
+      });
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(data.detail || "Could not delete saved voice.");
+      const remaining = cloneVoices.filter(item => item.id !== cloneVoiceId);
+      setCloneVoices(remaining);
+      setCloneVoiceId(remaining[0]?.id || "");
+      setCloneVoiceName(remaining[0]?.name || "My Sanatan Voice");
+      setCloneFile(null);
+      setCloneMessage(data.message || "Voice permanently deleted from Sonex and removed from Studio.");
+    } catch (err) {
+      setCloneError(err.message || "Could not delete saved voice.");
+    } finally {
+      setCloneDeleteBusy(false);
+    }
+  }
+
+  async function previewPronunciation() {
+    if (!cloneText.trim()) return;
+    setPronunciationPreviewBusy(true);
+    setCloneError("");
+    setPronunciationPreview(null);
+    try {
+      const response = await fetch(API + "/api/voiceclone/pronunciation-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Studio-Access-Token": accessToken },
+        body: JSON.stringify({
+          text: cloneText,
+          pronunciation_rules: clonePronunciationRules,
+          preset_id: selectedCuratedPresetId || (curatedPresets.some(p => p.id === cloneVoiceId) ? cloneVoiceId : ""),
+          toddler_articulation: toddlerArticulation,
+        }),
+      });
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(data.detail || "Could not preview pronunciation rules.");
+      setPronunciationPreview(data);
+    } catch (err) {
+      setCloneError(err.message || "Could not preview pronunciation rules.");
+    } finally {
+      setPronunciationPreviewBusy(false);
+    }
+  }
+
+  async function generateClone() {
+    const activeCloneId = cloneVoiceId || selectedCuratedPresetId;
+    if (!cloneText.trim() || !cloneConsent || (!activeCloneId && !cloneFile)) return;
+    setCloneBusy(true);
+    setCloneError("");
+    setCloneMessage("");
+    updateCloneAudioObjectUrl("");
+    setCloneAudioBase64("");
+    try {
+      let voiceId = activeCloneId || "custom_upload";
+      let uploadForDirectSpeech = null;
+      const isCuratedSelected = curatedPresets.some(p => p.id === voiceId);
+
+      // If uploading a custom audio file while targeting zero-shot HF Space/API, pass directly or clone via Sonex.
+      if (cloneFile) {
+        if (cloneEngine === "hf_space" || cloneEngine === "api_url") {
+          uploadForDirectSpeech = cloneFile;
+          voiceId = "custom_upload";
+        } else {
+          const cloneBody = new FormData();
+          cloneBody.append("reference_audio", cloneFile);
+          cloneBody.append("name", cloneVoiceName.trim() || "My Sanatan Voice");
+          cloneBody.append("consent", "true");
+          const cloneResponse = await fetch(API + "/api/voiceclone/clone", {
+            method: "POST",
+            headers: { "X-Studio-Access-Token": accessToken },
+            body: cloneBody,
+          });
+          const cloneData = await safeParseJson(cloneResponse);
+          if (!cloneResponse.ok) throw new Error(cloneData.detail || "Voice clone creation failed.");
+          voiceId = cloneData.voice?.id;
+          if (!voiceId) throw new Error("Voice provider did not return a voice ID.");
+          const newVoice = { id: voiceId, name: cloneData.voice.name || cloneVoiceName.trim() || "My Sanatan Voice", age_category: "custom" };
+          setCloneVoices(current => [...current.filter(item => item.id !== voiceId), newVoice]);
+          setCloneVoiceId(voiceId);
+          setCloneVoiceName(newVoice.name);
+          setCloneFile(null);
+          setCloneMessage("New voice saved separately. Your previous voice clones are सुरक्षित (saved). Generating narration…");
+        }
+      }
+
+      const speechBody = new FormData();
+      speechBody.append("voice_id", isCuratedSelected ? voiceId : voiceId);
+      speechBody.append("text", cloneText.trim());
+      speechBody.append("speed", cloneSpeed);
+      speechBody.append("expressiveness", cloneExpressiveness);
+      speechBody.append("toddler_articulation", toddlerArticulation ? "true" : "false");
+      speechBody.append("engine", cloneEngine);
+      speechBody.append("pronunciation_rules", clonePronunciationRules);
+      if (uploadForDirectSpeech) {
+        speechBody.append("reference_audio", uploadForDirectSpeech);
+      }
+
+      const speechResponse = await fetch(API + "/api/voiceclone/speech", {
+        method: "POST",
+        headers: { "X-Studio-Access-Token": accessToken },
+        body: speechBody,
+      });
+      const speechData = await safeParseJson(speechResponse);
+      if (!speechResponse.ok) throw new Error(speechData.detail || "Cloned voice narration failed.");
+      if (!speechData.audio_data) throw new Error("Voice provider returned no audio data.");
+
+      const binary = atob(speechData.audio_data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const mimeType = speechData.mime_type || "audio/wav";
+      const audioBlob = new Blob([bytes], { type: mimeType });
       setCloneAudioBase64(speechData.audio_data);
       setCloneAudioMime(mimeType);
-      setCloneAudioUrl(URL.createObjectURL(audioBlob));
-      setCloneMessage("Your cloned-voice narration is ready. Provider: Sonex Labs Pāṇini. The complete narration was sent in one request to keep your selected cloned voice consistent. "+(speechData.pronunciation_rules_applied?`${speechData.pronunciation_rules_applied} optional pronunciation rule(s) applied.`:"No manual pronunciation rules needed."));
-    }catch(e){setCloneError(e.message||"Could not generate cloned voice.");}
-    finally{setCloneBusy(false);}
+      updateCloneAudioObjectUrl(URL.createObjectURL(audioBlob));
+      setCloneMessage(
+        `Narration ready via ${speechData.provider || "Voice Clone Studio"}. `
+        + (speechData.toddler_articulation ? "Toddler Articulation & natural breath pauses applied without pitch-shift distortion. " : "")
+        + (speechData.pronunciation_rules_applied ? `${speechData.pronunciation_rules_applied} pronunciation rule(s) applied.` : "")
+      );
+    } catch (e) {
+      setCloneError(e.message || "Could not generate cloned voice.");
+    } finally {
+      setCloneBusy(false);
+    }
   }
-  async function downloadClone(){
-    if(!cloneAudioBase64)return;
-    try{
-      const extension=cloneAudioMime.includes("mpeg")?"mp3":cloneAudioMime.includes("ogg")?"ogg":"wav";
-      const fileName=`${audioFileSlug(cloneVoiceName || cloneText.slice(0,70), "my-cloned-voice")}_narration_${audioFileStamp()}.${extension}`;
-      if(Capacitor.isNativePlatform()){
-        const file=await Filesystem.writeFile({path:fileName,data:cloneAudioBase64,directory:Directory.Cache});
-        await Share.share({title:"My cloned voice narration",text:"Sanatan AI Studio cloned narration",url:file.uri,dialogTitle:"Save or share your narration"});
-      }else{
-        const link=document.createElement("a");
-        link.href=`data:${cloneAudioMime};base64,${cloneAudioBase64}`;
-        link.download=fileName;
-        document.body.appendChild(link);link.click();link.remove();
+
+  async function downloadClone() {
+    if (!cloneAudioBase64) return;
+    try {
+      const extension = cloneAudioMime.includes("mpeg") ? "mp3" : cloneAudioMime.includes("ogg") ? "ogg" : "wav";
+      const fileName = `${audioFileSlug(cloneVoiceName || cloneText.slice(0, 70), "my-cloned-voice")}_narration_${audioFileStamp()}.${extension}`;
+      if (Capacitor.isNativePlatform()) {
+        const file = await Filesystem.writeFile({ path: fileName, data: cloneAudioBase64, directory: Directory.Cache });
+        await Share.share({
+          title: "My cloned voice narration",
+          text: "Sanatan AI Studio cloned narration",
+          url: file.uri,
+          dialogTitle: "Save or share your narration",
+        });
+      } else {
+        const link = document.createElement("a");
+        link.href = `data:${cloneAudioMime};base64,${cloneAudioBase64}`;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
       }
       setCloneError("");
-    }catch(error){setCloneError(`Could not save narration: ${error.message||"Please try again."}`);}
+    } catch (err) {
+      setCloneError(`Could not save narration: ${err.message || "Please try again."}`);
+    }
   }
-  async function previewSelectedVoice(){
-    if(voicePreviewBusy)return;
-    setVoicePreviewBusy(true);setError("");setMessage("");
-    try{
-      const samples={
-        Hindi:"नमस्कार। आप सुन रहे हैं सनातन का रहस्य। आइए, आज एक दिव्य और ज्ञानवर्धक विषय को समझते हैं।",
-        English:"Welcome to Sanatan Decoded. Let us explore a timeless story with clarity, warmth and understanding.",
-        Hinglish:"Namaskar. Aaj hum Sanatan parampara ke ek rochak aur gyaanvardhak vishay ko samjhenge."
+
+  async function previewSelectedVoice() {
+    if (voicePreviewBusy) return;
+    setVoicePreviewBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const samples = {
+        Hindi: selectedCuratedPresetId
+          ? "अरे मम्मी, देखो वो चाँद कितना बड़ा है! क्या कान्हा जी भी घर में ऐसे ही खेलते थे?"
+          : "नमस्कार। आप सुन रहे हैं सनातन का रहस्य। आइए, आज एक दिव्य और ज्ञानवर्धक विषय को समझते हैं।",
+        English: "Welcome to Sanatan Decoded. Let us explore a timeless story with clarity, warmth and understanding.",
+        Hinglish: "Namaskar. Aaj hum Sanatan parampara ke ek rochak aur gyaanvardhak vishay ko samjhenge.",
       };
-      const response=await studioFetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:samples[language]||samples.Hindi,language,voice,delivery_style:delivery,pace,emotion,accent})});
-      const data=await response.json();
-      if(!response.ok)throw new Error(data.detail||"Could not preview this voice.");
-      if(!data.audio_data)throw new Error("Voice preview returned no audio.");
-      setVoicePreviewUrl("data:"+(data.mime_type||"audio/wav")+";base64,"+data.audio_data);
-      setVoicePreviewName(voice);
-    }catch(e){setError(e.message||"Could not preview selected voice.");}
-    finally{setVoicePreviewBusy(false);}
+      const response = await studioFetch(API + "/api/voiceover/gemini", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: samples[language] || samples.Hindi,
+          language,
+          voice,
+          delivery_style: delivery,
+          pace,
+          emotion,
+          accent,
+          preset_id: selectedCuratedPresetId,
+          speed: Number(cloneSpeed),
+          expressiveness: Number(cloneExpressiveness),
+          toddler_articulation: toddlerArticulation,
+        }),
+      });
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(data.detail || "Could not preview this voice.");
+      if (!data.audio_data) throw new Error("Voice preview returned no audio.");
+      setVoicePreviewUrl("data:" + (data.mime_type || "audio/wav") + ";base64," + data.audio_data);
+      setVoicePreviewName(selectedCuratedPresetId ? data.voice || selectedCuratedPresetId : voice);
+    } catch (e) {
+      setError(e.message || "Could not preview selected voice.");
+    } finally {
+      setVoicePreviewBusy(false);
+    }
   }
-  async function generate(){
-    if(!textValue.trim()) return;
-    setBusy(true);setError("");setMessage("");setAudioUrl("");
-    try{
-      const response=await studioFetch(API+"/api/voiceover/gemini",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:textValue,language,voice,delivery_style:delivery,pace,emotion,accent})});
-      const data=await response.json();
-      if(!response.ok) throw new Error(data.detail||"Voice generation failed.");
-      setAudioUrl("data:"+data.mime_type+";base64,"+data.audio_data);
-      setMessage("Voice-over ready. Provider: Gemini TTS.");
-    }catch(e){setError(e.message||"Could not generate audio.");}
-    finally{setBusy(false);}
+
+  async function generate() {
+    if (!textValue.trim()) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    setAudioUrl("");
+    try {
+      const response = await studioFetch(API + "/api/voiceover/gemini", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: textValue,
+          language,
+          voice,
+          delivery_style: delivery,
+          pace,
+          emotion,
+          accent,
+          preset_id: selectedCuratedPresetId,
+          speed: Number(cloneSpeed),
+          expressiveness: Number(cloneExpressiveness),
+          toddler_articulation: toddlerArticulation,
+        }),
+      });
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(data.detail || "Voice generation failed.");
+      setAudioUrl("data:" + data.mime_type + ";base64," + data.audio_data);
+      setMessage(`Voice-over ready. Provider: ${data.provider || "Gemini TTS"}.`);
+    } catch (e) {
+      setError(e.message || "Could not generate audio.");
+    } finally {
+      setBusy(false);
+    }
   }
-  function download(){
-    if(!audioUrl)return;
-    const a=document.createElement("a");a.href=audioUrl;a.download=`${audioFileSlug(textValue.slice(0,70))}_${language.toLowerCase()}_${audioFileStamp()}.wav`;document.body.appendChild(a);a.click();a.remove();
+
+  async function download() {
+    if (!audioUrl) return;
+    await exportMediaFile({
+      dataUrl: audioUrl,
+      fileName: `${audioFileSlug(textValue.slice(0, 70))}_${language.toLowerCase()}_${audioFileStamp()}.wav`,
+      title: "Sanatan AI Voiceover",
+    });
   }
-  return <section className="content voice-studio">
-    <div className="page-heading"><div className="voice-heading-copy"><div className="eyebrow"><span/> AUDIO PRODUCTION WORKSPACE</div><h1>Your words.<br/><em>Your voice-over.</em></h1><p>Choose male-sounding or female-sounding voice characters, narration mood, pace and Hindi pronunciation. Voice gender labels are approximate voice impressions, not guaranteed speaker identity.</p><div className="voice-divine-caption"><span>ॐ</span> DIVINE VOICE STUDIO <i/></div></div></div>
-    <div className="voice-divine-gallery" aria-label="Divine portraits of Mahadev and Maa Durga">
-      <figure className="voice-deity-card mahadev-card"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/LORD_SHIVAY.jpg?width=1100" alt="Mahadev Shiva portrait" loading="eager"/><div className="voice-deity-overlay"/><figcaption><span>ॐ नमः शिवाय</span><strong>महादेव</strong></figcaption><i className="voice-card-aura"/></figure>
-      <figure className="voice-deity-card durga-card"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Durga_IDOL.jpg?width=1100" alt="Maa Durga portrait" loading="eager"/><div className="voice-deity-overlay"/><figcaption><span>जय माता दी</span><strong>माँ दुर्गा</strong></figcaption><i className="voice-card-aura"/></figure>
-    </div>
-    <div className="voice-status-row"><div><AudioLines size={20}/><div><strong>Gemini Text-to-Speech</strong><span>Uses your existing Gemini API configuration. Generation uses your Gemini quota.</span></div></div><span className="voice-free-label">EXISTING ENGINE</span></div>
-    <div className="voice-layout"><div className="form-panel">
-      <div className="voice-section-title"><Volume2 size={17}/><strong>01 · Create narration</strong></div>
-      <label className="field-label">YOUR SCRIPT / DIALOGUE</label>
-      <textarea className="text-input voice-textarea" value={textValue} onChange={e=>setTextValue(e.target.value)} placeholder="अपना हिंदी संवाद या narration यहाँ लिखें या paste करें…" maxLength={24000}/>
-      <div className="voice-meta"><span>{textValue.length.toLocaleString()} / 24,000 characters</span><button className="text-clear-btn" type="button" onClick={()=>{setTextValue("");setAudioUrl("");setMessage("");setError("");}} disabled={!textValue}> <Trash2 size={13}/> Clear full text</button></div>
-      <div className="voice-gender-picker">
-        <label className="field-label">CHOOSE VOICE GENDER</label>
-        <div className="voice-gender-buttons">
-          <button type="button" className={gender==="Male"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Male");setVoice("Charon");}}>♂ MALE VOICE</button>
-          <button type="button" className={gender==="Female"?"gender-choice active":"gender-choice"} onClick={()=>{setGender("Female");setVoice("Gacrux");}}>♀ FEMALE VOICE</button>
+
+  const filteredGeminiVoices = voices.filter(([name]) => {
+    if (ageCategory === "adult_male" || ageCategory === "toddler_boy") return MALE_VOICE_NAMES.includes(name);
+    if (ageCategory === "adult_female" || ageCategory === "toddler_girl") return FEMALE_VOICE_NAMES.includes(name);
+    return true;
+  });
+
+  const filteredCloneOptions = [
+    ...(ageCategory === "all" || ageCategory === "toddler_boy" || ageCategory === "toddler_girl"
+      ? curatedPresets
+        .filter(p => ageCategory === "all" || p.age_category === ageCategory)
+        .map(p => ({ ...p, isCurated: true }))
+      : []),
+    ...(ageCategory === "all" || ageCategory === "custom"
+      ? cloneVoices.map(v => ({ ...v, age_category: "custom", isCurated: false }))
+      : []),
+  ];
+
+  const isSelectedCurated = curatedPresets.some(p => p.id === (cloneVoiceId || selectedCuratedPresetId));
+
+  return (
+    <section className="content voice-studio">
+      <div className="page-heading">
+        <div className="voice-heading-copy">
+          <div className="eyebrow"><span /> AUDIO PRODUCTION WORKSPACE</div>
+          <h1>Your words.<br /><em>Your voice-over.</em></h1>
+          <p>
+            Choose Adult Male, Adult Female, natural Hindi Toddler Boy (3–4 yrs), Toddler Baby Girl (2 yrs), or My Clones
+            with formant-safe zero-shot cloning, expressive rhythm, and Hindi articulation controls.
+          </p>
+          <div className="voice-divine-caption"><span>ॐ</span> DIVINE VOICE STUDIO <i /></div>
         </div>
       </div>
-      <div className="two-fields">
-        <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>setLanguage(e.target.value)}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
-        <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);setVoice(g==="Male"?"Charon":"Gacrux");}}><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
+
+      <div className="voice-divine-gallery" aria-label="Divine portraits of Mahadev and Maa Durga">
+        <figure className="voice-deity-card mahadev-card">
+          <img src="https://commons.wikimedia.org/wiki/Special:FilePath/LORD_SHIVAY.jpg?width=1100" alt="Mahadev Shiva portrait" loading="eager" />
+          <div className="voice-deity-overlay" />
+          <figcaption><span>ॐ नमः शिवाय</span><strong>महादेव</strong></figcaption>
+          <i className="voice-card-aura" />
+        </figure>
+        <figure className="voice-deity-card durga-card">
+          <img src="https://commons.wikimedia.org/wiki/Special:FilePath/Durga_IDOL.jpg?width=1100" alt="Maa Durga portrait" loading="eager" />
+          <div className="voice-deity-overlay" />
+          <figcaption><span>जय माता दी</span><strong>माँ दुर्गा</strong></figcaption>
+          <i className="voice-card-aura" />
+        </figure>
       </div>
-      <label className="field-label">VOICE CHARACTER ({gender.toUpperCase()}-SOUNDING OPTIONS)</label>
-      <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
-        {voices.filter(([name])=>(gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
-      </select>
-      <div className="voice-preview-actions">
-        <button className="secondary-btn voice-preview-btn" type="button" onClick={previewSelectedVoice} disabled={voicePreviewBusy}>{voicePreviewBusy?<LoaderCircle className="spin" size={15}/>:<Play size={15}/>} {voicePreviewBusy?"Creating preview…":"Preview selected voice"}</button>
-        <span>Short sample · Uses Gemini quota</span>
-      </div>
-      {voicePreviewUrl&&<div className="voice-preview-player"><strong>{voicePreviewName} · Voice sample</strong><audio controls src={voicePreviewUrl} preload="metadata"/></div>}
-      <div className="two-fields">
-        <div><label className="field-label">NARRATION STYLE</label><select className="text-input" value={delivery} onChange={e=>setDelivery(e.target.value)}>
-          <option value="documentary">Premium documentary</option><option value="devotional">Devotional / saintly</option><option value="storytelling">Emotional storytelling</option><option value="cinematic">Cinematic deep narration</option><option value="conversational">Natural conversational</option><option value="news">News presenter</option><option value="explainer">Energetic explainer</option><option value="suspense">Suspense / mystery</option><option value="soothing">Soft and soothing</option><option value="children">Friendly children’s story</option><option value="trailer">Powerful trailer voice</option>
-        </select></div>
-        <div><label className="field-label">SPEAKING PACE</label><select className="text-input" value={pace} onChange={e=>setPace(e.target.value)}><option value="slow">Slow and clear</option><option value="measured">Measured with pauses</option><option value="conversational">Natural conversation</option><option value="brisk">Brisk and lively</option></select></div>
-      </div>
-      <div className="two-fields">
-        <div><label className="field-label">EMOTION / EXPRESSION</label><select className="text-input" value={emotion} onChange={e=>setEmotion(e.target.value)}><option value="warm">Warm and human</option><option value="devotional">Devotional reverence</option><option value="serious">Serious and authoritative</option><option value="joyful">Joyful and uplifting</option><option value="dramatic">Dramatic and intense</option><option value="gentle">Gentle and soothing</option><option value="neutral">Neutral and balanced</option></select></div>
-        <div><label className="field-label">HINDI PRONUNCIATION</label><select className="text-input" value={accent} onChange={e=>setAccent(e.target.value)}><option>Indian Hindi</option><option>Neutral Hindi</option></select></div>
-      </div>
-      <p className="voice-hint">Tip: Try Charon for a deep male narration or Gacrux for a mature female narration.</p>
-      <button className="primary-btn voice-generate" type="button" onClick={generate} disabled={busy||!textValue.trim()}>{busy?<LoaderCircle className="spin" size={16}/>:<Sparkles size={16}/>} {busy?"Generating voice…":"Generate voice-over"}</button>
-      {audioUrl&&<div className="audio-result"><strong>Voice-over preview</strong><audio controls src={audioUrl}/><button className="secondary-btn" onClick={download}><Download size={15}/> Download WAV</button></div>}
-      {message&&<div className="notice">{message}</div>}{error&&<div className="notice">{error}</div>}
-    </div><div className="voice-side">
-      <div className="form-panel clone-panel"><div className="voice-section-title"><Mic2 size={17}/><strong>02 · Voice cloning</strong></div>
-        <p>Adam and Marcus are ElevenLabs voice names, not Gemini voices. Exact matching requires those specific voice models. This Studio offers different Gemini voice characters and richer performance direction; it does not clone or impersonate those voices.</p>
-        <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Adam / Marcus-style direction</strong><span>The new controls guide emotion, pacing, accent and narration style. They improve direction, but Gemini may still sound synthetic in some passages.</span></div></div>
-      </div>
-      <div className="clone-setup">
-        <div className="voice-section-title"><Mic2 size={17}/><strong>03 · My Voice Clone</strong></div>
-        <label className="field-label">PRIVATE STUDIO ACCESS KEY</label>
-        <input className="text-input" type="password" autoComplete="current-password" value={accessInput} onChange={e=>setAccessInput(e.target.value)} placeholder="Paste the key you set in Render"/>
-        <button className="secondary-btn" type="button" onClick={unlockVoiceStudio} disabled={!accessInput.trim()||cloneProfileLoading}>Unlock voice cloning</button>
-        {accessUnlocked&&<div className="notice">Voice cloning access verified for this session.</div>}
-        <p className="clone-intro">For the closest voice match, use a clean 20–30 second recording: one speaker, quiet room, no music or echo, phone held steadily about a hand-width away. Speak naturally in the same tone you want in your narration. Your sample is sent to Sonex when you create the clone; the Studio does not store the raw recording in its project database.</p>
-        <div className="clone-disabled"><ShieldCheck size={19}/><div><strong>Sonex Labs · Pāṇini voice engine</strong><span>Hindi, Hinglish and other supported languages. Your API key stays on the secure backend and is never exposed in this app.</span></div></div>
-        <label className="field-label">SAVED VOICE CLONES</label>
-        {cloneVoices.length>0?<select className="text-input" value={cloneVoiceId} onChange={e=>{const chosen=cloneVoices.find(item=>item.id===e.target.value);setCloneVoiceId(e.target.value);if(chosen)setCloneVoiceName(chosen.name);setCloneFile(null);}}>
-          {cloneVoices.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>:<p className="clone-intro">Abhi koi saved clone nahi hai. Pehli voice upload karke clone banayein.</p>}
-        {cloneVoices.length>0&&<button className="secondary-btn" type="button" onClick={deleteSelectedClone} disabled={cloneDeleteBusy||cloneBusy||cloneProfileLoading}>{cloneDeleteBusy?<LoaderCircle className="spin" size={15}/>:<Trash2 size={15}/>} {cloneDeleteBusy?"Deleting…":"Delete selected saved voice"}</button>}
-        <p className="clone-intro">Delete karne par selected custom voice Sonex account aur Studio saved list dono se permanently remove hogi. Yeh action undo nahi ho sakta.</p>
-        <label className="field-label">ADD ANOTHER VOICE CLONE</label>
-        <input className="text-input" type="text" maxLength="80" value={cloneVoiceName} onChange={e=>setCloneVoiceName(e.target.value)} placeholder="Is voice ka naam, jaise Female Narrator"/>
-        <input className="text-input" type="file" accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/*" onChange={e=>{const file=e.target.files?.[0]||null;if(file&&file.size>20*1024*1024){setCloneFile(null);setCloneError("Voice sample is larger than 20 MB. Please choose a smaller audio file.");e.target.value="";return;}setCloneFile(file);setCloneError("");}}/>
-        <p className="clone-intro">WAV / MP3 / M4A / OGG · Max 20 MB. Sonex requires at least 10 seconds of clear speech. Uploading creates a separate saved clone; existing clones are not replaced.</p>
-        {cloneProfileLoading&&<div className="clone-disabled"><LoaderCircle className="spin" size={19}/><div><strong>Checking saved voice profile…</strong><span>Loading your existing clone from secure Studio storage.</span></div></div>}
-        
-        <label className="field-label">NARRATION TO SPEAK IN YOUR VOICE</label>
-        <textarea className="text-input clone-narration-textarea" rows="6" maxLength={5000} value={cloneText} onChange={e=>setCloneText(e.target.value)} placeholder="अपना पूरा हिंदी narration यहाँ लिखें…"/>
-        <div className="clone-text-tools"><span>{cloneText.length.toLocaleString()} characters</span><button className="text-clear-btn" type="button" onClick={()=>{setCloneText("");setPronunciationPreview(null);setCloneAudioUrl("");setCloneAudioBase64("");setCloneMessage("");setCloneError("");}} disabled={!cloneText}><Trash2 size={13}/> Clear full text</button></div>
-        <div className="pronunciation-helper">
-          <label className="field-label">HINDI PRONUNCIATION FIXER · YOUR VOICE STAYS THE SAME</label>
-          <p className="clone-intro">अगर कोई शब्द गलत बोला जाता है, तो यहाँ उसका लिखित रूप और बोलने वाला रूप लिखें। उदाहरण के लिए, “महादेव” गलत सुनाई दे तो <strong>महादेव =&gt; महा देव</strong> आज़माएँ। सिर्फ़ वही शब्द बदले जाएँगे; आपकी चुनी हुई cloned voice नहीं बदलेगी।</p>
-          <textarea className="text-input" rows="3" value={clonePronunciationRules} onChange={e=>setClonePronunciationRules(e.target.value)} placeholder={"महादेव => महा देव\nकालभैरव => काल भैरव\nत्र्यम्बकम् => त्र्यम्बकं\n# हर लाइन में: सही लिखा शब्द => बोलने का रूप"} />
-          <p className="clone-intro">एक लाइन में एक नियम। पहले “Preview pronunciation” दबाकर देखें कि बदला हुआ टेक्स्ट सही है। फिर छोटा sample सुनें। भाव और ठहराव के लिए विराम-चिह्न लगाएँ—अल्पविराम पर छोटा ठहराव, पूर्णविराम पर लंबा ठहराव। Sonex में अलग emotion/style preset नहीं है; आवाज़ का अंदाज़ मुख्यतः लिखे हुए टेक्स्ट और punctuation से प्रभावित होता है।</p>
-          <button className="secondary-btn pronunciation-preview-btn" type="button" onClick={previewPronunciation} disabled={!accessUnlocked||!cloneText.trim()||pronunciationPreviewBusy}>{pronunciationPreviewBusy?<LoaderCircle className="spin" size={15}/>:<AudioLines size={15}/>} {pronunciationPreviewBusy?"Checking rules…":"Preview pronunciation (free)"}</button>
-          {pronunciationPreview&&<div className="pronunciation-preview-result" role="status"><div className="preview-result-heading"><strong>Text preview</strong><span>{pronunciationPreview.rules_applied} rule(s) matched</span></div><p>{pronunciationPreview.preview_text}</p>{pronunciationPreview.ignored_lines?.length>0&&<small>{pronunciationPreview.ignored_lines.length} invalid or duplicate line(s) ignored.</small>}<small>No voice engine was called; no generation quota used.</small></div>}
+
+      <div className="voice-status-row">
+        <div>
+          <AudioLines size={20} />
+          <div>
+            <strong>{cloneStatusInfo?.provider || "Gemini TTS + Hindi Zero-Shot Voice Cloning"}</strong>
+            <span>
+              Curated Toddler Hindi Presets (Aarav 3–4 yrs · Ananya 2 yrs), Sonex Labs Pāṇini &amp; HF ZeroGPU IndicF5/Qwen3/Chatterbox ready.
+            </span>
+          </div>
         </div>
-        <label className="clone-consent"><input type="checkbox" checked={cloneConsent} onChange={e=>setCloneConsent(e.target.checked)}/> I confirm this is my own voice recording and I authorize its use to generate speech in my voice.</label>
-        <button className="primary-btn voice-generate" type="button" onClick={generateClone} disabled={!accessUnlocked||cloneBusy||cloneProfileLoading||!cloneText.trim()||!cloneConsent||(!cloneVoiceId&&!cloneFile)}>{cloneBusy?<LoaderCircle className="spin" size={16}/>:<Mic2 size={16}/>} {cloneBusy?"Creating / generating…":cloneFile?"Add new clone & generate narration":"Generate in selected voice"}</button>
-        {cloneAudioUrl&&<div className="audio-result"><strong>Your cloned-voice preview</strong><audio controls src={cloneAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadClone}><Download size={15}/> Save / Share narration</button></div>}
-        {cloneMessage&&<div className="notice">{cloneMessage}</div>}{cloneError&&<div className="notice">{cloneError}</div>}
+        <span className="voice-free-label">FORMANT-SAFE HINDI</span>
       </div>
-      <div className="note-card"><ShieldCheck size={17}/><div><strong>Privacy & consent</strong><p>Only use your own voice or a voice you have explicit permission to clone. Samples are processed in memory by this API bridge and are not written to the Studio database.</p></div></div>
-    </div></div>
-  </section>;
+
+      <div className="voice-layout">
+        <div className="form-panel">
+          <div className="voice-section-title"><Volume2 size={17} /><strong>01 · Create narration</strong></div>
+
+          <label className="field-label">AGE / VOICE CATEGORY FILTER</label>
+          <div className="voice-gender-buttons" style={{ flexWrap: "wrap", gap: "8px", marginBottom: "14px" }}>
+            {VOICE_AGE_CATEGORIES.map(cat => (
+              <button
+                key={cat.id}
+                type="button"
+                className={ageCategory === cat.id ? "gender-choice active" : "gender-choice"}
+                onClick={() => applyAgeCategory(cat.id)}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="field-label">YOUR SCRIPT / DIALOGUE</label>
+          <textarea
+            className="text-input voice-textarea"
+            value={textValue}
+            onChange={e => setTextValue(e.target.value)}
+            placeholder="अपना हिंदी संवाद या narration यहाँ लिखें या paste करें…"
+            maxLength={24000}
+          />
+          <div className="voice-meta">
+            <span>{textValue.length.toLocaleString()} / 24,000 characters</span>
+            <button
+              className="text-clear-btn"
+              type="button"
+              onClick={() => { setTextValue(""); setAudioUrl(""); setMessage(""); setError(""); }}
+              disabled={!textValue}
+            >
+              <Trash2 size={13} /> Clear full text
+            </button>
+          </div>
+
+          {(ageCategory === "toddler_boy" || ageCategory === "toddler_girl") && (
+            <div className="clone-disabled" style={{ marginBottom: "12px" }}>
+              <Sparkles size={19} />
+              <div>
+                <strong>{selectedCuratedPresetId === "hindi_toddler_girl_2" ? "Ananya / Ladli — 2 yrs Baby Girl" : "Aarav / Bal Gopal — 3–4 yrs Boy"}</strong>
+                <span>Curated natural Hindi toddler persona selected. No robotic pitch-shifting is applied.</span>
+              </div>
+            </div>
+          )}
+
+          <div className="two-fields">
+            <div>
+              <label className="field-label">LANGUAGE</label>
+              <select className="text-input" value={language} onChange={e => setLanguage(e.target.value)}>
+                <option>Hindi</option>
+                <option>English</option>
+                <option>Hinglish</option>
+              </select>
+            </div>
+            <div>
+              <label className="field-label">CURATED / GEMINI VOICE</label>
+              <select
+                className="text-input"
+                value={selectedCuratedPresetId || voice}
+                onChange={e => {
+                  const val = e.target.value;
+                  const curated = curatedPresets.find(p => p.id === val);
+                  if (curated) {
+                    setSelectedCuratedPresetId(curated.id);
+                    setCloneVoiceId(curated.id);
+                    setCloneVoiceName(curated.name);
+                  } else {
+                    setSelectedCuratedPresetId("");
+                    setVoice(val);
+                  }
+                  setVoicePreviewUrl("");
+                  setVoicePreviewName("");
+                }}
+              >
+                <optgroup label="Curated Hindi Toddler Presets">
+                  {curatedPresets.map(p => (
+                    <option key={p.id} value={p.id}>{p.name} ({p.age_label})</option>
+                  ))}
+                </optgroup>
+                <optgroup label={`Gemini Voices (${ageCategory.replace("_", " ")})`}>
+                  {filteredGeminiVoices.map(([name, desc]) => (
+                    <option key={name} value={name}>{name} · {desc}</option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+          </div>
+
+          <div className="two-fields" style={{ marginTop: "8px" }}>
+            <label className="field-label" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <span>SPEED ({Number(cloneSpeed).toFixed(2)}x · 0.80x–1.20x)</span>
+              <input
+                type="range"
+                min="0.80"
+                max="1.20"
+                step="0.05"
+                value={cloneSpeed}
+                onChange={e => setCloneSpeed(Number(e.target.value).toFixed(2))}
+              />
+            </label>
+            <label className="field-label" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <span>EXPRESSIVENESS ({Number(cloneExpressiveness).toFixed(2)})</span>
+              <input
+                type="range"
+                min="0.00"
+                max="1.00"
+                step="0.05"
+                value={cloneExpressiveness}
+                onChange={e => setCloneExpressiveness(Number(e.target.value).toFixed(2))}
+              />
+            </label>
+          </div>
+
+          <label className="clone-consent" style={{ marginTop: "6px", marginBottom: "10px" }}>
+            <input
+              type="checkbox"
+              checked={toddlerArticulation}
+              onChange={e => setToddlerArticulation(e.target.checked)}
+            />
+            Toddler Articulation Mode (adds natural breath pauses "..." &amp; soft Hindi consonants e.g. अरे -&gt; अले, घर -&gt; घल without pitch shifting)
+          </label>
+
+          <div className="voice-preview-actions">
+            <button className="secondary-btn voice-preview-btn" type="button" onClick={previewSelectedVoice} disabled={voicePreviewBusy}>
+              {voicePreviewBusy ? <LoaderCircle className="spin" size={15} /> : <Play size={15} />}{" "}
+              {voicePreviewBusy ? "Creating preview…" : "Preview selected voice"}
+            </button>
+            <span>Short sample · Uses Gemini quota</span>
+          </div>
+          {voicePreviewUrl && (
+            <div className="voice-preview-player">
+              <strong>{voicePreviewName} · Voice sample</strong>
+              <audio controls src={voicePreviewUrl} preload="metadata" />
+            </div>
+          )}
+
+          <div className="two-fields">
+            <div>
+              <label className="field-label">NARRATION STYLE</label>
+              <select className="text-input" value={delivery} onChange={e => setDelivery(e.target.value)}>
+                <option value="documentary">Premium documentary</option>
+                <option value="devotional">Devotional / saintly</option>
+                <option value="storytelling">Emotional storytelling</option>
+                <option value="cinematic">Cinematic deep narration</option>
+                <option value="conversational">Natural conversational</option>
+                <option value="news">News presenter</option>
+                <option value="explainer">Energetic explainer</option>
+                <option value="suspense">Suspense / mystery</option>
+                <option value="soothing">Soft and soothing</option>
+                <option value="children">Friendly children’s story</option>
+                <option value="trailer">Powerful trailer voice</option>
+              </select>
+            </div>
+            <div>
+              <label className="field-label">SPEAKING PACE</label>
+              <select className="text-input" value={pace} onChange={e => setPace(e.target.value)}>
+                <option value="slow">Slow and clear</option>
+                <option value="measured">Measured with pauses</option>
+                <option value="conversational">Natural conversation</option>
+                <option value="brisk">Brisk and lively</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="two-fields">
+            <div>
+              <label className="field-label">EMOTION / EXPRESSION</label>
+              <select className="text-input" value={emotion} onChange={e => setEmotion(e.target.value)}>
+                <option value="warm">Warm and human</option>
+                <option value="devotional">Devotional reverence</option>
+                <option value="serious">Serious and authoritative</option>
+                <option value="joyful">Joyful and uplifting</option>
+                <option value="dramatic">Dramatic and intense</option>
+                <option value="gentle">Gentle and soothing</option>
+                <option value="neutral">Neutral and balanced</option>
+              </select>
+            </div>
+            <div>
+              <label className="field-label">HINDI PRONUNCIATION</label>
+              <select className="text-input" value={accent} onChange={e => setAccent(e.target.value)}>
+                <option>Indian Hindi</option>
+                <option>Neutral Hindi</option>
+              </select>
+            </div>
+          </div>
+
+          <button className="primary-btn voice-generate" type="button" onClick={generate} disabled={busy || !textValue.trim()}>
+            {busy ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}{" "}
+            {busy ? "Generating voice…" : "Generate voice-over"}
+          </button>
+
+          {audioUrl && (
+            <div className="audio-result">
+              <strong>Voice-over preview</strong>
+              <audio controls src={audioUrl} />
+              <button className="secondary-btn" onClick={download}><Download size={15} /> Download WAV</button>
+            </div>
+          )}
+          {message && <div className="notice">{message}</div>}
+          {error && <div className="notice">{error}</div>}
+        </div>
+
+        <div className="voice-side">
+          <div className="clone-setup">
+            <div className="voice-section-title"><Mic2 size={17} /><strong>02 · Zero-Shot Hindi Voice Clone &amp; Toddler Presets</strong></div>
+            <label className="field-label">PRIVATE STUDIO ACCESS KEY</label>
+            <input
+              className="text-input"
+              type="password"
+              autoComplete="current-password"
+              value={accessInput}
+              onChange={e => setAccessInput(e.target.value)}
+              placeholder="Paste the key you set in Render"
+            />
+            <button className="secondary-btn" type="button" onClick={unlockVoiceStudio} disabled={!accessInput.trim() || cloneProfileLoading}>
+              Unlock voice cloning
+            </button>
+            {accessUnlocked && <div className="notice">Voice cloning access verified for this session.</div>}
+
+            <div className="two-fields" style={{ marginTop: "10px" }}>
+              <div>
+                <label className="field-label">FILTER PRESETS BY AGE</label>
+                <select className="text-input" value={ageCategory} onChange={e => applyAgeCategory(e.target.value)}>
+                  {VOICE_AGE_CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="field-label">CLONING ENGINE</label>
+                <select className="text-input" value={cloneEngine} onChange={e => setCloneEngine(e.target.value)}>
+                  <option value="auto">Auto Best (HF ZeroGPU Space / API -&gt; Sonex -&gt; Expressive)</option>
+                  <option value="hf_space">HF ZeroGPU (IndicF5 / Qwen3-TTS / Chatterbox)</option>
+                  <option value="api_url">Dedicated Clone GPU API (VOICE_CLONE_API_URL)</option>
+                  <option value="sonex">Sonex Labs Pāṇini</option>
+                </select>
+              </div>
+            </div>
+
+            <label className="field-label">SAVED CLONES &amp; CURATED TODDLER VOICES</label>
+            {filteredCloneOptions.length > 0 ? (
+              <select
+                className="text-input"
+                value={cloneVoiceId}
+                onChange={e => {
+                  const chosen = filteredCloneOptions.find(item => item.id === e.target.value);
+                  setCloneVoiceId(e.target.value);
+                  if (chosen) {
+                    setCloneVoiceName(chosen.name);
+                    if (chosen.isCurated) {
+                      setSelectedCuratedPresetId(chosen.id);
+                      setCloneSpeed(String(chosen.default_speed ?? 1.0));
+                      setCloneExpressiveness(String(chosen.default_expressiveness ?? 0.78));
+                      setToddlerArticulation(Boolean(chosen.articulation_mode_default ?? true));
+                    } else {
+                      setSelectedCuratedPresetId("");
+                    }
+                  }
+                  setCloneFile(null);
+                }}
+              >
+                {filteredCloneOptions.map(item => (
+                  <option key={item.id} value={item.id}>
+                    {item.isCurated ? `★ ${item.name}` : `Clone: ${item.name}`}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <p className="clone-intro">Is filter mein koi saved custom clone nahi hai. Upar se All/Toddler chunein ya niche upload karein.</p>
+            )}
+
+            {cloneVoices.some(item => item.id === cloneVoiceId) && (
+              <button
+                className="secondary-btn"
+                type="button"
+                onClick={deleteSelectedClone}
+                disabled={cloneDeleteBusy || cloneBusy || cloneProfileLoading}
+              >
+                {cloneDeleteBusy ? <LoaderCircle className="spin" size={15} /> : <Trash2 size={15} />}{" "}
+                {cloneDeleteBusy ? "Deleting…" : "Delete selected saved clone"}
+              </button>
+            )}
+
+            <label className="field-label" style={{ marginTop: "10px" }}>UPLOAD CUSTOM VOICE SAMPLE (OPTIONAL)</label>
+            <input
+              className="text-input"
+              type="text"
+              maxLength="80"
+              value={cloneVoiceName}
+              onChange={e => setCloneVoiceName(e.target.value)}
+              placeholder="Voice naam, jaise Aarav Kid Voice ya Narrator"
+            />
+            <input
+              className="text-input"
+              type="file"
+              accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/*"
+              onChange={e => {
+                const file = e.target.files?.[0] || null;
+                if (file && file.size > 20 * 1024 * 1024) {
+                  setCloneFile(null);
+                  setCloneError("Voice sample is larger than 20 MB. Please choose a smaller audio file.");
+                  e.target.value = "";
+                  return;
+                }
+                setCloneFile(file);
+                setCloneError("");
+              }}
+            />
+            <p className="clone-intro">
+              WAV / MP3 / M4A / OGG · Max 20 MB. Clean 8–20s recording without music gives the most natural child/adult cloning.
+            </p>
+            {cloneProfileLoading && (
+              <div className="clone-disabled">
+                <LoaderCircle className="spin" size={19} />
+                <div><strong>Checking saved voice profiles…</strong><span>Loading curated presets and clones.</span></div>
+              </div>
+            )}
+
+            <label className="field-label">NARRATION TO SPEAK</label>
+            <textarea
+              className="text-input clone-narration-textarea"
+              rows="5"
+              maxLength={5000}
+              value={cloneText}
+              onChange={e => setCloneText(e.target.value)}
+              placeholder="अपना हिंदी संवाद यहाँ लिखें (जैसे: अरे मम्मी, आज घर में कान्हा जी की कहानी सुनेंगे!)…"
+            />
+            <div className="clone-text-tools">
+              <span>{cloneText.length.toLocaleString()} characters</span>
+              <button
+                className="text-clear-btn"
+                type="button"
+                onClick={() => {
+                  setCloneText("");
+                  setPronunciationPreview(null);
+                  updateCloneAudioObjectUrl("");
+                  setCloneAudioBase64("");
+                  setCloneMessage("");
+                  setCloneError("");
+                }}
+                disabled={!cloneText}
+              >
+                <Trash2 size={13} /> Clear full text
+              </button>
+            </div>
+
+            <div className="pronunciation-helper">
+              <label className="field-label">HINDI PRONUNCIATION &amp; TODDLER ARTICULATION FIXER</label>
+              <textarea
+                className="text-input"
+                rows="3"
+                value={clonePronunciationRules}
+                onChange={e => setClonePronunciationRules(e.target.value)}
+                placeholder={"महादेव => महा देव\nकालभैरव => काल भैरव\n# हर लाइन में: सही लिखा शब्द => बोलने का रूप"}
+              />
+              <button
+                className="secondary-btn pronunciation-preview-btn"
+                type="button"
+                onClick={previewPronunciation}
+                disabled={!accessUnlocked || !cloneText.trim() || pronunciationPreviewBusy}
+              >
+                {pronunciationPreviewBusy ? <LoaderCircle className="spin" size={15} /> : <AudioLines size={15} />}{" "}
+                {pronunciationPreviewBusy ? "Checking rules…" : "Preview text & toddler pauses (free)"}
+              </button>
+              {pronunciationPreview && (
+                <div className="pronunciation-preview-result" role="status">
+                  <div className="preview-result-heading">
+                    <strong>Processed speech text</strong>
+                    <span>
+                      {pronunciationPreview.rules_applied} rule(s)
+                      {pronunciationPreview.toddler_articulation_applied ? " · Toddler mode ON" : ""}
+                    </span>
+                  </div>
+                  <p>{pronunciationPreview.preview_text}</p>
+                </div>
+              )}
+            </div>
+
+            <label className="clone-consent">
+              <input type="checkbox" checked={cloneConsent} onChange={e => setCloneConsent(e.target.checked)} />
+              {isSelectedCurated
+                ? "I confirm authorization to generate speech using this curated synthetic/licensed Studio preset."
+                : "I confirm this is my own voice recording or I have explicit permission to clone this voice."}
+            </label>
+
+            <button
+              className="primary-btn voice-generate"
+              type="button"
+              onClick={generateClone}
+              disabled={!accessUnlocked || cloneBusy || cloneProfileLoading || !cloneText.trim() || !cloneConsent || (!cloneVoiceId && !selectedCuratedPresetId && !cloneFile)}
+            >
+              {cloneBusy ? <LoaderCircle className="spin" size={16} /> : <Mic2 size={16} />}{" "}
+              {cloneBusy ? "Generating natural Hindi speech…" : cloneFile ? "Clone & generate narration" : "Generate in selected voice"}
+            </button>
+
+            {cloneAudioUrl && (
+              <div className="audio-result">
+                <strong>Generated voice preview</strong>
+                <audio controls src={cloneAudioUrl} />
+                <button className="secondary-btn" type="button" onClick={downloadClone}>
+                  <Download size={15} /> Save / Share narration
+                </button>
+              </div>
+            )}
+            {cloneMessage && <div className="notice">{cloneMessage}</div>}
+            {cloneError && <div className="notice">{cloneError}</div>}
+          </div>
+
+          <div className="note-card">
+            <ShieldCheck size={17} />
+            <div>
+              <strong>Zero-distortion natural synthesis</strong>
+              <p>
+                Toddler voices rely on age-matched prosody, breath pauses, and natural zero-shot cloning (IndicF5 / Qwen3-TTS /
+                Chatterbox / Sonex Pāṇini) without metallic pitch-shifting artifacts.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
 }

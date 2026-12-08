@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
@@ -19,7 +20,7 @@ def health():
     return {'status': 'ok', 'engine': 'AI4Bharat IndicF5 via indic-voice', 'local_only': True}
 
 @app.post('/api/clone')
-async def clone_voice(reference_audio: UploadFile = File(...), reference_text: str = Form(..., min_length=2, max_length=3000), text: str = Form(..., min_length=1, max_length=12000), language: str = Form('Hindi'), consent: str = Form(...)):
+async def clone_voice(background_tasks: BackgroundTasks, reference_audio: UploadFile = File(...), reference_text: str = Form(..., min_length=2, max_length=3000), text: str = Form(..., min_length=1, max_length=12000), language: str = Form('Hindi'), consent: str = Form(...)):
     if consent.lower() != 'true':
         raise HTTPException(400, 'Voice owner permission confirmation is required.')
     if language not in {'Hindi', 'English', 'Hinglish'}:
@@ -30,10 +31,10 @@ async def clone_voice(reference_audio: UploadFile = File(...), reference_text: s
     raw = await reference_audio.read()
     if not raw or len(raw) > MAX_BYTES:
         raise HTTPException(400, 'Reference audio must be between 1 byte and 15 MB.')
-    with tempfile.TemporaryDirectory(prefix='sanatan-voice-') as tmp:
-        folder = Path(tmp)
-        source = folder / ('reference' + suffix)
-        output = folder / 'cloned.wav'
+    tmp_dir = Path(tempfile.mkdtemp(prefix='sanatan-voice-'))
+    source = tmp_dir / ('reference' + suffix)
+    output = tmp_dir / 'cloned.wav'
+    try:
         source.write_bytes(raw)
         command = ['uv', 'run', 'indic-voice', 'clone', '--text', text.strip(), '--ref-voice', str(source), '--ref-text', reference_text.strip(), '--output', str(output)]
         engine_dir = Path(os.getenv('INDIC_VOICE_DIR', './indic-voice-cloning')).resolve()
@@ -46,4 +47,8 @@ async def clone_voice(reference_audio: UploadFile = File(...), reference_text: s
         if completed.returncode != 0 or not output.exists():
             detail = (completed.stderr or completed.stdout or 'IndicF5 generation failed.')[-1200:]
             raise HTTPException(503, 'IndicF5 could not generate audio: ' + detail)
-        return FileResponse(output, media_type='audio/wav', filename='my-voice-clone.wav')
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    background_tasks.add_task(shutil.rmtree, tmp_dir, True)
+    return FileResponse(output, media_type='audio/wav', filename='my-voice-clone.wav')

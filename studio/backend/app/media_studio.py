@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -169,7 +170,9 @@ CAMERA_MOTION_PROMPTS: dict[str, str] = {
 
 _STUDIO_JOBS: dict[str, dict[str, Any]] = {}
 _STUDIO_JOBS_LOCK = threading.Lock()
-_MAX_STUDIO_JOBS = 120
+_MAX_STUDIO_JOBS = 12
+_STUDIO_JOB_TTL_SECONDS = 1200
+_STUDIO_JOBS_DIR = Path(tempfile.gettempdir()) / "sanatan_studio_video_jobs"
 
 
 def resolve_cloudflare_image_models() -> list[str]:
@@ -2184,12 +2187,32 @@ def _run_video_space_once(
     )
 
 
+def _cleanup_studio_job_files(rec: dict[str, Any]) -> None:
+    video_path_str = rec.get("video_path")
+    if video_path_str:
+        try:
+            Path(str(video_path_str)).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _prune_studio_jobs_locked(now: float) -> None:
-    if len(_STUDIO_JOBS) < _MAX_STUDIO_JOBS:
-        return
-    oldest = sorted(_STUDIO_JOBS.items(), key=lambda kv: kv[1].get("updated_at", now))
-    for k, _ in oldest[: max(1, len(_STUDIO_JOBS) - _MAX_STUDIO_JOBS + 1)]:
-        _STUDIO_JOBS.pop(k, None)
+    expired = [
+        k
+        for k, rec in _STUDIO_JOBS.items()
+        if (now - float(rec.get("updated_at", rec.get("created_at", now)))) > _STUDIO_JOB_TTL_SECONDS
+    ]
+    for k in expired:
+        rec = _STUDIO_JOBS.pop(k, None)
+        if rec:
+            _cleanup_studio_job_files(rec)
+
+    if len(_STUDIO_JOBS) >= _MAX_STUDIO_JOBS:
+        oldest = sorted(_STUDIO_JOBS.items(), key=lambda kv: kv[1].get("updated_at", now))
+        for k, _ in oldest[: len(_STUDIO_JOBS) - _MAX_STUDIO_JOBS + 1]:
+            rec = _STUDIO_JOBS.pop(k, None)
+            if rec:
+                _cleanup_studio_job_files(rec)
 
 
 def _update_studio_job(job_id: str, **fields: Any) -> None:
@@ -2263,6 +2286,10 @@ def _animation_job_worker(
                     with tempfile.TemporaryDirectory(prefix="sanatan-fps-") as tmp:
                         out_mp4, actual_fps, res_note = _smooth_video_to_24fps(raw_mp4, work_dir=Path(tmp))
 
+                _STUDIO_JOBS_DIR.mkdir(parents=True, exist_ok=True)
+                out_file = _STUDIO_JOBS_DIR / f"{job_id}.mp4"
+                out_file.write_bytes(out_mp4)
+
                 _update_studio_job(
                     job_id,
                     status="succeeded",
@@ -2276,7 +2303,9 @@ def _animation_job_worker(
                     duration_seconds=duration_seconds,
                     resolution_note=res_note,
                     mime_type="video/mp4",
-                    video_data=base64.b64encode(out_mp4).decode("ascii"),
+                    video_path=str(out_file),
+                    video_url=f"/api/studio/jobs/{job_id}/video",
+                    video_data=None,
                 )
                 return
             except httpx.HTTPStatusError as exc:
@@ -2347,6 +2376,8 @@ def submit_video_animation_job(
             "created_at": now,
             "updated_at": now,
             "mime_type": None,
+            "video_path": None,
+            "video_url": None,
             "video_data": None,
             "resolution_note": "",
         }
@@ -2385,7 +2416,32 @@ def submit_video_animation_job(
 
 
 def poll_studio_job(job_id: str) -> dict[str, Any] | None:
-    """Return status and finished media payload for a background Studio job."""
+    """Return status and streaming video URL for a background Studio job."""
+    now = time.time()
     with _STUDIO_JOBS_LOCK:
+        _prune_studio_jobs_locked(now)
         rec = _STUDIO_JOBS.get(job_id)
-        return dict(rec) if rec is not None else None
+        if rec is None:
+            return None
+        payload = dict(rec)
+        payload.pop("video_path", None)
+        payload["video_data"] = None
+        return payload
+
+
+def get_studio_job_video_file(job_id: str) -> tuple[Path, str] | None:
+    """Return (Path, media_type) on disk for streaming a completed Studio video job."""
+    now = time.time()
+    with _STUDIO_JOBS_LOCK:
+        _prune_studio_jobs_locked(now)
+        rec = _STUDIO_JOBS.get(job_id)
+        if rec is None:
+            return None
+        vpath = rec.get("video_path")
+        mime = rec.get("mime_type") or "video/mp4"
+    if not vpath:
+        return None
+    fp = Path(str(vpath))
+    if not fp.is_file():
+        return None
+    return fp, str(mime)
