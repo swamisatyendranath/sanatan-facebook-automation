@@ -54,7 +54,7 @@ app = FastAPI(title="Sanatan AI Video Studio API", version="0.3.0")
 async def studio_api_access_guard(request, call_next):
     # CORS preflight and health checks must remain reachable; all other API routes
     # require the owner-managed token before any database/provider work can run.
-    if request.url.path.startswith("/api/") and request.url.path != "/api/health" and request.method != "OPTIONS":
+    if request.url.path.startswith("/api/") and request.url.path not in ("/api/health", "/api/google-drive/oauth/callback") and request.method != "OPTIONS":
         expected = os.getenv("STUDIO_ACCESS_TOKEN", "").strip()
         supplied = request.headers.get("X-Studio-Access-Token", "").strip()
         if not supplied and request.url.path == "/api/songs/audio":
@@ -1862,3 +1862,154 @@ async def download_song_audio(job_id: str | None = None, path: str | None = None
         raise HTTPException(status_code=502, detail=f"Audio download failed (HTTP {exc.response.status_code}).") from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail="Audio download service is unavailable.") from exc
+
+
+# Google Drive backup integration. OAuth credentials are stored only in Render env vars.
+GOOGLE_DRIVE_CALLBACK = "https://sanatan-facebook-automation.onrender.com/api/google-drive/oauth/callback"
+GOOGLE_DRIVE_SCOPES = "https://www.googleapis.com/auth/drive.file"
+
+def _init_drive_tables() -> None:
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS google_drive_oauth (
+                id INTEGER PRIMARY KEY,
+                access_token TEXT,
+                refresh_token TEXT,
+                token_expiry VARCHAR(40),
+                created_at VARCHAR(40) NOT NULL
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS google_drive_oauth_states (
+                state VARCHAR(128) PRIMARY KEY,
+                created_at VARCHAR(40) NOT NULL
+            )
+        """))
+
+@app.get("/api/google-drive/status")
+def google_drive_status() -> dict:
+    configured = bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET"))
+    try:
+        _init_drive_tables()
+        with engine.connect() as connection:
+            row = connection.execute(text("SELECT refresh_token FROM google_drive_oauth WHERE id = 1")).first()
+        connected = bool(row and row[0])
+    except Exception:
+        connected = False
+    return {"configured": configured, "connected": connected, "provider": "Google Drive",
+            "backup_scope": "Studio-created Drive files", "callback_url": GOOGLE_DRIVE_CALLBACK}
+
+@app.post("/api/google-drive/oauth/start")
+def google_drive_oauth_start() -> dict:
+    client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+    if not client_id or not client_secret:
+        raise HTTPException(status_code=503, detail="Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Render first.")
+    import secrets
+    from urllib.parse import urlencode
+    _init_drive_tables()
+    state = secrets.token_urlsafe(32)
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM google_drive_oauth_states"))
+        connection.execute(text("INSERT INTO google_drive_oauth_states (state, created_at) VALUES (:state, :created_at)"),
+                           {"state": state, "created_at": datetime.now(timezone.utc).isoformat()})
+    params = {"client_id": client_id, "redirect_uri": GOOGLE_DRIVE_CALLBACK, "response_type": "code",
+              "scope": GOOGLE_DRIVE_SCOPES, "access_type": "offline", "prompt": "consent",
+              "include_granted_scopes": "true", "state": state}
+    return {"authorization_url": "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params),
+            "callback_url": GOOGLE_DRIVE_CALLBACK}
+
+@app.get("/api/google-drive/oauth/callback")
+async def google_drive_oauth_callback(code: str = "", state: str = "", error: str = ""):
+    from fastapi.responses import HTMLResponse
+    if error:
+        return HTMLResponse("<h2>Google Drive connection was cancelled.</h2>")
+    if not code or not state:
+        raise HTTPException(status_code=400, detail="Google OAuth callback is missing code or state.")
+    _init_drive_tables()
+    with engine.begin() as connection:
+        saved = connection.execute(text("SELECT state FROM google_drive_oauth_states WHERE state = :state"),
+                                   {"state": state}).first()
+        connection.execute(text("DELETE FROM google_drive_oauth_states WHERE state = :state"), {"state": state})
+    if not saved:
+        raise HTTPException(status_code=400, detail="OAuth state is invalid or already used. Start the connection again.")
+    client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+    if not client_id or not client_secret:
+        raise HTTPException(status_code=503, detail="Google Drive OAuth credentials are not configured.")
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.post("https://oauth2.googleapis.com/token", data={
+                "code": code, "client_id": client_id, "client_secret": client_secret,
+                "redirect_uri": GOOGLE_DRIVE_CALLBACK, "grant_type": "authorization_code"})
+            response.raise_for_status()
+        token = response.json()
+        if not token.get("refresh_token"):
+            raise ValueError("Google did not return a refresh token. Revoke app access and reconnect with consent.")
+        expiry = datetime.now(timezone.utc).timestamp() + int(token.get("expires_in", 3600))
+        with engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO google_drive_oauth (id, access_token, refresh_token, token_expiry, created_at)
+                VALUES (1, :access_token, :refresh_token, :token_expiry, :created_at)
+                ON CONFLICT (id) DO UPDATE SET access_token=excluded.access_token,
+                refresh_token=excluded.refresh_token, token_expiry=excluded.token_expiry
+            """), {"access_token": token.get("access_token", ""), "refresh_token": token["refresh_token"],
+                    "token_expiry": str(expiry), "created_at": datetime.now(timezone.utc).isoformat()})
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=502, detail=f"Google OAuth token exchange failed: {type(exc).__name__}.") from exc
+    return HTMLResponse("<h2>Google Drive connected to Sanatan Studio.</h2><p>You may return to the Studio.</p>")
+
+async def _google_drive_access_token() -> str:
+    _init_drive_tables()
+    with engine.connect() as connection:
+        row = connection.execute(text("SELECT access_token, refresh_token, token_expiry FROM google_drive_oauth WHERE id = 1")).first()
+    if not row or not row[1]:
+        raise HTTPException(status_code=409, detail="Google Drive is not connected yet.")
+    if row[2] and float(row[2]) > datetime.now(timezone.utc).timestamp() + 120:
+        return row[0]
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.post("https://oauth2.googleapis.com/token", data={
+                "client_id": os.getenv("GOOGLE_CLIENT_ID", "").strip(),
+                "client_secret": os.getenv("GOOGLE_CLIENT_SECRET", "").strip(),
+                "refresh_token": row[1], "grant_type": "refresh_token"})
+            response.raise_for_status()
+        token = response.json()
+        expiry = datetime.now(timezone.utc).timestamp() + int(token.get("expires_in", 3600))
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE google_drive_oauth SET access_token=:access_token, token_expiry=:expiry WHERE id=1"),
+                               {"access_token": token["access_token"], "expiry": str(expiry)})
+        return token["access_token"]
+    except (httpx.HTTPError, KeyError) as exc:
+        raise HTTPException(status_code=502, detail="Google Drive token refresh failed.") from exc
+
+@app.post("/api/google-drive/backup")
+async def google_drive_backup() -> dict:
+    """Export Studio project metadata and plans to a timestamped JSON file in Drive."""
+    access_token = await _google_drive_access_token()
+    with engine.connect() as connection:
+        projects = [dict(row) for row in connection.execute(text("SELECT * FROM projects ORDER BY created_at")).mappings().all()]
+        plans = [dict(row) for row in connection.execute(text("SELECT * FROM project_plans ORDER BY created_at")).mappings().all()]
+        voices = [dict(row) for row in connection.execute(text("SELECT * FROM voice_profiles ORDER BY created_at")).mappings().all()]
+    payload = {"backup_type": "sanatan-studio-metadata", "created_at": datetime.now(timezone.utc).isoformat(),
+               "projects": projects, "project_plans": plans, "voice_profiles": voices}
+    filename = "sanatan-studio-backup-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + ".json"
+    metadata = {"name": filename, "mimeType": "application/json"}
+    boundary = "sanatanstudio_drive_backup_boundary"
+    body = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" +
+            json.dumps(metadata) + f"\r\n--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" +
+            json.dumps(payload, ensure_ascii=False) + f"\r\n--{boundary}--").encode("utf-8")
+    try:
+        async with httpx.AsyncClient(timeout=90) as client:
+            response = await client.post("https://www.googleapis.com/upload/drive/v3/files",
+                params={"uploadType": "multipart", "fields": "id,name,mimeType,webViewLink"},
+                headers={"Authorization": f"Bearer {access_token}", "Content-Type": f"multipart/related; boundary={boundary}"},
+                content=body)
+            response.raise_for_status()
+        return {"success": True, "backup": response.json(), "included": {
+            "projects": len(projects), "project_plans": len(plans), "voice_profiles": len(voices)},
+            "note": "This first backup includes Studio database metadata and plans, not generated media binaries."}
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=502, detail=f"Google Drive upload failed (HTTP {exc.response.status_code}).") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=503, detail="Google Drive upload service is unavailable.") from exc
