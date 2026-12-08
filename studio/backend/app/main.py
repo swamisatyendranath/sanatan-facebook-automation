@@ -585,6 +585,41 @@ _DRIVE_AUTO_UPLOADED_LOCK = __import__("threading").Lock()
 _DRIVE_AUTO_UPLOADED_IDS: set[str] = set()
 
 
+def _safe_media_slug(value: str | None, fallback: str = "media") -> str:
+    raw = unicodedata.normalize("NFC", str(value or ""))
+    raw = re.sub(r"[\u0300-\u036f]", "", raw)
+    slug = re.sub(r"[^\w]+", "-", raw, flags=re.UNICODE).strip("-_")
+    return (slug[:44] or fallback)
+
+
+def _timestamped_media_filename(prefix: str, slug_source: str | None, ext: str, *, fallback: str = "media") -> str:
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    clean_prefix = re.sub(r"[^\w-]+", "", prefix or "Sanatan")[:32] or "Sanatan"
+    clean_ext = re.sub(r"[^A-Za-z0-9]", "", (ext or "bin").lstrip(".")) or "bin"
+    if slug_source and str(slug_source).strip():
+        slug = _safe_media_slug(slug_source, fallback)
+        return f"{clean_prefix}_{slug}_{stamp}.{clean_ext}"
+    return f"{clean_prefix}_{stamp}.{clean_ext}"
+
+
+def _content_disposition_header(filename: str, *, inline: bool = True) -> str:
+    from urllib.parse import quote
+
+    mode = "inline" if inline else "attachment"
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "sanatan-media.bin").strip("_") or "sanatan-media.bin"
+    utf8_quoted = quote(filename or ascii_name)
+    return f'{mode}; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_quoted}'
+
+
+def _voice_drive_filename(voice_id: str, prefix: str = "Voiceover") -> str:
+    lower = (voice_id or "").lower()
+    if "toddler_boy" in lower or "baby_boy" in lower:
+        return _timestamped_media_filename("Aarav_ToddlerBoy", "", "wav")
+    if "toddler_girl" in lower or "baby_girl" in lower:
+        return _timestamped_media_filename("Ananya_ToddlerGirl", "", "wav")
+    return _timestamped_media_filename(prefix, voice_id, "wav", fallback="voice")
+
+
 def _mark_job_drive_autosave_once(key: str) -> bool:
     with _DRIVE_AUTO_UPLOADED_LOCK:
         if key in _DRIVE_AUTO_UPLOADED_IDS:
@@ -630,7 +665,7 @@ async def generate_scene_image(project_id: str, scene_number: int, payload: Scen
         schedule_drive_base64_upload(
             engine,
             b64_data=result["image_data"],
-            file_name=f"scene-{scene_number:02d}_{uuid4().hex[:6]}.{ext}",
+            file_name=_timestamped_media_filename("Project", f"{project_row.get('title') or 'Scene'}_Scene{scene_number:02d}", ext, fallback=f"Scene{scene_number:02d}"),
             mime_type=mime,
             source_studio="projects",
             asset_type="image",
@@ -660,7 +695,7 @@ async def generate_standalone_image(payload: SceneImageRequest) -> dict:
         schedule_drive_base64_upload(
             engine,
             b64_data=result["image_data"],
-            file_name=f"artwork_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:6]}.{ext}",
+            file_name=_timestamped_media_filename("SanatanArt", payload.prompt[:48], ext, fallback="artwork"),
             mime_type=mime,
             source_studio="visuals",
             asset_type="image",
@@ -776,7 +811,12 @@ def studio_job_status(job_id: str) -> dict:
             schedule_drive_file_upload(
                 engine,
                 file_path=vpath,
-                file_name=f"animation_{job_id[:12]}.mp4",
+                file_name=_timestamped_media_filename(
+                    "Project" if proj_id else "SanatanMotion",
+                    f"{_lookup_project_title(proj_id) or ''}_Scene{sc_num:02d}" if proj_id and sc_num else job.get("model") or job_id[:12],
+                    "mp4",
+                    fallback="motion",
+                ),
                 mime_type=vmime,
                 source_studio="projects" if proj_id else "visuals",
                 asset_type="video",
@@ -798,7 +838,13 @@ def stream_studio_job_video(job_id: str) -> Response:
     return FileResponse(
         str(video_path),
         media_type=media_type,
-        headers={"Content-Disposition": "inline", "Cache-Control": "no-store"},
+        headers={
+            "Content-Disposition": _content_disposition_header(
+                _timestamped_media_filename("SanatanMotion", job_id[:16], Path(video_path).suffix or "mp4", fallback="animation"),
+                inline=True,
+            ),
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -1452,7 +1498,7 @@ async def sonex_clone_speech(
                         schedule_drive_base64_upload(
                             engine,
                             b64_data=b64_out,
-                            file_name=f"voice_{chosen_id}_{uuid4().hex[:6]}.wav",
+                            file_name=_voice_drive_filename(chosen_id, prefix="VoiceClone"),
                             mime_type=mime_type,
                             source_studio="voiceclone",
                             asset_type="audio",
@@ -1490,7 +1536,7 @@ async def sonex_clone_speech(
                         schedule_drive_base64_upload(
                             engine,
                             b64_data=b64_out,
-                            file_name=f"voice_{chosen_id}_{uuid4().hex[:6]}.wav",
+                            file_name=_voice_drive_filename(chosen_id, prefix="VoiceClone"),
                             mime_type=mime_type,
                             source_studio="voiceclone",
                             asset_type="audio",
@@ -1553,7 +1599,7 @@ async def sonex_clone_speech(
             schedule_drive_base64_upload(
                 engine,
                 b64_data=b64_out,
-                file_name=f"sonex_{chosen_id}_{uuid4().hex[:6]}.wav",
+                file_name=_voice_drive_filename(chosen_id, prefix="VoiceClone"),
                 mime_type="audio/wav",
                 source_studio="voiceclone",
                 asset_type="audio",
@@ -1596,7 +1642,7 @@ async def sonex_clone_speech(
             schedule_drive_base64_upload(
                 engine,
                 b64_data=b64_out,
-                file_name=f"toddler_{chosen_id}_{uuid4().hex[:6]}.wav",
+                file_name=_voice_drive_filename(chosen_id, prefix="ToddlerVoice"),
                 mime_type=mime_type,
                 source_studio="voiceclone",
                 asset_type="audio",
@@ -1797,7 +1843,7 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         schedule_drive_base64_upload(
             engine,
             b64_data=b64_out,
-            file_name=f"voiceover_{curated['id']}_{uuid4().hex[:6]}.wav",
+            file_name=_voice_drive_filename(curated["id"], prefix="Voiceover"),
             mime_type=mime_type,
             source_studio="voiceover",
             asset_type="audio",
@@ -1926,7 +1972,10 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
         schedule_drive_base64_upload(
             engine,
             b64_data=audio_b64,
-            file_name=f"voiceover_{voice}_{uuid4().hex[:6]}.wav",
+            file_name=_voice_drive_filename(
+                payload.voice_persona if payload.voice_persona in ("baby_boy", "baby_girl") else voice,
+                prefix="Voiceover",
+            ),
             mime_type="audio/wav",
             source_studio="voiceover",
             asset_type="audio",
@@ -1969,7 +2018,12 @@ async def generate_project_voiceover(project_id: str, payload: VoiceoverRequest)
         schedule_drive_base64_upload(
             engine,
             b64_data=result["audio_data"],
-            file_name=f"project_voiceover_{result.get('voice', payload.voice)}_{uuid4().hex[:6]}.wav",
+            file_name=_timestamped_media_filename(
+                "Project",
+                f"{project_row.get('title') or 'Narration'}_{result.get('voice', payload.voice)}",
+                "wav",
+                fallback="narration",
+            ),
             mime_type=result.get("mime_type") or "audio/wav",
             source_studio="projects",
             asset_type="audio",
@@ -2301,7 +2355,7 @@ async def get_song_generation(job_id: str) -> dict:
                 schedule_drive_file_upload(
                     engine,
                     file_path=spath,
-                    file_name=f"song_{job_id[:12]}{spath.suffix or '.mp3'}",
+                    file_name=_timestamped_media_filename("SanatanSong", job_id[:16], spath.suffix or "mp3", fallback="bhajan"),
                     mime_type=smime,
                     source_studio="songs",
                     asset_type="audio",
@@ -2366,10 +2420,17 @@ async def download_song_audio(job_id: str | None = None, path: str | None = None
         if audio_file is None:
             raise HTTPException(status_code=404, detail="Generated song audio was not found.")
         audio_path, media_type = audio_file
+        ext = Path(audio_path).suffix.lstrip(".") or ("wav" if "wav" in media_type else "flac" if "flac" in media_type else "mp3")
         return FileResponse(
             str(audio_path),
             media_type=media_type,
-            headers={"Content-Disposition": "inline", "Cache-Control": "no-store"},
+            headers={
+                "Content-Disposition": _content_disposition_header(
+                    _timestamped_media_filename("SanatanSong", job_id[:16], ext, fallback="bhajan"),
+                    inline=True,
+                ),
+                "Cache-Control": "no-store",
+            },
         )
 
     if not path:
@@ -2388,8 +2449,18 @@ async def download_song_audio(job_id: str | None = None, path: str | None = None
         media_type = response.headers.get("content-type", "audio/mpeg").split(";")[0]
         if not media_type.startswith("audio/") and media_type != "application/octet-stream":
             raise HTTPException(status_code=502, detail="Provider did not return an audio file.")
-        return Response(content=response.content, media_type=media_type,
-                        headers={"Content-Disposition": "inline", "Cache-Control": "no-store"})
+        ext = "wav" if "wav" in media_type else ("flac" if "flac" in media_type else "mp3")
+        return Response(
+            content=response.content,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": _content_disposition_header(
+                    _timestamped_media_filename("SanatanSong", "track", ext, fallback="bhajan"),
+                    inline=True,
+                ),
+                "Cache-Control": "no-store",
+            },
+        )
     except HTTPException:
         raise
     except httpx.HTTPStatusError as exc:
@@ -2495,7 +2566,13 @@ async def drive_stream_asset(asset_id: str):
     return StreamingResponse(
         _iter_stream(),
         media_type=asset.get("mime_type") or "application/octet-stream",
-        headers={"Content-Disposition": "inline", "Cache-Control": "no-store"},
+        headers={
+            "Content-Disposition": _content_disposition_header(
+                asset.get("file_name") or _timestamped_media_filename("SanatanAsset", asset_id, "bin"),
+                inline=True,
+            ),
+            "Cache-Control": "no-store",
+        },
     )
 
 

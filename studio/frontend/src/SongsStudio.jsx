@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, BookmarkPlus, Download, History, LoaderCircle, Music2, RefreshCw, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
+import { AudioLines, BookmarkPlus, Download, History, LoaderCircle, Music2, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
 import {
+  buildDescriptiveFileName,
   exportMediaFile,
   formatApiError,
-  mediaFileStamp,
   safeParseJson,
   studioFetch,
   studioFetchBlobUrl,
-  unicodeSafeSlug,
 } from "./studioApi.js";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -179,8 +178,20 @@ export default function SongsStudio() {
   const [audioUrl, setAudioUrl] = useState("");
   const [resultFormat, setResultFormat] = useState("mp3");
   const [tracks, setTracks] = useState([]);
+  const [undoClear, setUndoClear] = useState(null);
   const pollRef = useRef(false);
   const tracksRef = useRef([]);
+
+  function resetSongFields() {
+    setActivePresetId("");
+    setForm(current => ({
+      ...initial,
+      engine: provider?.default_model || initial.engine,
+      model: provider?.default_model || initial.model,
+    }));
+    setUndoClear(null);
+    setError("");
+  }
 
   useEffect(() => {
     tracksRef.current = tracks;
@@ -489,7 +500,12 @@ export default function SongsStudio() {
           setAudioUrl(url);
           const engineObj = (provider.engines || DEFAULT_ENGINES).find(item => item.id === (status.engine || form.engine));
           const trackTitle = form.title.trim() || "Devotional Song";
-          const downloadName = `${unicodeSafeSlug(form.title || form.caption || form.lyrics, "sanatan-song")}_${form.language || "audio"}_${mediaFileStamp()}.${finalFmt}`;
+          const downloadName = buildDescriptiveFileName({
+            prefix: "SanatanSong",
+            title: form.title || form.caption || form.lyrics.slice(0, 48),
+            fallback: form.language || "Bhajan",
+            ext: finalFmt,
+          });
           setTracks(prev => [
             {
               id: data.job_id,
@@ -559,53 +575,81 @@ export default function SongsStudio() {
         ))}
       </div>
 
-      <div className="voice-section-title"><AudioLines size={18} /><strong>Song brief</strong></div>
+      <div className="song-label-row" style={{ marginBottom: "8px" }}>
+        <div className="voice-section-title" style={{ margin: 0 }}><AudioLines size={18} /><strong>Song brief</strong></div>
+        <button
+          type="button"
+          className="song-clear-btn"
+          onClick={resetSongFields}
+          disabled={busy}
+          title="Reset title, style, lyrics & settings to defaults"
+        >
+          <RotateCcw size={12} /> Reset All
+        </button>
+      </div>
+      {undoClear && (
+        <div className="undo-toast" role="status">
+          <span>Cleared {undoClear.label}.</span>
+          <button
+            type="button"
+            className="text-copy-btn"
+            onClick={() => {
+              setForm(current => ({ ...current, [undoClear.field]: undoClear.value }));
+              setUndoClear(null);
+            }}
+          >
+            Undo
+          </button>
+        </div>
+      )}
       <div className="song-fields">
         <div className="song-field song-field-stack">
           <div className="song-input-group">
             <div className="song-label-row">
               <label htmlFor="song-title">Title</label>
-              {form.title && (
-                <button
-                  type="button"
-                  className="song-clear-btn"
-                  onClick={() => setForm(current => ({ ...current, title: "" }))}
-                  aria-label="Clear title"
-                >
-                  <X size={12} /> Clear
-                </button>
-              )}
+              <button
+                type="button"
+                className="song-clear-btn"
+                disabled={!form.title.trim() || busy}
+                onClick={() => {
+                  setUndoClear({ field: "title", label: "Title", value: form.title });
+                  setForm(current => ({ ...current, title: "" }));
+                }}
+                aria-label="Clear title"
+              >
+                <X size={12} /> Clear
+              </button>
             </div>
             <input
               id="song-title"
               className="voice-textarea song-title-input"
               value={form.title}
-              onChange={e => setForm({ ...form, title: e.target.value })}
+              onChange={e => { setForm({ ...form, title: e.target.value }); if (undoClear?.field === "title") setUndoClear(null); }}
               placeholder="e.g. Shri Hanuman Chalisa (optional download name)"
             />
           </div>
           <div className="song-input-group">
             <div className="song-label-row">
               <label htmlFor="song-direction">Style</label>
-              {form.caption && (
-                <button
-                  type="button"
-                  className="song-clear-btn"
-                  onClick={() => {
-                    setActivePresetId("");
-                    setForm(current => ({ ...current, caption: "" }));
-                  }}
-                  aria-label="Clear style"
-                >
-                  <X size={12} /> Clear
-                </button>
-              )}
+              <button
+                type="button"
+                className="song-clear-btn"
+                disabled={!form.caption.trim() || busy}
+                onClick={() => {
+                  setUndoClear({ field: "caption", label: "Style", value: form.caption });
+                  setActivePresetId("");
+                  setForm(current => ({ ...current, caption: "" }));
+                }}
+                aria-label="Clear style"
+              >
+                <X size={12} /> Clear
+              </button>
             </div>
             <textarea
               id="song-direction"
               className="voice-textarea song-direction-input"
               value={form.caption}
-              onChange={e => setForm({ ...form, caption: e.target.value })}
+              onChange={e => { setForm({ ...form, caption: e.target.value }); if (undoClear?.field === "caption") setUndoClear(null); }}
               placeholder="Describe instruments, mood, tempo, and vocal feel — or tap a Sanatan preset above…"
               maxLength={2000}
             />
@@ -625,26 +669,26 @@ export default function SongsStudio() {
                   Use {activePreset.label} template
                 </button>
               )}
-              {form.lyrics && (
-                <button
-                  type="button"
-                  className="song-clear-btn"
-                  onClick={() => {
-                    setForm(current => ({ ...current, lyrics: "" }));
-                    setError("");
-                  }}
-                  aria-label="Clear lyrics"
-                >
-                  <X size={12} /> Clear
-                </button>
-              )}
+              <button
+                type="button"
+                className="song-clear-btn"
+                disabled={!form.lyrics.trim() || busy}
+                onClick={() => {
+                  setUndoClear({ field: "lyrics", label: "Lyrics", value: form.lyrics });
+                  setForm(current => ({ ...current, lyrics: "" }));
+                  setError("");
+                }}
+                aria-label="Clear lyrics"
+              >
+                <X size={12} /> Clear
+              </button>
             </div>
           </div>
           <textarea
             id="song-lyrics"
             className="voice-textarea song-lyrics-input"
             value={form.lyrics}
-            onChange={e => setForm({ ...form, lyrics: e.target.value })}
+            onChange={e => { setForm({ ...form, lyrics: e.target.value }); if (undoClear?.field === "lyrics") setUndoClear(null); }}
             placeholder={"[Mukhda]\nयहाँ अपने भजन के बोल लिखें या paste करें…\n\n[Antara 1]\n…"}
             maxLength={12000}
             required
@@ -897,7 +941,12 @@ export default function SongsStudio() {
               const blob = await resp.blob();
               await exportMediaFile({
                 blob,
-                fileName: `${unicodeSafeSlug(form.title || form.caption || form.lyrics, "sanatan-song")}_${form.language || "audio"}_${mediaFileStamp()}.${resultFormat}`,
+                fileName: buildDescriptiveFileName({
+                  prefix: "SanatanSong",
+                  title: form.title || form.caption || form.lyrics.slice(0, 48),
+                  fallback: form.language || "Bhajan",
+                  ext: resultFormat,
+                }),
                 title: form.title || "Devotional Song",
               });
             }}
