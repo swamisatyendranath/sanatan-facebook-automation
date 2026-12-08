@@ -470,6 +470,7 @@ export default function VoiceoverStudio() {
         dataUrl: `data:${cloneAudioMime};base64,${cloneAudioBase64}`,
         fileName,
         title: cloneVoiceName || "My cloned voice narration",
+        apiBase: API,
       });
       setCloneError("");
     } catch (err) {
@@ -556,16 +557,21 @@ export default function VoiceoverStudio() {
 
   async function download() {
     if (!audioUrl) return;
-    await exportMediaFile({
-      dataUrl: audioUrl,
-      fileName: buildVoiceFileName(
-        selectedCuratedPresetId,
-        "Voiceover",
-        `${voice}_${textValue.slice(0, 32) || language}`,
-        "wav"
-      ),
-      title: "Sanatan AI Voiceover",
-    });
+    try {
+      await exportMediaFile({
+        dataUrl: audioUrl,
+        fileName: buildVoiceFileName(
+          selectedCuratedPresetId,
+          "Voiceover",
+          `${voice}_${textValue.slice(0, 32) || language}`,
+          "wav"
+        ),
+        title: "Sanatan AI Voiceover",
+        apiBase: API,
+      });
+    } catch (err) {
+      setError(err?.message || "Could not download voice-over audio.");
+    }
   }
 
   const filteredGeminiVoices = voices.filter(([name]) => {
@@ -867,7 +873,7 @@ export default function VoiceoverStudio() {
             <div className="audio-result">
               <strong>Voice-over preview</strong>
               <audio controls controlsList="nodownload" src={audioUrl} />
-              <button className="secondary-btn" onClick={download}><Download size={15} /> Download WAV</button>
+              <button type="button" className="secondary-btn" onClick={download}><Download size={15} /> Download WAV</button>
             </div>
           )}
           {message && <div className="notice">{message}</div>}

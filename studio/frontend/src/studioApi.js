@@ -113,12 +113,22 @@ async function dataUrlToBlob(dataUrl) {
 
 function isMobileBrowser() {
   if (typeof navigator === "undefined") return false;
-  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  const ua = navigator.userAgent || "";
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+  // Detect Android tablets / iPadOS when browser sends "Desktop site" Linux/Macintosh UA.
+  return typeof navigator.maxTouchPoints === "number" && navigator.maxTouchPoints > 1 && /Macintosh|Linux/i.test(ua);
 }
 
-export async function exportMediaFile({ dataUrl = "", blob = null, fileName = "sanatan-media.bin", title = "Sanatan Studio Export" }) {
+export async function exportMediaFile({
+  dataUrl = "",
+  blob = null,
+  fileName = "sanatan-media.bin",
+  title = "Sanatan Studio Export",
+  apiBase = STUDIO_API_BASE,
+}) {
   if (!dataUrl && !blob) return;
   const safeFileName = String(fileName || "sanatan-media.bin").replace(/[\\/:*?"<>|]+/g, "_");
+  const cleanApiBase = String(apiBase || STUDIO_API_BASE || "").replace(/\/$/, "");
 
   if (Capacitor.isNativePlatform()) {
     let base64Data = "";
@@ -147,34 +157,33 @@ export async function exportMediaFile({ dataUrl = "", blob = null, fileName = "s
   const resolvedBlob = blob || (await dataUrlToBlob(dataUrl));
   const resolvedMime = (resolvedBlob && resolvedBlob.type) || "application/octet-stream";
 
-  // Android Chrome & mobile PWAs ignore `<a download>` on `blob:` / `data:` URLs.
-  // First attempt a disk-backed Content-Disposition attachment download on the backend so Android DownloadManager
-  // saves strictly under `safeFileName`, then fall back to Web Share Level 2 (`File`) before `blob:` URLs.
+  // On Android Chrome & mobile browsers, NEVER use `blob:` / `data:` `<a download>` because
+  // Android DownloadManager ignores `download="..."` and saves generic `download.wav` / `download.bin`.
   if (isMobileBrowser() && resolvedBlob) {
-    if (STUDIO_API_BASE && resolvedBlob.size <= 44 * 1024 * 1024) {
+    let tempErr = null;
+    if (cleanApiBase && resolvedBlob.size <= 44 * 1024 * 1024) {
       try {
         const upForm = new FormData();
         upForm.append("file", resolvedBlob, safeFileName);
         upForm.append("filename", safeFileName);
-        const prepRes = await studioFetch(`${STUDIO_API_BASE}/api/media/download-temp`, {
+        const prepRes = await studioFetch(`${cleanApiBase}/api/media/download-temp`, {
           method: "POST",
           body: upForm,
         });
-        if (prepRes.ok) {
-          const prepData = await prepRes.json().catch(() => ({}));
-          if (prepData?.download_path) {
-            const link = document.createElement("a");
-            link.href = `${STUDIO_API_BASE}${prepData.download_path}`;
-            link.download = safeFileName;
-            link.rel = "noopener";
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-            return;
-          }
+        if (!prepRes.ok) {
+          const detail = await prepRes.text().catch(() => "");
+          throw new Error(`HTTP ${prepRes.status} ${detail}`.trim());
         }
-      } catch {
-        // Fall through cleanly to navigator.share / blob fallback when offline or unreachable.
+        const prepData = await prepRes.json().catch(() => ({}));
+        if (!prepData?.download_path) {
+          throw new Error("Missing download_path in /api/media/download-temp response.");
+        }
+        const directDownloadUrl = `${cleanApiBase}${prepData.download_path}`;
+        window.location.assign(directDownloadUrl);
+        return;
+      } catch (err) {
+        tempErr = err;
+        console.error("[exportMediaFile] /api/media/download-temp failed, falling back to navigator.share:", err);
       }
     }
 
@@ -188,7 +197,11 @@ export async function exportMediaFile({ dataUrl = "", blob = null, fileName = "s
       }
     } catch (shareErr) {
       if (shareErr?.name === "AbortError") return;
+      console.error("[exportMediaFile] navigator.share fallback failed:", shareErr);
+      throw shareErr;
     }
+
+    throw tempErr || new Error(`Could not export ${safeFileName} cleanly on this mobile browser. Ensure backend connection is awake or use Save / Share.`);
   }
 
   let href = dataUrl;
