@@ -212,7 +212,11 @@ def _allow_flux_schnell(model_choice: str) -> bool:
 def hf_image_models(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_MODELS", "").strip()
     base = [m.strip() for m in re.split(r"[,;\s]+", override) if m.strip()] if override else list(DEFAULT_HF_IMAGE_MODELS)
-    if model_choice in ("flux_2_dev", "qwen_image_2512"):
+    if model_choice == "qwen_image_2512":
+        # Qwen-Image-2512 is not currently served by HF's hf-inference provider.
+        # Use its official ZeroGPU Space only; never send it to the generic Router.
+        return []
+    if model_choice == "flux_2_dev":
         preferred = ["black-forest-labs/FLUX.1-dev", "stabilityai/stable-diffusion-3.5-large"]
     elif model_choice == "flux_1_schnell":
         preferred = ["black-forest-labs/FLUX.1-schnell"]
@@ -230,8 +234,11 @@ def hf_image_models(model_choice: str = "auto_best") -> list[str]:
 def hf_image_spaces(model_choice: str = "auto_best") -> list[str]:
     override = os.getenv("HF_IMAGE_SPACES", "").strip()
     base = [s.strip() for s in re.split(r"[,;\s]+", override) if s.strip()] if override else list(DEFAULT_HF_IMAGE_SPACES)
-    if model_choice == "flux_2_dev":
-        preferred = ["black-forest-labs/FLUX.1-dev", "Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]
+    if model_choice == "qwen_image_2512":
+        # Do not append any other Space or legacy model for an explicit Qwen request.
+        return ["Qwen/Qwen-Image-2512"]
+    elif model_choice == "flux_2_dev":
+        preferred = ["black-forest-labs/FLUX.1-dev"]
     elif model_choice == "flux_1_schnell":
         preferred = ["black-forest-labs/FLUX.1-schnell"]
     else:
@@ -384,6 +391,35 @@ def _decode_base64_image_data_url(data_url: str, *, max_bytes: int = 12_000_000)
     return raw, mime_type
 
 
+def _validate_generated_image_bytes(raw: bytes) -> tuple[bool, str]:
+    """Reject corrupt or effectively all-black provider outputs before returning them."""
+    if not raw or len(raw) <= 256:
+        return False, "empty or undersized image payload"
+    try:
+        from PIL import Image, ImageStat  # type: ignore
+    except ImportError:
+        if raw.startswith(b"\x89PNG\r\n\x1a\n") or raw.startswith(b"\xff\xd8\xff") or (raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"):
+            return True, ""
+        return False, "unrecognized image signature"
+    try:
+        with Image.open(BytesIO(raw)) as image:
+            image.verify()
+        with Image.open(BytesIO(raw)) as image:
+            image = image.convert("RGB")
+            image.thumbnail((96, 96))
+            extrema = image.getextrema()
+            # Only reject truly near-zero, near-uniform frames; legitimate dark
+            # devotional/night scenes must remain valid.
+            if all(high <= 2 for low, high in extrema):
+                return False, "provider returned an all-black image"
+            stats = ImageStat.Stat(image)
+            if max(stats.mean) <= 1.0 and max(stats.stddev) <= 0.75:
+                return False, "provider returned an almost-black uniform image"
+    except Exception as exc:
+        return False, f"invalid image bytes: {type(exc).__name__}: {str(exc)[:120]}"
+    return True, ""
+
+
 def _detect_image_mime(raw: bytes, fallback: str = "image/jpeg") -> str:
     if raw.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
@@ -404,6 +440,41 @@ _ATTIRE_NEGATIVE_GUARD = (
 )
 
 
+def _deity_art_direction(prompt: str) -> tuple[str, str]:
+    """Add tradition-aware visual direction without replacing the creator's own prompt."""
+    text = " ".join((prompt or "").strip().split())
+    deity_rules = (
+        (
+            r"\b(?:shiva|mahadev|mahadeva|bholenath|neelkanth|nilkanth|pashupati|shankar)\b",
+            "Depict Lord Shiva with unmistakable, reverent Shaiva iconography: a timeless divine presence, not a generic fashion-model or actor portrait; ash-blue or cool blue-grey skin with natural sacred-ash texture; clearly readable three horizontal Tripundra lines and a distinct third eye centered on the forehead; long matted jata gathered in a high jatamakuta with a luminous crescent moon and a delicate, visible stream of Ganga flowing naturally from the locks; calm compassionate face and meditative half-closed eyes; subtle Neelakantha blue throat; Vasuki naturally coiled around the neck; authentic layered rudraksha malas; tiger-skin vastra with modest saffron dhoti. SCENE COMPOSITION: create a complete sacred environment, not an isolated character portrait. Show Shiva seated in serene meditation on a natural stone tiger-skin asana at Mount Kailash; include Nandi the white bull clearly visible beside him in the foreground, a sacred black Shiva lingam with tripundra and Om marking adorned with fresh flowers, a small glowing brass diya and a traditional kalash nearby, and a tall trishul with damaru placed respectfully to one side. Surround them with majestic snow-covered Himalayan peaks, a subtle flowing stream, soft clouds and atmospheric depth. Keep Shiva as the dominant focal subject while Nandi and the worship elements remain clearly visible and correctly proportioned. Keep every sacred attribute anatomically coherent and readable. Integrate a subtle radiant aura into motivated cinematic lighting, not as a pasted graphic. Use a wide environmental composition with layered foreground, middle-ground and background, lifelike skin, fur, fabric, stone and brass textures, controlled highlights, rich but natural devotional color grading. Avoid tight headshots, waist-up crops, empty studio-like backgrounds, and fashion-poster posing."
+        ),
+        (
+            r"\b(?:vishnu|narayan|narayana|krishna|rama|ram)\b",
+            "Preserve unmistakable traditional Vaishnava iconography and sacred attributes accurately; serene compassionate divine expression, authentic Indian devotional costume and ornaments, coherent hands and attributes, refined luminous aura, majestic feature-film composition and realistic materials. Avoid generic fantasy styling or modern fashion-model appearance."
+        ),
+        (
+            r"\b(?:durga|mahakali|kali|parvati|lakshmi|saraswati)\b",
+            "Preserve unmistakable traditional Shakta iconography, accurate sacred attributes and hand positions, dignified powerful compassionate expression, authentic Indian textiles and ornaments, coherent anatomy, refined divine aura and majestic devotional feature-film composition. Avoid generic fantasy armor or distorted hands."
+        ),
+        (
+            r"\b(?:ganesha|ganesh|ganapati)\b",
+            "Depict Lord Ganesha with a naturally integrated elephant head, expressive gentle eyes, accurate trunk and tusks, traditional crown and ornaments, authentic Indian devotional attire, coherent sacred attributes and hands, warm divine aura, richly detailed devotional feature-film composition. Avoid mascot, toy, or cartoon styling."
+        ),
+        (
+            r"\b(?:hanuman|maruti|anjaneya)\b",
+            "Depict Lord Hanuman with dignified traditional vanara features, compassionate strength, authentic sacred ornaments and dhoti, accurate gada when requested, coherent anatomy and hands, reverent divine aura, and majestic devotional feature-film composition. Avoid cartoon, mascot, or generic human-superhero styling."
+        ),
+    )
+    for pattern, direction in deity_rules:
+        if re.search(pattern, text, re.IGNORECASE):
+            return direction, (
+                "generic fashion model, actor cosplay, modern fashion, western fantasy armor, "
+                "generic superhero, inaccurate deity iconography, misplaced third eye, malformed sacred symbols, "
+                "distorted hands, extra fingers, extra limbs, duplicated ornaments"
+            )
+    return "", ""
+
+
 def _compose_styled_image_prompt(
     *,
     prompt: str,
@@ -416,11 +487,25 @@ def _compose_styled_image_prompt(
 ) -> tuple[str, str]:
     preset_cfg = IMAGE_STYLE_PRESETS.get(style_preset) or IMAGE_STYLE_PRESETS["photorealistic_mythology"]
     ratio_hint = {
-        "9:16": "Vertical 9:16 portrait composition.",
-        "16:9": "Horizontal 16:9 widescreen film frame.",
-        "1:1": "Balanced 1:1 square sacred portrait composition.",
-        "4:5": "Vertical 4:5 editorial devotional framing.",
-    }.get(aspect_ratio, "Balanced framing.")
+        "9:16": (
+            "Vertical 9:16 FULL ENVIRONMENTAL CINEMATIC FRAME, not a portrait crop: "
+            "show the complete scene from foreground to distant background, full seated or standing body "
+            "when relevant, visible surroundings and sacred story elements; keep the main subject moderately "
+            "sized in the frame with generous environment around it."
+        ),
+        "16:9": (
+            "Horizontal 16:9 widescreen cinematic establishing frame with layered foreground, midground "
+            "and background; show the complete environment and all story-critical subjects."
+        ),
+        "1:1": (
+            "Square 1:1 environmental devotional composition, subject and meaningful surroundings both "
+            "clearly visible; avoid tight headshot framing."
+        ),
+        "4:5": (
+            "Vertical 4:5 environmental devotional composition with full scene context and visible surroundings, "
+            "not a headshot or cropped fashion portrait."
+        ),
+    }.get(aspect_ratio, "Environmental cinematic framing with visible surroundings.")
 
     ref_hint = ""
     if reference_images:
@@ -437,20 +522,38 @@ def _compose_styled_image_prompt(
         ref_hint = f" {mode_phrase} from reference images (reference weight {reference_weight:.2f}). {labels}".strip()
 
     user_clean = " ".join((prompt or "").strip().split())
+    deity_direction, deity_negative = _deity_art_direction(user_clean)
     if _DEITY_ATTIRE_RE.search(user_clean) and not re.search(r"\b(?:dhoti|saree|robes|angavastram|attire)\b", user_clean, re.IGNORECASE):
         user_clean = (
             f"{user_clean}, modestly attired in traditional silk dhoti or sacred robes, angavastram drape, and rudraksha beads"
         )
-    style_suffix = f" {ratio_hint} Style: {preset_cfg['suffix']}. No text, no watermark.{ref_hint}"
+    direction_suffix = f" Sacred visual direction: {deity_direction}." if deity_direction else ""
+    composition_lock = (
+        " COMPOSITION OVERRIDE (higher priority than style): depict a complete story scene, not a character "
+        "portrait. Keep the camera far enough back to show the location and all named supporting elements. "
+        "Use a wide/medium-wide establishing shot, layered foreground, midground and background, clear spatial "
+        "relationships, and substantial visible environment. The main character must not fill the frame. "
+        "No close-up, extreme close-up, headshot, bust shot, waist-up crop, studio portrait, centered passport "
+        "pose, or empty blurred backdrop."
+    )
+    style_suffix = (
+        f" {ratio_hint} Style: {preset_cfg['suffix']}.{direction_suffix}"
+        f"{composition_lock} No text, no watermark.{ref_hint}"
+    )
     budget = max(200, 3200 - len(style_suffix))
     full_prompt = user_clean[:budget].rstrip() + style_suffix
 
     neg_parts = [
         p.strip()
-        for p in (negative_prompt or "", _ATTIRE_NEGATIVE_GUARD, preset_cfg["negative"])
+        for p in (negative_prompt or "", deity_negative, _ATTIRE_NEGATIVE_GUARD, preset_cfg["negative"])
         if p and p.strip()
     ]
-    merged_neg = ", ".join(dict.fromkeys(neg_parts))[:1000]
+    neg_parts.extend([
+        "close-up portrait, extreme close-up, headshot, bust portrait, waist-up crop, fashion portrait, "
+        "passport photo composition, isolated subject, empty studio background, cropped environment, "
+        "missing requested supporting subjects, missing requested sacred objects"
+    ])
+    merged_neg = ", ".join(dict.fromkeys(neg_parts))[:1400]
     return full_prompt, merged_neg
 
 
@@ -786,7 +889,12 @@ def _try_hf_space_image(
     hf_w = max(512, (int(width) // 16) * 16)
     hf_h = max(512, (int(height) // 16) * 16)
     space_list = list(spaces) if spaces is not None else hf_image_spaces(model_choice)
-    overall_deadline = time.monotonic() + 75.0
+    # Give every configured account a fair chance. Image generation previously
+    # used a fixed 75s total deadline, which could expire after only 1-2 accounts.
+    # Each account gets up to 38s for the generation attempt plus connection/schema
+    # overhead; preserve the old 75s minimum when there are no configured tokens.
+    token_attempt_budget = max(1, len(ordered_toks)) * 48.0
+    overall_deadline = time.monotonic() + max(75.0, token_attempt_budget + 12.0)
     last_error = "Hugging Face ZeroGPU image Spaces failed or timed out."
 
     for space_id in space_list:
@@ -1160,7 +1268,7 @@ def _call_hf_image_model(
     model_choice: str = "auto_best",
     fallback_used: bool = False,
 ) -> dict[str, Any]:
-    """Run high-detail HF models (Qwen-2512 / Qwen-Image / FLUX.1-dev / SD 3.5); FLUX.1-schnell stays disabled unless explicitly requested."""
+    """Route explicit Qwen/FLUX choices without silent downgrade; Schnell stays opt-in."""
     all_inf_models = hf_image_models(model_choice)
     high_detail_inf = [m for m in all_inf_models if m != "black-forest-labs/FLUX.1-schnell"]
     explicit_schnell_inf = [m for m in all_inf_models if m == "black-forest-labs/FLUX.1-schnell"]
@@ -1186,19 +1294,24 @@ def _call_hf_image_model(
         if explicit_schnell_spaces:
             stages.append(("HF Schnell ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": explicit_schnell_spaces}))
     elif model_choice == "qwen_image_2512":
+        # A user-selected Qwen model must never silently downgrade or call an
+        # unsupported hf-inference provider. The official 2512 ZeroGPU Space is
+        # the only configured hosted route for this model.
         if qwen_spaces:
-            stages.append(("Qwen ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
-        if high_detail_inf:
-            stages.append(("HF High-Detail Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
+            stages.append(("Qwen Image 2512 ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
+    elif model_choice == "flux_2_dev":
+        # FLUX is used only when explicitly selected. Try the direct inference
+        # endpoint first so a successful primary route is not mislabeled as fallback.
+        flux_inf = [m for m in all_inf_models if "flux" in m.lower()]
+        if flux_inf:
+            stages.append(("HF FLUX Inference", _try_hf_inference_image, {**common, "models": flux_inf}))
         if other_hd_spaces:
-            stages.append(("HF FLUX.1-dev ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": other_hd_spaces}))
+            stages.append(("HF FLUX ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": other_hd_spaces}))
     else:
-        # Try HF Router Serverless Inference (FLUX.1-dev -> Qwen-Image -> SD 3.5 -> SDXL) first, then ZeroGPU Spaces.
-        if high_detail_inf:
-            stages.append(("HF Router Serverless Inference", _try_hf_inference_image, {**common, "models": high_detail_inf}))
-        hd_spaces = [*qwen_spaces, *other_hd_spaces] if model_choice != "flux_2_dev" else [*other_hd_spaces, *qwen_spaces]
-        if hd_spaces:
-            stages.append(("HF High-Detail ZeroGPU", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": hd_spaces}))
+        # Auto may try the official Qwen ZeroGPU Space first. Do not call
+        # hf-inference for Qwen: the model has no supported provider there.
+        if qwen_spaces:
+            stages.append(("Qwen ZeroGPU (preferred)", _try_hf_space_image, {**common, "aspect_ratio": aspect_ratio, "spaces": qwen_spaces}))
 
     errors: list[str] = []
     for idx, (stage_label, fn, kwargs) in enumerate(stages):
@@ -1341,8 +1454,9 @@ def _try_nvidia_image(
                     if not encoded and isinstance(data.get("data"), list) and data["data"] and isinstance(data["data"][0], dict):
                         encoded = data["data"][0].get("b64_json")
                 if encoded:
-                    raw = base64.b64decode(encoded)
-                    if len(raw) > 256:
+                    raw = base64.b64decode(encoded, validate=True)
+                    image_ok, image_error = _validate_generated_image_bytes(raw)
+                    if image_ok:
                         return {
                             "mime_type": _detect_image_mime(raw, "image/png"),
                             "image_data": str(encoded),
@@ -1352,8 +1466,11 @@ def _try_nvidia_image(
                             "reference_images_used": False,
                             "image_size": f"{nim_w}x{nim_h}",
                         }
+                    errors.append(f"{model_name}: rejected output: {image_error}")
+                    logger.warning("NVIDIA NIM %s returned unusable image: %s", model_name, image_error)
+                    continue
                 errors.append(f"{model_name}: empty image payload from NVIDIA NIM")
-                break
+                continue
             except (httpx.TimeoutException, TimeoutError) as exc:
                 # Do not retry remaining keys on ReadTimeout/connect timeout; fall through immediately.
                 err_msg = f"{model_name}: {type(exc).__name__}: {str(exc)[:180]}"
@@ -1385,11 +1502,15 @@ def _cinematic_art_director_prompt(
     director_system = (
         "You are a Cinematic Art Director for authentic Indian devotional epic cinema.\n"
         f"Style: {preset_cfg['label']}. Aspect framing: {aspect_ratio}.\n"
-        "Expand the user's concise prompt into a vivid single-paragraph English visual prompt strictly preserving "
-        "the exact deity/character, masculine/feminine accuracy, and setting. Include: radiant luminous golden Om "
-        "mandala halo behind sacred deity figures when fitting, authentic sacred attributes & traditional attire, "
-        "dramatic volumetric god-rays, deep atmospheric shadows, rich filmic contrast, and ultra-sharp skin, fabric, "
-        "metal, and stone textures. Output only the expanded image prompt text (60-130 words, no quotes or markdown)."
+        "Expand the user's concise prompt into a vivid single-paragraph English visual prompt while STRICTLY "
+        "preserving every requested scene element, setting, supporting subject and object. Never replace a described "
+        "environmental scene with a generic deity portrait. For vertical 9:16, use a full environmental establishing "
+        "composition: camera pulled back, full scene context, visible foreground/midground/background, subject not "
+        "filling the frame. Explicitly retain named elements such as Nandi, Shiva lingam, diya, kalash, trishul and "
+        "Kailash whenever the user requests them. No close-up, headshot, bust shot or waist-up crop unless the user "
+        "explicitly asks for one. Include authentic sacred attributes & traditional attire, motivated cinematic light, "
+        "rich filmic contrast and detailed natural textures. Output only the expanded image prompt text (80-150 words, "
+        "no quotes or markdown)."
     )
 
     if keys:
@@ -1560,6 +1681,7 @@ def generate_studio_image(
 
     nvidia_ready = bool(nvidia_api_keys_list()) and not refs
     gemini_ready = bool(gemini_api_keys_list())
+    hf_ready = bool(hf_tokens_list()) and not refs
     cf_ready = bool(os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip() and os.getenv("CLOUDFLARE_API_TOKEN", "").strip())
 
     if choice == "nvidia":
@@ -1591,7 +1713,19 @@ def generate_studio_image(
         if gemini_ready:
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
         pipeline.append(("Pollinations AI", _run_pollinations))
-    elif choice in ("qwen_image_2512", "flux_2_dev", "flux_1_schnell"):
+    elif choice == "qwen_image_2512":
+        # Try the selected Qwen model first, but never make its ZeroGPU quota a
+        # single point of failure. If HF quota is exhausted, continue through
+        # independent providers; NVIDIA output is validated and rejected if black.
+        pipeline = [("Hugging Face Qwen Image 2512", _run_hf)]
+        if nvidia_ready:
+            pipeline.append(("NVIDIA NIM fallback (FLUX)", _run_nvidia))
+        if cf_ready:
+            pipeline.append(("Cloudflare Workers AI fallback", _run_cloudflare))
+        if gemini_ready:
+            pipeline.append(("Google Gemini / Imagen fallback", _run_gemini))
+        pipeline.append(("Pollinations AI fallback", _run_pollinations))
+    elif choice in ("flux_2_dev", "flux_1_schnell"):
         pipeline = [("Hugging Face", _run_hf)]
         if nvidia_ready:
             pipeline.append(("NVIDIA NIM", _run_nvidia))
@@ -1611,6 +1745,10 @@ def generate_studio_image(
             pipeline.append(("NVIDIA NIM", _run_nvidia_models(nv_hq_models)))
         if gemini_ready:
             pipeline.append(("Google Gemini / Imagen", _run_gemini))
+        # Use the configured high-detail Hugging Face route before fast or lower-tier fallbacks.
+        # This route was previously advertised as available but omitted from the automatic pipeline.
+        if hf_ready:
+            pipeline.append(("Hugging Face High Detail (Qwen / FLUX)", _run_hf))
         if nvidia_ready and nv_fast_models:
             pipeline.append(("NVIDIA NIM Fast", _run_nvidia_models(nv_fast_models)))
         if cf_ready:

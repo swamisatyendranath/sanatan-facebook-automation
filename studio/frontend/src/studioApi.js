@@ -215,7 +215,8 @@ export const CAMERA_MOTION_OPTIONS = [
 ];
 
 export const IMAGE_MODEL_CHOICES = [
-  { id: "auto", label: "Auto Best (NVIDIA FLUX.1-dev -> Google Imagen 3 / Gemini Image -> Cloudflare -> Pollinations)" },
+  { id: "auto", label: "Auto Best (Qwen Image 2512 first -> other configured models)" },
+  { id: "qwen_image_2512", label: "Qwen Image 2512 • Hugging Face (High Detail)" },
   { id: "gemini_imagen", label: "Google Imagen 3 / Gemini Image" },
   { id: "nvidia", label: "NVIDIA NIM • FLUX.1-dev (90s High-Precision) -> FLUX.1-schnell" },
   { id: "cloudflare", label: "Cloudflare • FLUX.2-dev" },

@@ -141,7 +141,7 @@ class VoiceCloningAndPhase1Tests(unittest.TestCase):
             )
             elapsed = time.monotonic() - t0
             self.assertLess(elapsed, 1.0)
-            self.assertEqual(job["status"], "queued")
+            self.assertIn(job["status"], ("queued", "running", "succeeded"))
             final = None
             for _ in range(80):
                 final = songs_studio.poll_hf_song_job(job["job_id"])

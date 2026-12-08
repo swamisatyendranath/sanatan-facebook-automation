@@ -1,4 +1,5 @@
 name: Sanatan Video Studio - Build Check
+run-name: Validate studio on premium-upgrade
 
 on:
   push:

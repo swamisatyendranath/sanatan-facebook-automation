@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-07",
+  "date": "2026-12-08",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Monday",
-    "name_hi": "सोमवार",
-    "name_sa": "Somavāra",
-    "name": "Monday",
-    "name_local": "सोमवार"
+    "name_en": "Tuesday",
+    "name_hi": "मंगलवार",
+    "name_sa": "Maṅgalavāra",
+    "name": "Tuesday",
+    "name_local": "मंगलवार"
   },
   "tithi": {
-    "number": 14,
-    "name": "Chaturdashi",
+    "number": 15,
+    "name": "Amavasya",
     "paksha": "Krishna",
-    "full_name": "Krishna Chaturdashi",
+    "full_name": "Krishna Amavasya",
     "period": {
-      "start": "2026-12-07 02:22",
-      "end": "2026-12-08 04:13"
+      "start": "2026-12-08 04:13",
+      "end": "2026-12-09 06:21"
     },
-    "name_local": "चतुर्दशी",
+    "name_local": "अमावस्या",
     "paksha_local": "कृष्ण",
-    "full_name_local": "कृष्ण चतुर्दशी"
+    "full_name_local": "कृष्ण अमावस्या"
   },
   "nakshatra": {
-    "number": 16,
-    "name": "Vishakha",
-    "deity": "Indra-Agni",
-    "full_name": "Vishakha",
+    "number": 17,
+    "name": "Anuradha",
+    "deity": "Mitra",
+    "full_name": "Anuradha",
     "period": {
-      "start": "2026-12-06 13:38",
-      "end": "2026-12-07 15:48"
+      "start": "2026-12-07 15:48",
+      "end": "2026-12-08 18:16"
     },
-    "name_local": "विशाखा",
-    "deity_local": "इन्द्राग्नि",
-    "full_name_local": "विशाखा"
+    "name_local": "अनुराधा",
+    "deity_local": "मित्र",
+    "full_name_local": "अनुराधा"
   },
   "yoga": {
-    "number": 6,
-    "name": "Atiganda",
-    "full_name": "Atiganda",
+    "number": 7,
+    "name": "Sukarman",
+    "full_name": "Sukarma",
     "period": {
-      "start": "2026-12-06 07:41",
-      "end": "2026-12-07 07:46"
+      "start": "2026-12-07 07:46",
+      "end": "2026-12-08 08:06"
     },
-    "name_local": "अतिगण्ड",
-    "full_name_local": "अतिगण्ड"
+    "name_local": "सुकर्मा",
+    "full_name_local": "सुकर्मा"
   },
   "karana": {
-    "number": 57,
-    "type_num": 7,
-    "name": "Vishti",
-    "full_name": "Vishti",
-    "auspicious": false,
+    "number": 59,
+    "type_num": 9,
+    "name": "Chatushpada",
+    "full_name": "Chatushpada",
+    "auspicious": true,
     "period": {
-      "start": "2026-12-07 02:22",
-      "end": "2026-12-07 15:15"
+      "start": "2026-12-08 04:13",
+      "end": "2026-12-08 17:15"
     },
-    "name_local": "विष्टि",
-    "full_name_local": "विष्टि"
+    "name_local": "चतुष्पद",
+    "full_name_local": "चतुष्पद"
   },
   "hindu_calendar": {
     "amanta": "Kartik",
@@ -92,7 +92,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Vrischika",
     "saura_maasa_num": 8,
-    "sun_longitude_sidereal": 230.92,
+    "sun_longitude_sidereal": 231.93,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -111,34 +111,34 @@
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 29,
-    "illumination": 2.9
+    "phase_index": 30,
+    "illumination": 0.5
   },
   "special_day_flags": {
     "is_ekadashi": false,
     "is_purnima": false,
-    "is_amavasya": false,
+    "is_amavasya": true,
     "is_panchak": false,
-    "is_bhadra": true,
-    "observance_level": "NORMAL",
-    "observance_level_local": "सामान्य"
+    "is_bhadra": false,
+    "observance_level": "MAJOR",
+    "observance_level_local": "प्रमुख"
   },
   "next_transitions": {
     "tithi": {
-      "current": "Chaturdashi",
-      "next": "Purnima",
-      "transition_at": "2026-12-08 04:13",
+      "current": "Amavasya",
+      "next": "Pratipada",
+      "transition_at": "2026-12-09 06:21",
       "source": "Astronomical",
-      "current_local": "चतुर्दशी",
-      "next_local": "पूर्णिमा"
+      "current_local": "अमावस्या",
+      "next_local": "प्रतिपदा"
     },
     "nakshatra": {
-      "current": "Vishakha",
-      "next": "Anuradha",
-      "transition_at": "2026-12-07 15:48",
+      "current": "Anuradha",
+      "next": "Jyeshtha",
+      "transition_at": "2026-12-08 18:16",
       "source": "Astronomical",
-      "current_local": "विशाखा",
-      "next_local": "अनुराधा"
+      "current_local": "अनुराधा",
+      "next_local": "ज्येष्ठ"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",

@@ -1,4 +1,5 @@
 name: Deploy Sanatan Video Studio
+run-name: Deploy studio from premium-upgrade
 
 on:
   push:
@@ -20,6 +21,7 @@ concurrency:
 
 jobs:
   build-and-deploy:
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
