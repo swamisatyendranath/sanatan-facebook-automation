@@ -1963,7 +1963,19 @@ async def google_drive_oauth_callback(code: str = "", state: str = "", error: st
             response = await client.post("https://oauth2.googleapis.com/token", data={
                 "code": code, "client_id": client_id, "client_secret": client_secret,
                 "redirect_uri": GOOGLE_DRIVE_CALLBACK, "grant_type": "authorization_code"})
-            response.raise_for_status()
+            if response.is_error:
+                # Surface Google's non-secret OAuth error code so configuration issues
+                # can be diagnosed without exposing client secrets or authorization codes.
+                try:
+                    google_error = response.json()
+                    error_code = str(google_error.get("error", "unknown"))[:80]
+                    error_description = str(google_error.get("error_description", ""))[:240]
+                except Exception:
+                    error_code, error_description = "unknown", ""
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Google rejected the OAuth token exchange ({error_code}). {error_description}".strip()
+                )
         token = response.json()
         if not token.get("refresh_token"):
             raise ValueError("Google did not return a refresh token. Revoke app access and reconnect with consent.")
