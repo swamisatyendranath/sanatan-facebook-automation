@@ -1916,7 +1916,8 @@ def google_drive_oauth_start():
     params = {"client_id": client_id, "redirect_uri": GOOGLE_DRIVE_CALLBACK, "response_type": "code",
               "scope": GOOGLE_DRIVE_SCOPES, "access_type": "offline", "prompt": "consent",
               "include_granted_scopes": "true", "state": state}
-    from fastapi.responses import RedirectResponse\n    return RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params), status_code=302)
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params), status_code=302)
 
 @app.get("/api/google-drive/oauth/callback")
 async def google_drive_oauth_callback(code: str = "", state: str = "", error: str = ""):
