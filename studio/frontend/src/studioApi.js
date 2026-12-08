@@ -94,8 +94,32 @@ async function blobToBase64(blob) {
   });
 }
 
+const STUDIO_API_BASE = String(import.meta.env.VITE_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
+
+async function dataUrlToBlob(dataUrl) {
+  if (!dataUrl) return null;
+  if (dataUrl.includes(";base64,")) {
+    const [head, b64] = dataUrl.split(";base64,", 2);
+    const mime = head.startsWith("data:") ? head.slice(5) : "application/octet-stream";
+    const binary = atob(b64);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+  const fetched = await fetch(dataUrl);
+  return fetched.blob();
+}
+
+function isMobileBrowser() {
+  if (typeof navigator === "undefined") return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+}
+
 export async function exportMediaFile({ dataUrl = "", blob = null, fileName = "sanatan-media.bin", title = "Sanatan Studio Export" }) {
   if (!dataUrl && !blob) return;
+  const safeFileName = String(fileName || "sanatan-media.bin").replace(/[\\/:*?"<>|]+/g, "_");
+
   if (Capacitor.isNativePlatform()) {
     let base64Data = "";
     if (dataUrl && dataUrl.includes(";base64,")) {
@@ -107,7 +131,7 @@ export async function exportMediaFile({ dataUrl = "", blob = null, fileName = "s
       base64Data = await blobToBase64(await fetched.blob());
     }
     const saved = await Filesystem.writeFile({
-      path: fileName,
+      path: safeFileName,
       data: base64Data,
       directory: Directory.Cache,
     });
@@ -115,20 +139,67 @@ export async function exportMediaFile({ dataUrl = "", blob = null, fileName = "s
       title,
       text: title,
       url: saved.uri,
-      dialogTitle: `Save or share ${fileName}`,
+      dialogTitle: `Save or share ${safeFileName}`,
     });
     return;
   }
 
+  const resolvedBlob = blob || (await dataUrlToBlob(dataUrl));
+  const resolvedMime = (resolvedBlob && resolvedBlob.type) || "application/octet-stream";
+
+  // Android Chrome & mobile PWAs ignore `<a download>` on `blob:` / `data:` URLs.
+  // First attempt a disk-backed Content-Disposition attachment download on the backend so Android DownloadManager
+  // saves strictly under `safeFileName`, then fall back to Web Share Level 2 (`File`) before `blob:` URLs.
+  if (isMobileBrowser() && resolvedBlob) {
+    if (STUDIO_API_BASE && resolvedBlob.size <= 44 * 1024 * 1024) {
+      try {
+        const upForm = new FormData();
+        upForm.append("file", resolvedBlob, safeFileName);
+        upForm.append("filename", safeFileName);
+        const prepRes = await studioFetch(`${STUDIO_API_BASE}/api/media/download-temp`, {
+          method: "POST",
+          body: upForm,
+        });
+        if (prepRes.ok) {
+          const prepData = await prepRes.json().catch(() => ({}));
+          if (prepData?.download_path) {
+            const link = document.createElement("a");
+            link.href = `${STUDIO_API_BASE}${prepData.download_path}`;
+            link.download = safeFileName;
+            link.rel = "noopener";
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            return;
+          }
+        }
+      } catch {
+        // Fall through cleanly to navigator.share / blob fallback when offline or unreachable.
+      }
+    }
+
+    try {
+      if (typeof File !== "undefined" && typeof navigator.share === "function") {
+        const fileObj = new File([resolvedBlob], safeFileName, { type: resolvedMime });
+        if (typeof navigator.canShare !== "function" || navigator.canShare({ files: [fileObj] })) {
+          await navigator.share({ files: [fileObj], title: safeFileName });
+          return;
+        }
+      }
+    } catch (shareErr) {
+      if (shareErr?.name === "AbortError") return;
+    }
+  }
+
   let href = dataUrl;
   let revoke = false;
-  if (!href && blob) {
-    href = URL.createObjectURL(blob);
+  if (!href && resolvedBlob) {
+    href = URL.createObjectURL(resolvedBlob);
     revoke = true;
   }
   const link = document.createElement("a");
   link.href = href;
-  link.download = fileName;
+  link.download = safeFileName;
   document.body.appendChild(link);
   link.click();
   link.remove();

@@ -72,6 +72,7 @@ async def studio_api_access_guard(request, call_next):
     # all other API routes require the owner-managed token before any database/provider work can run.
     if (
         request.url.path.startswith("/api/")
+        and not (request.url.path == "/api/media/download-temp" and request.method == "GET")
         and request.url.path not in (
             "/api/health",
             "/api/drive/auth/callback",
@@ -845,6 +846,119 @@ def stream_studio_job_video(job_id: str) -> Response:
             ),
             "Cache-Control": "no-store",
         },
+    )
+
+
+_TEMP_DOWNLOAD_LOCK = __import__("threading").Lock()
+_TEMP_DOWNLOAD_FILES: dict[str, tuple[Path, str, str, float]] = {}
+_TEMP_DOWNLOAD_TTL_SECONDS = 120.0
+_TEMP_DOWNLOAD_MAX_FILES = 12
+
+
+def _cleanup_temp_downloads_locked(now: float) -> None:
+    expired = [k for k, (_, _, _, created) in _TEMP_DOWNLOAD_FILES.items() if (now - created) > _TEMP_DOWNLOAD_TTL_SECONDS]
+    for k in expired:
+        old_path, _, _, _ = _TEMP_DOWNLOAD_FILES.pop(k, (None, "", "", 0.0))
+        if old_path is not None:
+            try:
+                old_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    while len(_TEMP_DOWNLOAD_FILES) >= _TEMP_DOWNLOAD_MAX_FILES:
+        oldest_key = min(_TEMP_DOWNLOAD_FILES.items(), key=lambda kv: kv[1][3])[0]
+        old_path, _, _, _ = _TEMP_DOWNLOAD_FILES.pop(oldest_key)
+        try:
+            old_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _unlink_file_quietly(path_obj: Path) -> None:
+    try:
+        path_obj.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@app.post("/api/media/download-temp")
+async def create_temp_download_url(
+    request: Request,
+    file: UploadFile = File(...),
+    filename: str = Form("sanatan-media.bin"),
+) -> dict:
+    """Store a temporary disk-backed download handle so Android/PWA Chrome honors exact Content-Disposition filenames."""
+    import secrets
+    import time as _time
+    from urllib.parse import quote
+
+    clean_name = Path(filename or file.filename or "sanatan-media.bin").name[:180] or "sanatan-media.bin"
+    clean_name = re.sub(r'[\\/:*?"<>|]+', "_", clean_name)
+    suffix = Path(clean_name).suffix[:12] or ".bin"
+    dl_dir = Path(tempfile.gettempdir()) / "sanatan_dl_temp"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(prefix="dl_", suffix=suffix, dir=str(dl_dir), delete=False)
+    tmp_path = Path(tmp.name)
+    total = 0
+    max_bytes = 45 * 1024 * 1024
+    try:
+        while True:
+            chunk = await file.read(1_048_576)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(status_code=413, detail="Export file exceeds temporary download limit.")
+            tmp.write(chunk)
+        tmp.close()
+    except Exception:
+        try:
+            tmp.close()
+        except Exception:
+            pass
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+    token = secrets.token_urlsafe(24)
+    mime = file.content_type or "application/octet-stream"
+    now = _time.time()
+    with _TEMP_DOWNLOAD_LOCK:
+        _cleanup_temp_downloads_locked(now)
+        _TEMP_DOWNLOAD_FILES[token] = (tmp_path, clean_name, mime, now)
+
+    rel_path = f"/api/media/download-temp?token={quote(token)}&filename={quote(clean_name)}"
+    return {"download_path": rel_path, "filename": clean_name}
+
+
+@app.get("/api/media/download-temp")
+def serve_temp_download_attachment(token: str = "", filename: str = "") -> Response:
+    import time as _time
+    from starlette.background import BackgroundTask
+
+    clean_tok = (token or "").strip()
+    if not clean_tok:
+        raise HTTPException(status_code=400, detail="Missing download token.")
+
+    now = _time.time()
+    with _TEMP_DOWNLOAD_LOCK:
+        _cleanup_temp_downloads_locked(now)
+        entry = _TEMP_DOWNLOAD_FILES.pop(clean_tok, None)
+
+    if not entry:
+        raise HTTPException(status_code=404, detail="Temporary download link expired. Tap Download again.")
+
+    file_path, stored_name, mime, _ = entry
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Temporary export file unavailable.")
+
+    target_name = Path(filename).name[:180] if filename else stored_name
+    return FileResponse(
+        str(file_path),
+        media_type=mime,
+        headers={
+            "Content-Disposition": _content_disposition_header(target_name or stored_name, inline=False),
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(_unlink_file_quietly, file_path),
     )
 
 
