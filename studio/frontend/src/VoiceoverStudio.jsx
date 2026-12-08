@@ -528,25 +528,35 @@ export default function VoiceoverStudio() {
       </div>}
       {voiceProvider!=="nvidia_zeroshot"&&<>
       <label className="field-label">{voiceProvider==="nvidia"?"NVIDIA MAGPIE VOICE ID":"VOICE CHARACTER ("+(gender==="None"?"ALL SPEAKERS":gender.toUpperCase()+"-SOUNDING OPTIONS")+")"}</label>
-      <select className="text-input" value={voice} onChange={e=>{setVoice(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");}}>
+      <select className="text-input" value={voiceProvider==="gemini"&&voicePersona!=="natural"?"persona:"+voicePersona:voice} onChange={e=>{
+        const selected=e.target.value;
+        if(selected.startsWith("persona:")){
+          const persona=selected.slice(8);
+          setVoicePersona(persona);
+          setGender("None");
+          if(persona==="baby_boy")setVoice("Puck");
+          else if(persona==="baby_girl"||persona==="child")setVoice("Leda");
+        }else{
+          setVoice(selected);
+          setVoicePersona("natural");
+        }
+        setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");setMessage("");setError("");
+      }}>
         {voiceProvider==="nvidia"?(gender==="None"||!nvidiaVoices.some(item=>nvidiaVoiceGender(item.name)!=="Unknown")?nvidiaVoices:nvidiaVoices.filter(item=>nvidiaVoiceGender(item.name)===gender)).map(item=><option key={item.name} value={item.name}>{item.speaker} · {item.emotion} · {item.locale.toUpperCase()}{nvidiaVoiceGender(item.name)==="Unknown"?" · gender not specified":""}</option>):voices.filter(([name])=>gender==="None"|| (gender==="Male"?["Achird","Algenib","Algieba","Alnilam","Charon","Enceladus","Fenrir","Iapetus","Orus","Puck","Rasalgethi","Sadachbia","Sadaltager","Schedar","Umbriel","Zubenelgenubi"]:["Achernar","Aoede","Autonoe","Callirrhoe","Despina","Erinome","Gacrux","Kore","Laomedeia","Leda","Pulcherrima","Sulafat","Vindemiatrix","Zephyr"]).includes(name)).map(([name,desc])=><option key={name} value={name}>{gender==="None"?"Gemini speaker":gender==="Male"?"Male-sounding":"Female-sounding"} · {name} · {desc}</option>)}
+        {voiceProvider==="gemini"&&<optgroup label="Gemini AI character voices · prompt-directed">
+          <option value="persona:baby_boy">Toddler Boy · 3–4 years · natural Hindi</option>
+          <option value="persona:baby_girl">Toddler Girl · 3–4 years · natural Hindi</option>
+          <option value="persona:child">Child narrator · curious, clear, expressive</option>
+          <option value="persona:whisper">Whisper · very soft, close-mic, no echo</option>
+          <option value="persona:rishi">Rishi / sage · mature, calm, resonant, natural</option>
+          <option value="persona:elder">Elderly man · aged, warm, clear</option>
+          <option value="persona:rakshas">Rakshas · deep, rough, powerful, intelligible</option>
+          <option value="persona:friendly_adult">Friendly adult · relaxed conversational</option>
+        </optgroup>}
       </select>
-      <>
-        <label className="field-label">VOICE PERSONA · CHARACTER STYLE {voiceProvider!=="gemini"?"(GEMINI ONLY)":""}</label>
-        <select className="text-input" value={voicePersona} disabled={voiceProvider!=="gemini"} onChange={e=>{const persona=e.target.value;setVoicePersona(persona);setGender("None");if(persona==="baby_boy")setVoice("Puck");else if(persona==="baby_girl"||persona==="child")setVoice("Leda");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");setMessage("");setError("");}}>
-          <option value="natural">Natural voice · no character processing</option>
-          <option value="baby_boy">Toddler Boy · 3–4 years · natural Hindi</option>
-          <option value="baby_girl">Toddler Girl · 3–4 years · natural Hindi</option>
-          <option value="child">Child narrator · curious, clear, expressive</option>
-          <option value="whisper">Whisper · very soft, close-mic, no echo</option>
-          <option value="rishi">Rishi / sage · mature, calm, resonant, natural</option>
-          <option value="elder">Elderly man · aged, warm, clear</option>
-          <option value="rakshas">Rakshas · deep, rough, powerful, intelligible</option>
-          <option value="friendly_adult">Friendly adult · relaxed conversational</option>
-        </select>
-        {voiceProvider==="gemini"?<p className="voice-hint"><strong>Gemini toddler mode:</strong> Uses Gemini 3.8 Flash TTS with a detailed 3–4-year-old child-performance direction. Toddler Boy selects Puck; Toddler Girl selects Leda. This is prompt-directed generation, not a stored custom voice ID or a voice clone, so judge each generated sample before saving it as a character profile.</p>:<p className="voice-hint"><strong>NVIDIA limitation:</strong> All character choices remain visible, but this selector is disabled because Magpie only uses its selected provider voice ID. Baby Girl/Boy and other character personas do not change NVIDIA output.</p>}
-      </>}
-      </>}
+      {voiceProvider==="gemini"&&<p className="voice-hint"><strong>Gemini toddler mode:</strong> Choose Toddler Boy or Toddler Girl directly in this same Voice Character list. It automatically selects the required Gemini base speaker and sends the toddler performance direction together—no second dropdown can override it. This is prompt-directed generation, not a stored custom voice ID.</p>}
+      {voiceProvider!=="gemini"&&<p className="voice-hint"><strong>NVIDIA limitation:</strong> Character performance presets are Gemini-only; NVIDIA uses its selected provider voice.</p>}
+
       <div className="voice-character-library">
         <div className="voice-section-title"><Sparkles size={16}/><strong>VOICE CHARACTER LIBRARY</strong></div>
         <p className="voice-hint">Save a complete character setup on this device and reuse it in future stories. This stores voice settings, not an audio recording or a cloned person's voice.</p>
