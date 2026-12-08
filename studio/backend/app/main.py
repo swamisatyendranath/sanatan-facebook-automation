@@ -1368,7 +1368,7 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(status_code=503, detail="Gemini API key is not configured on the Studio backend.")
-    model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
+    model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip()
     voice = payload.voice.strip()
     # Prefer a dedicated designed voice when configured. Otherwise use the
     # selected Gemini speaker with an explicitly identified prompt-directed
@@ -1390,8 +1390,8 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
             character_mode = "prompt_directed_experimental"
     personas = {
         "natural": "Use the selected voice's natural identity and timbre. Do not imitate another age or alter pitch.",
-        "baby_boy": "Perform as a young child boy in a natural, conversational Hindi speaking voice: light, youthful, bright and playful, with spontaneous childlike energy and clear simple articulation. Sound like a real child talking, not an adult doing a cartoon impression. Keep pitch natural for the selected speaker; do not force falsetto or mechanically raise pitch. Avoid singing, baby-talk, exaggerated squeaks, echo, reverb, chorus and robotic processing.",
-        "baby_girl": "Perform as a young child girl in a natural, conversational Hindi speaking voice: youthful, sweet, bright and playful, with spontaneous childlike energy and clear simple articulation. Sound like a real child talking, not an adult doing a cartoon impression. Keep pitch natural for the selected speaker; do not force falsetto or mechanically raise pitch. Avoid singing, baby-talk, exaggerated squeaks, echo, reverb, chorus and robotic processing.",
+        "baby_boy": "Perform as a believable 3–4-year-old toddler boy speaking directly to his mother in natural Indian Hindi. The voice should have the spontaneous, small, light, youthful vocal quality and expressive pitch movement of a preschool child, with innocent curiosity, tiny hesitations, soft playful emphasis and age-appropriate articulation. It must sound like a young child voice, not an adult narrator acting cute and not a cartoon/chipmunk. Keep the words intelligible and the delivery conversational. Do not force falsetto, mechanically pitch-shift, sing, exaggerate baby-talk, squeak, or add echo/reverb.",
+        "baby_girl": "Perform as a believable 3–4-year-old toddler girl speaking directly to her mother in natural Indian Hindi. The voice should have the spontaneous, small, light, youthful vocal quality and expressive pitch movement of a preschool child, with innocent sweetness, tiny hesitations, soft playful emphasis and age-appropriate articulation. It must sound like a young child voice, not an adult narrator acting cute and not a cartoon/chipmunk. Keep the words intelligible and the delivery conversational. Do not force falsetto, mechanically pitch-shift, sing, exaggerate baby-talk, squeak, or add echo/reverb.",
         "child": "A natural young child narrator speaking Hindi conversationally, curious and expressive with youthful lightness, natural pauses, lively intonation and crisp age-appropriate articulation. Sound like a real child speaking, not an adult imitating a cartoon. Keep the performance believable and intelligible; no singing, baby-talk, forced falsetto, mechanical pitch shifting, echo or reverb.",
         "whisper": "A real intimate whisper, very soft and close, gently articulated, still intelligible. No echo, reverb or artificial breath fragments.",
         "rishi": "A naturally mature Indian sage-like male narrator, calm, grounded, resonant and wise, with gentle gravitas. Keep the original vocal timbre; do not lower pitch mechanically. No echo or reverb.",
