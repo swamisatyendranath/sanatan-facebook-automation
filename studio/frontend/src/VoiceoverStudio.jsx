@@ -139,6 +139,10 @@ export default function VoiceoverStudio() {
   const [nvidiaReferenceFile,setNvidiaReferenceFile]=useState(null);
   const [nvidiaReferenceProfile,setNvidiaReferenceProfile]=useState("Baby Girl");
   const [nvidiaZeroShotStatus,setNvidiaZeroShotStatus]=useState("Checking NVIDIA ZeroShot configuration…");
+  const [driveVoiceProfiles,setDriveVoiceProfiles]=useState([]);
+  const [selectedDriveVoiceProfile,setSelectedDriveVoiceProfile]=useState("");
+  const [driveVoiceSaving,setDriveVoiceSaving]=useState(false);
+  const [driveVoiceMessage,setDriveVoiceMessage]=useState("");
   const [voicePersona,setVoicePersona]=useState("natural");
   const [savedCharacterProfiles,setSavedCharacterProfiles]=useState([]);
   const [characterProfileName,setCharacterProfileName]=useState("");
@@ -185,6 +189,16 @@ export default function VoiceoverStudio() {
   const [accessInput,setAccessInput]=useState("");
   const [accessUnlocked,setAccessUnlocked]=useState(false);
   const [accessStorageReady,setAccessStorageReady]=useState(false);
+
+  useEffect(()=>{
+    if(voiceProvider!=="nvidia_zeroshot")return;
+    let active=true;
+    studioFetch(API+"/api/voiceover/nvidia/profiles").then(async response=>{
+      const data=await response.json();if(!response.ok)throw new Error(data.detail||"Could not load saved Drive voice profiles.");
+      if(active){setDriveVoiceProfiles(data.profiles||[]);if(data.profiles?.length)setSelectedDriveVoiceProfile(data.profiles[0].profile_name);}
+    }).catch(e=>{if(active)setDriveVoiceMessage(e.message||"Could not load saved Drive profiles.");});
+    return ()=>{active=false;};
+  },[voiceProvider]);
 
   useEffect(()=>{
     if(voiceProvider!=="nvidia_zeroshot")return;
@@ -422,16 +436,30 @@ export default function VoiceoverStudio() {
     }catch(e){setError(e.message||"Could not preview selected voice.");}
     finally{setVoicePreviewBusy(false);}
   }
+  async function saveDriveVoiceProfile(){
+    if(!nvidiaReferenceFile){setDriveVoiceMessage("Choose a WAV reference first.");return;}
+    if(!["Toddler Boy","Toddler Girl"].includes(nvidiaReferenceProfile)){setDriveVoiceMessage("Choose Toddler Boy or Toddler Girl.");return;}
+    setDriveVoiceSaving(true);setDriveVoiceMessage("");
+    try{
+      const form=new FormData();form.append("profile_name",nvidiaReferenceProfile);form.append("audio_prompt",nvidiaReferenceFile,nvidiaReferenceFile.name||"reference.wav");
+      const response=await studioFetch(API+"/api/voiceover/nvidia/profiles",{method:"POST",body:form});
+      const data=await response.json();if(!response.ok)throw new Error(data.detail||"Could not save voice profile.");
+      const list=await studioFetch(API+"/api/voiceover/nvidia/profiles");const profiles=await list.json();if(!list.ok)throw new Error(profiles.detail||"Saved, but list refresh failed.");
+      setDriveVoiceProfiles(profiles.profiles||[]);setSelectedDriveVoiceProfile(nvidiaReferenceProfile);setNvidiaReferenceFile(null);setDriveVoiceMessage(nvidiaReferenceProfile+" saved in Google Drive.");
+    }catch(e){setDriveVoiceMessage(e.message||"Could not save Drive voice profile.");}
+    finally{setDriveVoiceSaving(false);}
+  }
   async function generate(){
     if(!textValue.trim()) return;
-    if(voiceProvider==="nvidia_zeroshot"&&!nvidiaReferenceFile){setError("Upload the Baby Girl or Baby Boy reference WAV first.");return;}
+    if(voiceProvider==="nvidia_zeroshot"&&!selectedDriveVoiceProfile&&!nvidiaReferenceFile){setError("Select a saved Toddler profile or upload a reference WAV.");return;}
     setBusy(true);setError("");setMessage("");setAudioUrl("");setEffectError("");if(effectAudioUrl)URL.revokeObjectURL(effectAudioUrl);setEffectAudioUrl("");
     try{
       let response;
       if(voiceProvider==="nvidia_zeroshot"){
         const form=new FormData();
-        form.append("text",textValue);form.append("language",language);form.append("profile_name",nvidiaReferenceProfile);
-        form.append("audio_prompt",nvidiaReferenceFile,nvidiaReferenceFile.name||"reference.wav");
+        form.append("text",textValue);form.append("language",language);form.append("profile_name",selectedDriveVoiceProfile||nvidiaReferenceProfile);
+        if(selectedDriveVoiceProfile)form.append("profile_id",selectedDriveVoiceProfile);
+        else if(nvidiaReferenceFile)form.append("audio_prompt",nvidiaReferenceFile,nvidiaReferenceFile.name||"reference.wav");
         response=await studioFetch(API+"/api/voiceover/nvidia/zeroshot",{method:"POST",body:form});
       }else{
         response=await studioFetch(API+(voiceProvider==="nvidia"?"/api/voiceover/nvidia":"/api/voiceover/gemini"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(voiceProvider==="nvidia"?{text:textValue,language,voice}:{text:textValue,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
@@ -485,13 +513,18 @@ export default function VoiceoverStudio() {
         <div className="voice-section-title"><Mic2 size={17}/><strong>NVIDIA ZeroShot · Reference voice</strong></div>
         <p className="voice-hint">Use a clean 3–5 second WAV reference. The service conditions each generation on this sample; it does not create a permanent NVIDIA speaker ID.</p>
         <p className="voice-hint">{nvidiaZeroShotStatus}</p>
-        <label className="field-label">REFERENCE PROFILE</label>
-        <select className="text-input" value={nvidiaReferenceProfile} onChange={e=>setNvidiaReferenceProfile(e.target.value)}>
-          <option>Baby Girl</option><option>Baby Boy</option><option>Custom reference</option>
+        <label className="field-label">SAVED TODDLER PROFILE · GOOGLE DRIVE</label>
+        <select className="text-input" value={selectedDriveVoiceProfile} onChange={e=>setSelectedDriveVoiceProfile(e.target.value)}>
+          <option value="">Choose saved profile…</option>
+          {driveVoiceProfiles.map(item=><option key={item.profile_name} value={item.profile_name}>{item.profile_name}</option>)}
         </select>
-        <label className="field-label">UPLOAD REFERENCE WAV</label>
+        <label className="field-label">SAVE / REPLACE PROFILE REFERENCE</label>
+        <select className="text-input" value={nvidiaReferenceProfile} onChange={e=>setNvidiaReferenceProfile(e.target.value)}><option>Toddler Boy</option><option>Toddler Girl</option></select>
         <input className="text-input" type="file" accept=".wav,audio/wav" onChange={e=>setNvidiaReferenceFile(e.target.files?.[0]||null)}/>
-        {nvidiaReferenceFile&&<p className="voice-hint">Selected: {nvidiaReferenceFile.name} · {(nvidiaReferenceFile.size/1024).toFixed(0)} KB. The backend trims the first 5 seconds and converts it to NVIDIA's required format.</p>}
+        <button className="secondary-btn" type="button" onClick={saveDriveVoiceProfile} disabled={driveVoiceSaving||!nvidiaReferenceFile}>{driveVoiceSaving?"Saving to Drive…":"Save toddler reference to Google Drive"}</button>
+        {nvidiaReferenceFile&&<p className="voice-hint">Selected: {nvidiaReferenceFile.name} · {(nvidiaReferenceFile.size/1024).toFixed(0)} KB.</p>}
+        {driveVoiceMessage&&<p className="voice-hint" role="status">{driveVoiceMessage}</p>}
+        <p className="voice-hint">Saved references are reused automatically; upload only when first saving or replacing a profile.</p>}
       </div>}
       {voiceProvider!=="nvidia_zeroshot"&&<>
       <label className="field-label">{voiceProvider==="nvidia"?"NVIDIA MAGPIE VOICE ID":"VOICE CHARACTER ("+(gender==="None"?"ALL SPEAKERS":gender.toUpperCase()+"-SOUNDING OPTIONS")+")"}</label>
@@ -546,8 +579,8 @@ export default function VoiceoverStudio() {
         <div><label className="field-label">HINDI PRONUNCIATION</label><select className="text-input" value={accent} onChange={e=>setAccent(e.target.value)}><option>Indian Hindi</option><option>Neutral Hindi</option></select></div>
       </div>
       <p className="voice-hint">Tip: Try Charon for a deep male narration or Gacrux for a mature female narration.</p>
-      <button className="primary-btn voice-generate" type="button" onClick={generate} disabled={busy||!textValue.trim()||(voiceProvider==="nvidia_zeroshot"&&!nvidiaReferenceFile)}>{busy?<LoaderCircle className="spin" size={16}/>:<Sparkles size={16}/>} {busy?"Generating voice…":"Generate voice-over"}</button>
-      {voiceProvider==="nvidia_zeroshot"&&!nvidiaReferenceFile&&<p className="voice-hint" role="status">Upload a 3–5 second WAV reference above before generating with NVIDIA ZeroShot, or switch Voice Engine to Gemini TTS.</p>}
+      <button className="primary-btn voice-generate" type="button" onClick={generate} disabled={busy||!textValue.trim()||(voiceProvider==="nvidia_zeroshot"&&!selectedDriveVoiceProfile&&!nvidiaReferenceFile)}>{busy?<LoaderCircle className="spin" size={16}/>:<Sparkles size={16}/>} {busy?"Generating voice…":"Generate voice-over"}</button>
+      {voiceProvider==="nvidia_zeroshot"&&!selectedDriveVoiceProfile&&!nvidiaReferenceFile&&<p className="voice-hint" role="status">Save a Toddler Boy/Girl reference to Google Drive, or upload a temporary WAV.</p>}
       {message&&<div className="notice" role="status">{message}</div>}{error&&<div className="notice" role="alert">{error}</div>}
       {audioUrl&&<div className="audio-result"><strong>Voice-over preview · Original</strong><audio controls src={audioUrl}/><button className="secondary-btn" onClick={download}><Download size={15}/> Download original WAV</button></div>}
       <div className="form-panel voice-effects-panel">
