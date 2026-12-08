@@ -21,6 +21,7 @@ from uuid import uuid4
 import httpx
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
