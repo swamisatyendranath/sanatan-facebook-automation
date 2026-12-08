@@ -50,6 +50,21 @@ else:
 app = FastAPI(title="Sanatan AI Video Studio API", version="0.3.0")
 
 
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def homepage() -> HTMLResponse:
+    """Minimal public landing page and Search Console ownership verification."""
+    return HTMLResponse("""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="google-site-verification" content="gK8uQldVKOsSGJsqjCBCq78vlNg0C23FnbY5pLshBVM">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sanatan AI Video Studio</title>
+</head>
+<body><main><h1>Sanatan AI Video Studio</h1><p>Studio service is running.</p></main></body>
+</html>""")
+
+
 @app.middleware("http")
 async def studio_api_access_guard(request, call_next):
     # CORS preflight and health checks must remain reachable; all other API routes
