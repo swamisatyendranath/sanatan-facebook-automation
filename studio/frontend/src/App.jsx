@@ -9,23 +9,22 @@ import {
   IMAGE_STYLE_PRESETS,
   PROJECT_VOICE_OPTIONS,
   VIDEO_ENGINE_CHOICES,
+  buildDescriptiveFileName,
   clearStudioAccessToken,
   createRequestTimeoutSignal,
   exportMediaFile,
   formatApiError,
   getStudioAccessToken,
-  mediaFileStamp,
   resizeImageDataUrl,
   safeParseJson,
   setStudioAccessToken,
   studioFetch,
   studioFetchBlobUrl,
   submitAndPollAnimationJob,
-  unicodeSafeSlug,
 } from "./studioApi.js";
 import {
   ArrowLeft, AudioLines, Clapperboard, Cloud, CloudOff, Film, FolderOpen, Image, Layers3,
-  LoaderCircle, Plus, RefreshCw, Save, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
+  LoaderCircle, Plus, RefreshCw, RotateCcw, Save, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
   CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn, ExternalLink
 } from "lucide-react";
 
@@ -226,6 +225,7 @@ function App() {
   const [planDirty, setPlanDirty] = useState(false);
   const [planSaving, setPlanSaving] = useState(false);
   const [planSavedNote, setPlanSavedNote] = useState("");
+  const [undoClear, setUndoClear] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -695,7 +695,12 @@ function App() {
     if (!imageUrl) return;
     await exportMediaFile({
       dataUrl: imageUrl,
-      fileName: `${downloadSlug(selectedProject?.title)}_scene-${String(scene.scene_number).padStart(2,"0")}_${downloadStamp()}.png`,
+      fileName: buildDescriptiveFileName({
+        prefix: "Project",
+        title: `${selectedProject?.title || "Scene"}_Scene${String(scene.scene_number).padStart(2, "0")}`,
+        fallback: `Scene${String(scene.scene_number).padStart(2, "0")}`,
+        ext: "png",
+      }),
       title: `Scene ${scene.scene_number}`,
     });
   }
@@ -743,7 +748,12 @@ function App() {
     if (!clip?.dataUrl) return;
     await exportMediaFile({
       dataUrl: clip.dataUrl,
-      fileName: `${downloadSlug(selectedProject?.title)}_scene-${String(sceneNumber).padStart(2,"0")}_ai-motion_${downloadStamp()}.mp4`,
+      fileName: buildDescriptiveFileName({
+        prefix: "Project",
+        title: `${selectedProject?.title || "Clip"}_Scene${String(sceneNumber).padStart(2, "0")}_Motion`,
+        fallback: `Scene${String(sceneNumber).padStart(2, "0")}`,
+        ext: "mp4",
+      }),
       title: `Animated Scene ${sceneNumber}`,
     });
   }
@@ -775,9 +785,20 @@ function App() {
   }
   async function downloadVoiceover() {
     if (!voiceoverUrl) return;
+    const selectedOpt = PROJECT_VOICE_OPTIONS.find(v => v.id === projectVoiceChoice);
+    const prefix = selectedOpt?.presetId === "hindi_toddler_boy_3_4"
+      ? "Aarav_ToddlerBoy"
+      : selectedOpt?.presetId === "hindi_toddler_girl_2"
+        ? "Ananya_ToddlerGirl"
+        : "Project";
     await exportMediaFile({
       dataUrl: voiceoverUrl,
-      fileName: `${downloadSlug(selectedProject?.title, "sanatan-narration")}_narration_${downloadStamp()}.wav`,
+      fileName: buildDescriptiveFileName({
+        prefix,
+        title: selectedOpt?.presetId ? "" : `${selectedProject?.title || "Narration"}_Narration`,
+        fallback: "Narration",
+        ext: "wav",
+      }),
       title: "Project Narration",
     });
   }
@@ -947,7 +968,12 @@ function App() {
       setWebmBlob(blob);
       await exportMediaFile({
         blob,
-        fileName: `${downloadSlug(selectedProject.title)}_cinematic-draft_${downloadStamp()}.webm`,
+        fileName: buildDescriptiveFileName({
+          prefix: "Project",
+          title: `${selectedProject.title}_Draft`,
+          fallback: "CinematicDraft",
+          ext: "webm",
+        }),
         title: `${selectedProject.title} WebM Draft`,
       });
       setRenderProgress(100);
@@ -1005,7 +1031,12 @@ function App() {
       setMp4Status("Preparing download…");
       const output = await ffmpeg.readFile("sanatan-output.mp4");
       const mp4 = new Blob([output.buffer], { type: "video/mp4" });
-      const mp4FileName = `${downloadSlug(selectedProject.title)}_${downloadStamp()}.mp4`;
+      const mp4FileName = buildDescriptiveFileName({
+        prefix: "Project",
+        title: selectedProject.title,
+        fallback: "FinalVideo",
+        ext: "mp4",
+      });
       await exportMediaFile({ blob: mp4, fileName: mp4FileName, title: `${selectedProject.title} MP4` });
       if (driveStatus?.connected) {
         setMp4Status("Syncing exported MP4 to 5 TB Google Drive...");
@@ -1049,7 +1080,12 @@ function App() {
     const url = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${downloadSlug(selectedPlan.title || selectedProject?.title)}_visual-prompts_${downloadStamp()}.txt`;
+    link.download = buildDescriptiveFileName({
+      prefix: "Project",
+      title: `${selectedPlan.title || selectedProject?.title || "Prompts"}_Prompts`,
+      fallback: "Prompts",
+      ext: "txt",
+    });
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -1186,10 +1222,67 @@ function App() {
 
           <form className="create-grid" onSubmit={createProject}>
             <div className="form-panel">
-              <label className="field-label">VIDEO TOPIC</label>
-              <input className="text-input topic-input" value={form.topic} onChange={e => setForm({...form, topic:e.target.value})} placeholder="e.g. The divine childhood of Lord Ganesha" />
-              <label className="field-label">PROJECT NAME <span>OPTIONAL</span></label>
-              <input className="text-input" value={form.title} onChange={e => setForm({...form, title:e.target.value})} placeholder="Give your production a name" />
+              <div className="song-label-row" style={{ marginBottom: "6px" }}>
+                <label className="field-label" style={{ margin: 0 }}>VIDEO TOPIC</label>
+                <div className="song-label-actions">
+                  <button
+                    type="button"
+                    className="song-clear-btn"
+                    disabled={!form.topic.trim() || busy}
+                    onClick={() => {
+                      setUndoClear({ field: "create-topic", value: form.topic });
+                      setForm(curr => ({ ...curr, topic: "" }));
+                    }}
+                  >
+                    <X size={12}/> Clear
+                  </button>
+                  <button
+                    type="button"
+                    className="song-clear-btn"
+                    disabled={busy}
+                    onClick={() => {
+                      setForm(initialForm);
+                      setUndoClear(null);
+                      setNotice("");
+                    }}
+                    title="Reset all project creation fields"
+                  >
+                    <RotateCcw size={12}/> Reset
+                  </button>
+                </div>
+              </div>
+              {undoClear?.field === "create-topic" && (
+                <div className="undo-toast" role="status">
+                  <span>Topic cleared.</span>
+                  <button type="button" className="text-copy-btn" onClick={() => { setForm(curr => ({ ...curr, topic: undoClear.value })); setUndoClear(null); }}>
+                    Undo
+                  </button>
+                </div>
+              )}
+              <input className="text-input topic-input" value={form.topic} onChange={e => { setForm({...form, topic:e.target.value}); if (undoClear?.field === "create-topic") setUndoClear(null); }} placeholder="e.g. The divine childhood of Lord Ganesha" />
+              <div className="song-label-row" style={{ marginBottom: "6px" }}>
+                <label className="field-label" style={{ margin: 0 }}>PROJECT NAME <span>OPTIONAL</span></label>
+                <button
+                  type="button"
+                  className="song-clear-btn"
+                  disabled={!form.title.trim() || busy}
+                  onClick={() => {
+                    setUndoClear({ field: "create-title", value: form.title });
+                    setForm(curr => ({ ...curr, title: "" }));
+                  }}
+                >
+                  <X size={12}/> Clear
+                </button>
+              </div>
+              {undoClear?.field === "create-title" && (
+                <div className="undo-toast" role="status">
+                  <span>Project name cleared.</span>
+                  <button type="button" className="text-copy-btn" onClick={() => { setForm(curr => ({ ...curr, title: undoClear.value })); setUndoClear(null); }}>
+                    Undo
+                  </button>
+                </div>
+              )}
+              <input className="text-input" value={form.title} onChange={e => { setForm({...form, title:e.target.value}); if (undoClear?.field === "create-title") setUndoClear(null); }} placeholder="Give your production a name" />
 
               <div className="field-label format-label">OUTPUT FORMAT</div>
               <div className="format-options">
@@ -1436,20 +1529,74 @@ function App() {
                       <button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", sceneKey)}>
                         {copiedPrompt === sceneKey ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === sceneKey ? "Copied" : "Copy"}
                       </button>
+                      <button
+                        className="song-clear-btn"
+                        type="button"
+                        disabled={!(scene.visual_prompt || "").trim()}
+                        onClick={() => {
+                          setUndoClear({ field: `scene-img:${sceneKey}`, value: scene.visual_prompt || "" });
+                          updateSceneField(scene.scene_number, "visual_prompt", "");
+                        }}
+                      >
+                        <X size={12}/> Clear
+                      </button>
                     </div>
                   </div>
+                  {undoClear?.field === `scene-img:${sceneKey}` && (
+                    <div className="undo-toast" role="status">
+                      <span>Scene image prompt cleared.</span>
+                      <button
+                        type="button"
+                        className="text-copy-btn"
+                        onClick={() => {
+                          updateSceneField(scene.scene_number, "visual_prompt", undoClear.value);
+                          setUndoClear(null);
+                        }}
+                      >
+                        Undo
+                      </button>
+                    </div>
+                  )}
                   <textarea
                     className="scene-inline-textarea"
                     value={scene.visual_prompt || ""}
-                    onChange={e => updateSceneField(scene.scene_number, "visual_prompt", e.target.value)}
+                    onChange={e => { updateSceneField(scene.scene_number, "visual_prompt", e.target.value); if (undoClear?.field === `scene-img:${sceneKey}`) setUndoClear(null); }}
                     rows={3}
                   />
 
-                  <label>ANIMATION PROMPT (EDITABLE)</label>
+                  <div className="prompt-label-row">
+                    <label>ANIMATION PROMPT (EDITABLE)</label>
+                    <button
+                      className="song-clear-btn"
+                      type="button"
+                      disabled={!(scene.animation_prompt || "").trim()}
+                      onClick={() => {
+                        setUndoClear({ field: `scene-anim:${sceneKey}`, value: scene.animation_prompt || "" });
+                        updateSceneField(scene.scene_number, "animation_prompt", "");
+                      }}
+                    >
+                      <X size={12}/> Clear
+                    </button>
+                  </div>
+                  {undoClear?.field === `scene-anim:${sceneKey}` && (
+                    <div className="undo-toast" role="status">
+                      <span>Animation prompt cleared.</span>
+                      <button
+                        type="button"
+                        className="text-copy-btn"
+                        onClick={() => {
+                          updateSceneField(scene.scene_number, "animation_prompt", undoClear.value);
+                          setUndoClear(null);
+                        }}
+                      >
+                        Undo
+                      </button>
+                    </div>
+                  )}
                   <textarea
                     className="scene-inline-textarea"
                     value={scene.animation_prompt || ""}
-                    onChange={e => updateSceneField(scene.scene_number, "animation_prompt", e.target.value)}
+                    onChange={e => { updateSceneField(scene.scene_number, "animation_prompt", e.target.value); if (undoClear?.field === `scene-anim:${sceneKey}`) setUndoClear(null); }}
                     rows={2}
                   />
                   <label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p>

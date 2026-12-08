@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Play, Pause, Plus, Trash2, Download, Search, LoaderCircle, Volume2, ExternalLink } from "lucide-react";
-import { exportMediaFile, unicodeSafeSlug } from "./studioApi.js";
+import { AudioLines, Play, Pause, Plus, RotateCcw, Trash2, Download, Search, LoaderCircle, Volume2, ExternalLink, X } from "lucide-react";
+import { buildDescriptiveFileName, exportMediaFile, unicodeSafeSlug } from "./studioApi.js";
 
 const CATEGORIES = [
   { id:"all", label:"All sounds", query:"bell", terms:["bell","footsteps","rain","coins","fan","laughter"] },
@@ -178,7 +178,15 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
         const declared=String(item.filetype||"").toLowerCase(),mime=String(sourceBlob.type||"").toLowerCase();
         if(!(declared==="mp3"||mime.includes("mpeg")||mime.includes("mp3")))throw new Error("This recording is not MP3. WAV format is available for this source; MP3 encoding is not supported for non-MP3 originals yet.");
       }
-      await saveBlob(outputBlob,safeName(item.title)+"."+extension);
+      await saveBlob(
+        outputBlob,
+        buildDescriptiveFileName({
+          prefix: "SanatanSFX",
+          title: item.title || "SoundEffect",
+          fallback: "SFX",
+          ext: extension,
+        })
+      );
       setNotice(format.toUpperCase()+" download started: "+(item.title||"sound effect"));
     }catch(e){setError("Could not create "+format.toUpperCase()+" file: "+(e.message||"download failed"));}
     finally{setBusy("");}
@@ -188,7 +196,13 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
   const activeCategory=CATEGORIES.find(c=>c.id===category)||CATEGORIES[0];
   return <div className="sound-panel">
     <div className="sound-panel-head"><div><div className="eyebrow"><span/> OPEN-LICENSED REAL-WORLD RECORDINGS</div><h3>Sound effects library</h3><p>Search authentic field recordings and Foley sounds from Openverse. Commercial-use licences only; check each creator's licence and attribution before publishing.</p></div><AudioLines size={25}/></div>
-    <div className="sound-search-row"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&searchSounds(query||activeCategory.query)} placeholder="Search footsteps, temple bell, baby crying, coins…"/><button className="secondary-btn" type="button" onClick={()=>searchSounds(query||activeCategory.query, query.trim() ? [] : activeCategory.terms)} disabled={loading}>{loading?<LoaderCircle className="spin" size={14}/>:<Search size={14}/>} Search</button></div>
+    <div className="sound-search-row">
+      <Search size={17}/>
+      <input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&searchSounds(query||activeCategory.query, query.trim() ? [] : activeCategory.terms)} placeholder="Search footsteps, temple bell, baby crying, coins…"/>
+      <button type="button" className="song-clear-btn" disabled={!query.trim()} onClick={()=>{setQuery("");setError("");}} title="Clear search"><X size={12}/> Clear</button>
+      <button type="button" className="song-clear-btn" onClick={()=>{setQuery("");setStartAt("0");setVolume("70");setError("");setNotice("");}} title="Reset search and audio controls"><RotateCcw size={12}/> Reset</button>
+      <button className="secondary-btn" type="button" onClick={()=>searchSounds(query||activeCategory.query, query.trim() ? [] : activeCategory.terms)} disabled={loading}>{loading?<LoaderCircle className="spin" size={14}/>:<Search size={14}/>} Search</button>
+    </div>
     <div className="sound-category-tabs">{CATEGORIES.map(c=><button key={c.id} type="button" className={category===c.id?"active":""} onClick={()=>{setCategory(c.id);setQuery(c.query);searchSounds(c.query,c.terms);}}>{c.label}</button>)}</div>
     <div className="sound-quick-searches"><span>QUICK SEARCH</span>{QUICK_SEARCHES.map(term=><button key={term} type="button" onClick={()=>{setQuery(term);searchSounds(term);}}>{term}</button>)}</div>
     <div className="sound-controls">

@@ -5,14 +5,13 @@ import {
   IMAGE_MODEL_CHOICES,
   IMAGE_STYLE_PRESETS,
   VIDEO_ENGINE_CHOICES,
+  buildDescriptiveFileName,
   createRequestTimeoutSignal,
   exportMediaFile,
   formatApiError,
-  mediaFileStamp,
   resizeImageDataUrl,
   studioFetch,
   submitAndPollAnimationJob,
-  unicodeSafeSlug,
 } from "./studioApi.js";
 import {
   AlertCircle,
@@ -20,10 +19,12 @@ import {
   Film,
   Image,
   LoaderCircle,
+  RotateCcw,
   Sparkles,
   Trash2,
   Upload,
   WandSparkles,
+  X,
   ZoomIn,
 } from "lucide-react";
 
@@ -160,6 +161,33 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   const [animStatus, setAnimStatus] = useState(null);
   const [animError, setAnimError] = useState("");
   const [animResult, setAnimResult] = useState(null);
+  const [undoClear, setUndoClear] = useState(null);
+
+  function resetImageWorkspace() {
+    setPrompt("");
+    setNegativePrompt("");
+    setTestPromptChoice("");
+    setStylePreset("photorealistic_mythology");
+    setModelChoice("auto");
+    setAspectRatio("9:16");
+    setGuidance(4.5);
+    setReferenceWeight(0.75);
+    setSeed(108);
+    setUseRandomSeed(true);
+    setEnhanceInfo(null);
+    setUndoClear(null);
+  }
+
+  function resetAnimationWorkspace() {
+    setMotionPrompt("");
+    setVideoEngine("auto_cinematic");
+    setCameraMotion("dolly_push_in");
+    setAnimDuration(3.5);
+    setAnimFps(24);
+    setMotionStrength(0.65);
+    setAnimSeed(42);
+    setUndoClear(null);
+  }
 
   useEffect(() => {
     loadGalleryItems().then(items => {
@@ -337,7 +365,12 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     if (!activeImage?.dataUrl) return;
     await exportMediaFile({
       dataUrl: activeImage.dataUrl,
-      fileName: `${unicodeSafeSlug(activeImage.prompt?.slice(0, 48), "sanatan-art")}_${activeImage.stylePreset || "art"}_${activeImage.imageSize || "hd"}_${mediaFileStamp()}.png`,
+      fileName: buildDescriptiveFileName({
+        prefix: "SanatanArt",
+        title: activeImage.prompt?.slice(0, 48),
+        fallback: activeImage.stylePreset || "Artwork",
+        ext: "png",
+      }),
       title: "Sanatan Sacred Artwork",
     });
   }
@@ -436,7 +469,12 @@ export default function VisualAnimationStudio({ mediaStatus }) {
 
   async function downloadAnimMp4() {
     if (!animResult?.videoUrl) return;
-    const fileName = `${unicodeSafeSlug(motionPrompt.slice(0, 48), "sanatan-ai-motion")}-${cameraMotion}_${animResult.fps || animFps}fps.mp4`;
+    const fileName = buildDescriptiveFileName({
+      prefix: "SanatanMotion",
+      title: motionPrompt.slice(0, 48),
+      fallback: cameraMotion || "Clip",
+      ext: "mp4",
+    });
     if (animResult.videoDataUrl || (animResult.videoUrl && animResult.videoUrl.startsWith("data:"))) {
       await exportMediaFile({
         dataUrl: animResult.videoDataUrl || animResult.videoUrl,
@@ -615,13 +653,40 @@ export default function VisualAnimationStudio({ mediaStatus }) {
                 {enhanceBusy ? <LoaderCircle className="spin" size={13} /> : <WandSparkles size={13} />}
                 {enhanceBusy ? "Enhancing..." : "Enhance Prompt with AI"}
               </button>
+              <button
+                type="button"
+                className="song-clear-btn"
+                disabled={!prompt.trim()}
+                onClick={() => {
+                  setUndoClear({ field: "prompt", value: prompt });
+                  setPrompt("");
+                }}
+              >
+                <X size={12} /> Clear
+              </button>
+              <button
+                type="button"
+                className="song-clear-btn"
+                onClick={resetImageWorkspace}
+                title="Reset prompt & image generation controls"
+              >
+                <RotateCcw size={12} /> Reset
+              </button>
             </div>
           </div>
+          {undoClear?.field === "prompt" && (
+            <div className="undo-toast" role="status">
+              <span>Artwork prompt cleared.</span>
+              <button type="button" className="text-copy-btn" onClick={() => { setPrompt(undoClear.value); setUndoClear(null); }}>
+                Undo
+              </button>
+            </div>
+          )}
           <textarea
             id="vs-prompt"
             className="text-input voice-textarea vs-prompt-textarea"
             value={prompt}
-            onChange={e => setPrompt(e.target.value)}
+            onChange={e => { setPrompt(e.target.value); if (undoClear?.field === "prompt") setUndoClear(null); }}
             placeholder="Describe your scene in Hindi or English (e.g. राम दरबार में सोने के दीपक)..."
           />
           {enhanceInfo && (
@@ -630,12 +695,33 @@ export default function VisualAnimationStudio({ mediaStatus }) {
             </div>
           )}
 
-          <label className="field-label" htmlFor="vs-negative">NEGATIVE PROMPT <span>OPTIONAL</span></label>
+          <div className="song-label-row" style={{ marginBottom: "6px" }}>
+            <label className="field-label" htmlFor="vs-negative" style={{ margin: 0 }}>NEGATIVE PROMPT <span>OPTIONAL</span></label>
+            <button
+              type="button"
+              className="song-clear-btn"
+              disabled={!negativePrompt.trim()}
+              onClick={() => {
+                setUndoClear({ field: "negative", value: negativePrompt });
+                setNegativePrompt("");
+              }}
+            >
+              <X size={12} /> Clear
+            </button>
+          </div>
+          {undoClear?.field === "negative" && (
+            <div className="undo-toast" role="status">
+              <span>Negative prompt cleared.</span>
+              <button type="button" className="text-copy-btn" onClick={() => { setNegativePrompt(undoClear.value); setUndoClear(null); }}>
+                Undo
+              </button>
+            </div>
+          )}
           <input
             id="vs-negative"
             className="text-input"
             value={negativePrompt}
-            onChange={e => setNegativePrompt(e.target.value)}
+            onChange={e => { setNegativePrompt(e.target.value); if (undoClear?.field === "negative") setUndoClear(null); }}
             placeholder="e.g. cartoon, blurry, extra limbs, text, watermark"
           />
 
@@ -877,12 +963,43 @@ export default function VisualAnimationStudio({ mediaStatus }) {
               ))}
             </div>
 
-            <label className="field-label" htmlFor="vs-motion-prompt">EDITABLE MOTION PROMPT</label>
+            <div className="song-label-row" style={{ marginBottom: "6px" }}>
+              <label className="field-label" htmlFor="vs-motion-prompt" style={{ margin: 0 }}>EDITABLE MOTION PROMPT</label>
+              <div className="song-label-actions">
+                <button
+                  type="button"
+                  className="song-clear-btn"
+                  disabled={!motionPrompt.trim()}
+                  onClick={() => {
+                    setUndoClear({ field: "motion", value: motionPrompt });
+                    setMotionPrompt("");
+                  }}
+                >
+                  <X size={12} /> Clear
+                </button>
+                <button
+                  type="button"
+                  className="song-clear-btn"
+                  onClick={resetAnimationWorkspace}
+                  title="Reset motion prompt, camera preset & sliders"
+                >
+                  <RotateCcw size={12} /> Reset
+                </button>
+              </div>
+            </div>
+            {undoClear?.field === "motion" && (
+              <div className="undo-toast" role="status">
+                <span>Motion prompt cleared.</span>
+                <button type="button" className="text-copy-btn" onClick={() => { setMotionPrompt(undoClear.value); setUndoClear(null); }}>
+                  Undo
+                </button>
+              </div>
+            )}
             <textarea
               id="vs-motion-prompt"
               className="text-input voice-textarea vs-motion-textarea"
               value={motionPrompt}
-              onChange={e => setMotionPrompt(e.target.value)}
+              onChange={e => { setMotionPrompt(e.target.value); if (undoClear?.field === "motion") setUndoClear(null); }}
             />
 
             <div className="voice-controls">

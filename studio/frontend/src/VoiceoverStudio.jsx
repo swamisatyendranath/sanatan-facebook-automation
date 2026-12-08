@@ -1,38 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { Capacitor } from "@capacitor/core";
 import {
   CURATED_TODDLER_PRESETS,
   VOICE_AGE_CATEGORIES,
+  buildDescriptiveFileName,
   exportMediaFile,
-  mediaFileStamp,
   safeParseJson,
   studioFetch,
-  unicodeSafeSlug,
 } from "./studioApi.js";
 import { SecureStorage } from "@aparajita/capacitor-secure-storage";
-import { Filesystem, Directory } from "@capacitor/filesystem";
-import { Share } from "@capacitor/share";
 import {
   AudioLines,
   Download,
   LoaderCircle,
   Mic2,
   Play,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Trash2,
   Volume2,
+  X,
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
-
-function audioFileSlug(value, fallback = "sanatan-voiceover") {
-  return unicodeSafeSlug(value, fallback);
-}
-
-function audioFileStamp() {
-  return mediaFileStamp();
-}
 
 const voices = [
   ["Zephyr", "Bright · clear"], ["Puck", "Upbeat · lively"], ["Charon", "Informative · deep"], ["Kore", "Firm · confident"],
@@ -101,6 +91,36 @@ export default function VoiceoverStudio() {
   const [accessInput, setAccessInput] = useState("");
   const [accessUnlocked, setAccessUnlocked] = useState(false);
   const [accessStorageReady, setAccessStorageReady] = useState(false);
+  const [undoClear, setUndoClear] = useState(null);
+
+  function buildVoiceFileName(presetId, fallbackPrefix, fallbackSlug, ext = "wav") {
+    if (presetId === "hindi_toddler_boy_3_4") {
+      return buildDescriptiveFileName({ prefix: "Aarav", title: "ToddlerBoy", ext });
+    }
+    if (presetId === "hindi_toddler_girl_2") {
+      return buildDescriptiveFileName({ prefix: "Ananya", title: "ToddlerGirl", ext });
+    }
+    return buildDescriptiveFileName({ prefix: fallbackPrefix, title: fallbackSlug, fallback: "Voice", ext });
+  }
+
+  function resetVoiceoverSettings() {
+    setLanguage("Hindi");
+    setAgeCategory("adult_male");
+    setGender("Male");
+    setVoice("Charon");
+    setSelectedCuratedPresetId("");
+    setDelivery("documentary");
+    setPace("measured");
+    setEmotion("warm");
+    setAccent("Indian Hindi");
+    setCloneSpeed("1.00");
+    setCloneExpressiveness("0.78");
+    setToddlerArticulation(false);
+    setCloneEngine("auto");
+    setVoicePreviewUrl("");
+    setVoicePreviewName("");
+    setMessage("Voice settings reset to defaults.");
+  }
 
   const cloneAudioObjectUrlRef = useRef("");
 
@@ -439,23 +459,18 @@ export default function VoiceoverStudio() {
     if (!cloneAudioBase64) return;
     try {
       const extension = cloneAudioMime.includes("mpeg") ? "mp3" : cloneAudioMime.includes("ogg") ? "ogg" : "wav";
-      const fileName = `${audioFileSlug(cloneVoiceName || cloneText.slice(0, 70), "my-cloned-voice")}_narration_${audioFileStamp()}.${extension}`;
-      if (Capacitor.isNativePlatform()) {
-        const file = await Filesystem.writeFile({ path: fileName, data: cloneAudioBase64, directory: Directory.Cache });
-        await Share.share({
-          title: "My cloned voice narration",
-          text: "Sanatan AI Studio cloned narration",
-          url: file.uri,
-          dialogTitle: "Save or share your narration",
-        });
-      } else {
-        const link = document.createElement("a");
-        link.href = `data:${cloneAudioMime};base64,${cloneAudioBase64}`;
-        link.download = fileName;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-      }
+      const activePreset = cloneVoiceId || selectedCuratedPresetId;
+      const fileName = buildVoiceFileName(
+        activePreset,
+        "VoiceClone",
+        cloneVoiceName || cloneText.slice(0, 48) || "Narration",
+        extension
+      );
+      await exportMediaFile({
+        dataUrl: `data:${cloneAudioMime};base64,${cloneAudioBase64}`,
+        fileName,
+        title: cloneVoiceName || "My cloned voice narration",
+      });
       setCloneError("");
     } catch (err) {
       setCloneError(`Could not save narration: ${err.message || "Please try again."}`);
@@ -543,7 +558,12 @@ export default function VoiceoverStudio() {
     if (!audioUrl) return;
     await exportMediaFile({
       dataUrl: audioUrl,
-      fileName: `${audioFileSlug(textValue.slice(0, 70))}_${language.toLowerCase()}_${audioFileStamp()}.wav`,
+      fileName: buildVoiceFileName(
+        selectedCuratedPresetId,
+        "Voiceover",
+        `${voice}_${textValue.slice(0, 32) || language}`,
+        "wav"
+      ),
       title: "Sanatan AI Voiceover",
     });
   }
@@ -627,11 +647,45 @@ export default function VoiceoverStudio() {
             ))}
           </div>
 
-          <label className="field-label">YOUR SCRIPT / DIALOGUE</label>
+          <div className="song-label-row" style={{ marginBottom: "6px" }}>
+            <label className="field-label" style={{ margin: 0 }}>YOUR SCRIPT / DIALOGUE</label>
+            <div className="song-label-actions">
+              <button
+                type="button"
+                className="song-clear-btn"
+                disabled={!textValue.trim()}
+                onClick={() => {
+                  setUndoClear({ field: "script", value: textValue });
+                  setTextValue("");
+                  setAudioUrl("");
+                  setMessage("");
+                  setError("");
+                }}
+              >
+                <X size={12} /> Clear Text
+              </button>
+              <button
+                type="button"
+                className="song-clear-btn"
+                onClick={resetVoiceoverSettings}
+                title="Reset speed, expressiveness, voice & filters to defaults"
+              >
+                <RotateCcw size={12} /> Reset Settings
+              </button>
+            </div>
+          </div>
+          {undoClear?.field === "script" && (
+            <div className="undo-toast" role="status">
+              <span>Script cleared.</span>
+              <button type="button" className="text-copy-btn" onClick={() => { setTextValue(undoClear.value); setUndoClear(null); }}>
+                Undo
+              </button>
+            </div>
+          )}
           <textarea
             className="text-input voice-textarea"
             value={textValue}
-            onChange={e => setTextValue(e.target.value)}
+            onChange={e => { setTextValue(e.target.value); if (undoClear?.field === "script") setUndoClear(null); }}
             placeholder="अपना हिंदी संवाद या narration यहाँ लिखें या paste करें…"
             maxLength={24000}
           />
@@ -640,7 +694,13 @@ export default function VoiceoverStudio() {
             <button
               className="text-clear-btn"
               type="button"
-              onClick={() => { setTextValue(""); setAudioUrl(""); setMessage(""); setError(""); }}
+              onClick={() => {
+                setUndoClear({ field: "script", value: textValue });
+                setTextValue("");
+                setAudioUrl("");
+                setMessage("");
+                setError("");
+              }}
               disabled={!textValue}
             >
               <Trash2 size={13} /> Clear full text
@@ -928,13 +988,39 @@ export default function VoiceoverStudio() {
               </div>
             )}
 
-            <label className="field-label">NARRATION TO SPEAK</label>
+            <div className="song-label-row" style={{ marginTop: "10px", marginBottom: "6px" }}>
+              <label className="field-label" style={{ margin: 0 }}>NARRATION TO SPEAK</label>
+              <button
+                type="button"
+                className="song-clear-btn"
+                disabled={!cloneText.trim()}
+                onClick={() => {
+                  setUndoClear({ field: "cloneText", value: cloneText });
+                  setCloneText("");
+                  setPronunciationPreview(null);
+                  updateCloneAudioObjectUrl("");
+                  setCloneAudioBase64("");
+                  setCloneMessage("");
+                  setCloneError("");
+                }}
+              >
+                <X size={12} /> Clear
+              </button>
+            </div>
+            {undoClear?.field === "cloneText" && (
+              <div className="undo-toast" role="status">
+                <span>Narration cleared.</span>
+                <button type="button" className="text-copy-btn" onClick={() => { setCloneText(undoClear.value); setUndoClear(null); }}>
+                  Undo
+                </button>
+              </div>
+            )}
             <textarea
               className="text-input clone-narration-textarea"
               rows="5"
               maxLength={5000}
               value={cloneText}
-              onChange={e => setCloneText(e.target.value)}
+              onChange={e => { setCloneText(e.target.value); if (undoClear?.field === "cloneText") setUndoClear(null); }}
               placeholder="अपना हिंदी संवाद यहाँ लिखें (जैसे: अरे मम्मी, आज घर में कान्हा जी की कहानी सुनेंगे!)…"
             />
             <div className="clone-text-tools">
@@ -943,6 +1029,7 @@ export default function VoiceoverStudio() {
                 className="text-clear-btn"
                 type="button"
                 onClick={() => {
+                  setUndoClear({ field: "cloneText", value: cloneText });
                   setCloneText("");
                   setPronunciationPreview(null);
                   updateCloneAudioObjectUrl("");
@@ -957,12 +1044,34 @@ export default function VoiceoverStudio() {
             </div>
 
             <div className="pronunciation-helper">
-              <label className="field-label">HINDI PRONUNCIATION &amp; TODDLER ARTICULATION FIXER</label>
+              <div className="song-label-row" style={{ marginBottom: "6px" }}>
+                <label className="field-label" style={{ margin: 0 }}>HINDI PRONUNCIATION &amp; TODDLER ARTICULATION FIXER</label>
+                <button
+                  type="button"
+                  className="song-clear-btn"
+                  disabled={!clonePronunciationRules.trim()}
+                  onClick={() => {
+                    setUndoClear({ field: "rules", value: clonePronunciationRules });
+                    setClonePronunciationRules("");
+                    setPronunciationPreview(null);
+                  }}
+                >
+                  <X size={12} /> Clear
+                </button>
+              </div>
+              {undoClear?.field === "rules" && (
+                <div className="undo-toast" role="status">
+                  <span>Rules cleared.</span>
+                  <button type="button" className="text-copy-btn" onClick={() => { setClonePronunciationRules(undoClear.value); setUndoClear(null); }}>
+                    Undo
+                  </button>
+                </div>
+              )}
               <textarea
                 className="text-input"
                 rows="3"
                 value={clonePronunciationRules}
-                onChange={e => setClonePronunciationRules(e.target.value)}
+                onChange={e => { setClonePronunciationRules(e.target.value); if (undoClear?.field === "rules") setUndoClear(null); }}
                 placeholder={"महादेव => महा देव\nकालभैरव => काल भैरव\n# हर लाइन में: सही लिखा शब्द => बोलने का रूप"}
               />
               <button

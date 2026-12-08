@@ -75,6 +75,13 @@ export function mediaFileStamp() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}-${String(d.getMinutes()).padStart(2, "0")}-${String(d.getSeconds()).padStart(2, "0")}`;
 }
 
+export function buildDescriptiveFileName({ prefix = "Sanatan", title = "", fallback = "Media", ext = "bin" }) {
+  const cleanPrefix = String(prefix || "Sanatan").replace(/[^\p{L}\p{N}_-]+/gu, "").slice(0, 32) || "Sanatan";
+  const slug = title ? unicodeSafeSlug(title, fallback).slice(0, 44) : unicodeSafeSlug(fallback, "media");
+  const cleanExt = String(ext || "bin").replace(/^\.+/, "").replace(/[^A-Za-z0-9]/g, "").toLowerCase() || "bin";
+  return slug ? `${cleanPrefix}_${slug}_${mediaFileStamp()}.${cleanExt}` : `${cleanPrefix}_${mediaFileStamp()}.${cleanExt}`;
+}
+
 async function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
