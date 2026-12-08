@@ -2043,8 +2043,8 @@ async def _drive_upload_voice_reference(profile_name: str, audio_bytes: bytes) -
     filename = "sanatan-studio-" + profile_name.lower().replace(" ", "-") + "-reference.wav"
     metadata = {"name": filename, "mimeType": "audio/wav", "description": "Sanatan Studio saved NVIDIA ZeroShot voice reference"}
     boundary = "sanatan_voice_reference_boundary"
-    body = (f"--{boundary}\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n" +
-            json.dumps(metadata) + f"\\r\\n--{boundary}\\r\\nContent-Type: audio/wav\\r\\n\\r\\n").encode("utf-8") + audio_bytes + f"\\r\\n--{boundary}--".encode("utf-8")
+    body = (f"--{boundary}\r\\nContent-Type: application/json; charset=UTF-8\r\\n\r\\n" +
+            json.dumps(metadata) + f"\r\\n--{boundary}\r\\nContent-Type: audio/wav\r\\n\r\\n").encode("utf-8") + audio_bytes + f"\r\\n--{boundary}--".encode("utf-8")
     async with httpx.AsyncClient(timeout=90) as client:
         response = await client.post("https://www.googleapis.com/upload/drive/v3/files",
             params={"uploadType": "multipart", "fields": "id,name,mimeType"},
