@@ -51,12 +51,37 @@ export async function clearStudioAccessToken() {
 export async function studioFetch(input, options = {}) {
   const token = await readToken();
   const headers = new Headers(options.headers || {});
-  if (token) headers.set("X-Studio-Access-Token", token);
+  if (token && !headers.has("X-Studio-Access-Token")) headers.set("X-Studio-Access-Token", token);
   const response = await fetch(input, { ...options, headers });
   if (response.status === 401 && typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("sanatan-auth-required", { detail: { url: String(input) } }));
   }
   return response;
+}
+
+export async function fetchWithWakeRetry(
+  input,
+  options = {},
+  { retries = 3, wakeDelayMs = 3500 } = {}
+) {
+  let lastError = null;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      const response = await studioFetch(input, options);
+      if (response.status >= 502 && response.status <= 504 && attempt < retries) {
+        const waitMs = Math.round(wakeDelayMs * (attempt + 1));
+        await new Promise(resolve => window.setTimeout(resolve, waitMs));
+        continue;
+      }
+      return response;
+    } catch (err) {
+      lastError = err;
+      if (err?.name === "AbortError" || attempt >= retries) throw err;
+      const waitMs = Math.round(wakeDelayMs * (attempt + 1));
+      await new Promise(resolve => window.setTimeout(resolve, waitMs));
+    }
+  }
+  throw lastError || new Error("Studio backend is waking up; please try again.");
 }
 
 export function unicodeSafeSlug(value, fallback = "sanatan-media") {

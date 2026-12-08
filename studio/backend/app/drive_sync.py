@@ -116,9 +116,12 @@ def resolve_google_redirect_uri(request: Any = None) -> str:
             or ""
         ).split(",")[0].strip()
         if fwd_host:
-            if ".onrender.com" in fwd_host:
+            if ".onrender.com" in fwd_host or ".hf.space" in fwd_host:
                 fwd_proto = "https"
             return f"{fwd_proto}://{fwd_host}/api/drive/auth/callback"
+    hf_space_host = os.getenv("SPACE_HOST", "").strip()
+    if hf_space_host:
+        return f"https://{hf_space_host}/api/drive/auth/callback"
     return "https://sanatan-facebook-automation.onrender.com/api/drive/auth/callback"
 
 

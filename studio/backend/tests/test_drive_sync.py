@@ -119,9 +119,15 @@ class DriveSyncTests(unittest.TestCase):
             headers={"x-forwarded-host": "sanatan-facebook-automation.onrender.com", "x-forwarded-proto": "http"},
             url=SimpleNamespace(scheme="http", netloc="internal:8000"),
         )
+        hf_req = SimpleNamespace(
+            headers={"x-forwarded-host": "swamisatyendranath-sanatan-studio-backend.hf.space", "x-forwarded-proto": "http"},
+            url=SimpleNamespace(scheme="http", netloc="internal:7860"),
+        )
         with patch.dict(os.environ, {"GOOGLE_REDIRECT_URI": ""}):
             uri = drive_sync.resolve_google_redirect_uri(fake_req)
             self.assertEqual(uri, "https://sanatan-facebook-automation.onrender.com/api/drive/auth/callback")
+            hf_uri = drive_sync.resolve_google_redirect_uri(hf_req)
+            self.assertEqual(hf_uri, "https://swamisatyendranath-sanatan-studio-backend.hf.space/api/drive/auth/callback")
 
     def test_folder_hierarchy_and_resumable_chunked_upload_and_cleanup(self) -> None:
         created_folders: list[tuple[str, list[str] | None]] = []
