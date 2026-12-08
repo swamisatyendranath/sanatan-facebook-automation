@@ -652,8 +652,9 @@ def nvidia_zeroshot_status() -> dict:
 async def generate_nvidia_zeroshot_voiceover(
     text: str = Form(..., min_length=1, max_length=5000),
     language: Literal["Hindi", "English", "Hinglish"] = Form("Hindi"),
-    profile_name: Literal["Baby Girl", "Baby Boy", "Custom reference"] = Form("Custom reference"),
-    audio_prompt: UploadFile = File(...),
+    profile_name: Literal["Baby Girl", "Baby Boy", "Custom reference", "Toddler Boy", "Toddler Girl"] = Form("Custom reference"),
+    profile_id: str = Form(""),
+    audio_prompt: UploadFile | None = File(None),
 ) -> dict:
     """Generate speech conditioned on a user-provided reference sample using NVIDIA Magpie ZeroShot."""
     keys = _nvidia_nim_api_keys()
@@ -661,10 +662,22 @@ async def generate_nvidia_zeroshot_voiceover(
         raise HTTPException(status_code=503, detail="NVIDIA ZeroShot is not configured yet. NVIDIA must approve Magpie TTS Zeroshot access, then set NVIDIA_MAGPIE_ZEROSHOT_URL in Render.")
     if not keys:
         raise HTTPException(status_code=503, detail="No NVIDIA NIM API key is configured.")
-    filename = (audio_prompt.filename or "reference.wav").lower()
-    if not filename.endswith(".wav"):
-        raise HTTPException(status_code=400, detail="NVIDIA ZeroShot reference must be a WAV file.")
-    source = await audio_prompt.read()
+    source = b""
+    if profile_id:
+        _init_drive_tables()
+        with engine.connect() as connection:
+            saved_profile = connection.execute(text("SELECT drive_file_id FROM nvidia_voice_reference_profiles WHERE profile_name=:name"),
+                                                {"name": profile_id}).first()
+        if not saved_profile:
+            raise HTTPException(status_code=404, detail="Saved Toddler voice profile was not found. Save its WAV reference first.")
+        source = await _drive_download_voice_reference(saved_profile[0])
+    elif audio_prompt is not None:
+        filename = (audio_prompt.filename or "reference.wav").lower()
+        if not filename.endswith(".wav"):
+            raise HTTPException(status_code=400, detail="NVIDIA ZeroShot reference must be a WAV file.")
+        source = await audio_prompt.read()
+    else:
+        raise HTTPException(status_code=400, detail="Select a saved voice profile or upload a reference WAV.")
     if not source or len(source) > 12 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Reference WAV must be between 1 byte and 12 MB.")
     try:
@@ -1896,6 +1909,15 @@ def _init_drive_tables() -> None:
             )
         """))
         connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS nvidia_voice_reference_profiles (
+                profile_name VARCHAR(40) PRIMARY KEY,
+                drive_file_id VARCHAR(160) NOT NULL,
+                mime_type VARCHAR(80) NOT NULL,
+                created_at VARCHAR(40) NOT NULL,
+                updated_at VARCHAR(40) NOT NULL
+            )
+        """))
+        connection.execute(text("""
             CREATE TABLE IF NOT EXISTS google_drive_oauth_states (
                 state VARCHAR(128) PRIMARY KEY,
                 created_at VARCHAR(40) NOT NULL
@@ -2015,6 +2037,73 @@ async def _google_drive_access_token() -> str:
         return token["access_token"]
     except (httpx.HTTPError, KeyError) as exc:
         raise HTTPException(status_code=502, detail="Google Drive token refresh failed.") from exc
+
+async def _drive_upload_voice_reference(profile_name: str, audio_bytes: bytes) -> dict:
+    access_token = await _google_drive_access_token()
+    filename = "sanatan-studio-" + profile_name.lower().replace(" ", "-") + "-reference.wav"
+    metadata = {"name": filename, "mimeType": "audio/wav", "description": "Sanatan Studio saved NVIDIA ZeroShot voice reference"}
+    boundary = "sanatan_voice_reference_boundary"
+    body = (f"--{boundary}\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n" +
+            json.dumps(metadata) + f"\\r\\n--{boundary}\\r\\nContent-Type: audio/wav\\r\\n\\r\\n").encode("utf-8") + audio_bytes + f"\\r\\n--{boundary}--".encode("utf-8")
+    async with httpx.AsyncClient(timeout=90) as client:
+        response = await client.post("https://www.googleapis.com/upload/drive/v3/files",
+            params={"uploadType": "multipart", "fields": "id,name,mimeType"},
+            headers={"Authorization": f"Bearer {access_token}", "Content-Type": f"multipart/related; boundary={boundary}"},
+            content=body)
+        if response.is_error:
+            raise HTTPException(status_code=502, detail=f"Google Drive voice-reference upload failed (HTTP {response.status_code}).")
+        return response.json()
+
+
+async def _drive_download_voice_reference(file_id: str) -> bytes:
+    access_token = await _google_drive_access_token()
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.get(f"https://www.googleapis.com/drive/v3/files/{file_id}",
+            params={"alt": "media"}, headers={"Authorization": f"Bearer {access_token}"})
+        if response.is_error:
+            raise HTTPException(status_code=502, detail=f"Could not retrieve saved voice reference from Google Drive (HTTP {response.status_code}).")
+        return response.content
+
+
+@app.get("/api/voiceover/nvidia/profiles")
+async def list_nvidia_voice_reference_profiles() -> dict:
+    _init_drive_tables()
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT profile_name, created_at, updated_at FROM nvidia_voice_reference_profiles ORDER BY profile_name")).mappings().all()
+    return {"profiles": [dict(row) for row in rows], "storage": "Google Drive"}
+
+
+@app.post("/api/voiceover/nvidia/profiles")
+async def save_nvidia_voice_reference_profile(
+    profile_name: Literal["Toddler Boy", "Toddler Girl"] = Form(...),
+    audio_prompt: UploadFile = File(...),
+) -> dict:
+    _init_drive_tables()
+    filename = (audio_prompt.filename or "").lower()
+    if not filename.endswith(".wav"):
+        raise HTTPException(status_code=400, detail="Please upload a WAV reference recording.")
+    audio_bytes = await audio_prompt.read()
+    if not audio_bytes or len(audio_bytes) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Reference WAV must be smaller than 12 MB.")
+    try:
+        with wave.open(io.BytesIO(audio_bytes), "rb") as wav:
+            if wav.getcomptype() != "NONE" or wav.getsampwidth() != 2 or wav.getnchannels() not in (1, 2) or wav.getframerate() < 16000:
+                raise ValueError("Use uncompressed 16-bit mono/stereo WAV at 16 kHz or higher.")
+            duration = wav.getnframes() / wav.getframerate()
+            if duration < 3:
+                raise ValueError("Recording must contain at least 3 seconds of clear speech.")
+    except (wave.Error, EOFError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid reference WAV: {str(exc)[:200]}") from exc
+    drive_file = await _drive_upload_voice_reference(profile_name, audio_bytes)
+    now = datetime.now(timezone.utc).isoformat()
+    with engine.begin() as connection:
+        connection.execute(text("""
+            INSERT INTO nvidia_voice_reference_profiles (profile_name, drive_file_id, mime_type, created_at, updated_at)
+            VALUES (:name, :file_id, 'audio/wav', :now, :now)
+            ON CONFLICT (profile_name) DO UPDATE SET drive_file_id=:file_id, mime_type='audio/wav', updated_at=:now
+        """), {"name": profile_name, "file_id": drive_file["id"], "now": now})
+    return {"success": True, "profile_name": profile_name, "storage": "Google Drive", "duration_seconds": round(duration, 2)}
+
 
 @app.post("/api/google-drive/backup")
 async def google_drive_backup() -> dict:
