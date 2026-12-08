@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { Capacitor } from "@capacitor/core";
 import {
   CURATED_TODDLER_PRESETS,
   VOICE_AGE_CATEGORIES,
   buildDescriptiveFileName,
   exportMediaFile,
+  formatApiError,
   safeParseJson,
   studioFetch,
 } from "./studioApi.js";
@@ -11,10 +13,12 @@ import { SecureStorage } from "@aparajita/capacitor-secure-storage";
 import {
   AudioLines,
   Download,
+  Film,
   LoaderCircle,
   Mic2,
   Play,
   RotateCcw,
+  Send,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -44,7 +48,7 @@ const FEMALE_VOICE_NAMES = [
   "Kore", "Laomedeia", "Leda", "Pulcherrima", "Sulafat", "Vindemiatrix", "Zephyr",
 ];
 
-export default function VoiceoverStudio() {
+export default function VoiceoverStudio({ initialSection = "" }) {
   const [textValue, setTextValue] = useState("");
   const [language, setLanguage] = useState("Hindi");
   const [ageCategory, setAgeCategory] = useState("adult_male");
@@ -92,6 +96,122 @@ export default function VoiceoverStudio() {
   const [accessUnlocked, setAccessUnlocked] = useState(false);
   const [accessStorageReady, setAccessStorageReady] = useState(false);
   const [undoClear, setUndoClear] = useState(null);
+
+  // Video-to-Audio Extractor state
+  const [extractVideoFile, setExtractVideoFile] = useState(null);
+  const [extractFormat, setExtractFormat] = useState("wav");
+  const [extractBusy, setExtractBusy] = useState(false);
+  const [extractError, setExtractError] = useState("");
+  const [extractMessage, setExtractMessage] = useState("");
+  const [extractedBlob, setExtractedBlob] = useState(null);
+  const [extractedUrl, setExtractedUrl] = useState("");
+  const [extractedFileName, setExtractedFileName] = useState("");
+  const extractedUrlRef = useRef("");
+
+  function updateExtractedObjectUrl(nextUrl) {
+    if (extractedUrlRef.current && extractedUrlRef.current.startsWith("blob:") && extractedUrlRef.current !== nextUrl) {
+      try {
+        URL.revokeObjectURL(extractedUrlRef.current);
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+    extractedUrlRef.current = nextUrl;
+    setExtractedUrl(nextUrl);
+  }
+
+  useEffect(() => {
+    if (initialSection === "extract-audio") {
+      const timer = window.setTimeout(() => {
+        document.getElementById("video-audio-extractor")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 120);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [initialSection]);
+
+  useEffect(() => () => {
+    if (extractedUrlRef.current && extractedUrlRef.current.startsWith("blob:")) {
+      try {
+        URL.revokeObjectURL(extractedUrlRef.current);
+      } catch {
+        // Ignore unmount cleanup errors.
+      }
+    }
+  }, []);
+
+  async function handleExtractAudio(event) {
+    event?.preventDefault();
+    if (!extractVideoFile || extractBusy) return;
+    setExtractBusy(true);
+    setExtractError("");
+    setExtractMessage("");
+    updateExtractedObjectUrl("");
+    setExtractedBlob(null);
+    setExtractedFileName("");
+    try {
+      const formData = new FormData();
+      formData.append("file", extractVideoFile);
+      formData.append("format", extractFormat);
+      const res = await studioFetch(`${API}/api/media/extract-audio`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
+        throw new Error(formatApiError(errPayload, `Audio extraction failed (HTTP ${res.status}).`));
+      }
+      const outBlob = await res.blob();
+      if (!outBlob.size) throw new Error("Server returned an empty audio file.");
+      const headerName = (res.headers.get("X-Extracted-Filename") || "").trim();
+      const finalName =
+        headerName ||
+        buildDescriptiveFileName({
+          prefix: "ExtractedAudio",
+          title: extractVideoFile.name.replace(/\.[^/.]+$/, ""),
+          fallback: "VideoAudio",
+          ext: extractFormat,
+        });
+      setExtractedBlob(outBlob);
+      setExtractedFileName(finalName);
+      updateExtractedObjectUrl(URL.createObjectURL(outBlob));
+      setExtractMessage(`Clean ${extractFormat.toUpperCase()} extracted (${finalName}) · Auto-synced if 5 TB Google Drive is connected.`);
+    } catch (err) {
+      setExtractError(err?.message || "Could not extract audio from this video.");
+    } finally {
+      setExtractBusy(false);
+    }
+  }
+
+  async function downloadExtractedAudio() {
+    if (!extractedBlob) return;
+    try {
+      await exportMediaFile({
+        blob: extractedBlob,
+        fileName: extractedFileName || buildDescriptiveFileName({ prefix: "ExtractedAudio", title: "Video", ext: extractFormat }),
+        title: extractedFileName || "Extracted Video Audio",
+        apiBase: API,
+      });
+    } catch (err) {
+      setExtractError(err?.message || "Could not export extracted audio.");
+    }
+  }
+
+  function sendExtractedToVoiceClones() {
+    if (!extractedBlob) return;
+    const targetName = extractedFileName || buildDescriptiveFileName({ prefix: "ExtractedAudio", title: "VideoRef", ext: extractFormat });
+    const mime = extractedBlob.type || (targetName.endsWith(".mp3") ? "audio/mpeg" : "audio/wav");
+    const refFile = new File([extractedBlob], targetName, { type: mime });
+    setCloneFile(refFile);
+    setCloneVoiceName(curr => {
+      if (curr && curr !== "My Sanatan Voice") return curr;
+      const cleanTitle = (extractVideoFile?.name || targetName).replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 64);
+      return cleanTitle || "Extracted Voice";
+    });
+    setCloneError("");
+    setCloneMessage(`Loaded "${targetName}" into My Clones reference sample! Enter your Hindi script below and tap Clone & generate.`);
+    document.getElementById("clone-upload-section")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
 
   function buildVoiceFileName(presetId, fallbackPrefix, fallbackSlug, ext = "wav") {
     if (presetId === "hindi_toddler_boy_3_4") {
@@ -959,7 +1079,7 @@ export default function VoiceoverStudio() {
               </button>
             )}
 
-            <label className="field-label" style={{ marginTop: "10px" }}>UPLOAD CUSTOM VOICE SAMPLE (OPTIONAL)</label>
+            <label id="clone-upload-section" className="field-label" style={{ marginTop: "10px" }}>UPLOAD CUSTOM VOICE OR VIDEO SAMPLE (OPTIONAL)</label>
             <input
               className="text-input"
               type="text"
@@ -971,12 +1091,14 @@ export default function VoiceoverStudio() {
             <input
               className="text-input"
               type="file"
-              accept="audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/*"
+              accept="audio/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.mkv,.avi,.wav,.mp3,.ogg,.m4a"
               onChange={e => {
                 const file = e.target.files?.[0] || null;
-                if (file && file.size > 20 * 1024 * 1024) {
+                const isVideo = Boolean(file && (/\.(mp4|webm|mov|mkv|avi|m4v)$/i.test(file.name) || (file.type || "").startsWith("video/")));
+                const maxBytes = isVideo ? 60 * 1024 * 1024 : 20 * 1024 * 1024;
+                if (file && file.size > maxBytes) {
                   setCloneFile(null);
-                  setCloneError("Voice sample is larger than 20 MB. Please choose a smaller audio file.");
+                  setCloneError(`Sample is larger than ${isVideo ? 60 : 20} MB. Please choose a smaller file.`);
                   e.target.value = "";
                   return;
                 }
@@ -984,8 +1106,14 @@ export default function VoiceoverStudio() {
                 setCloneError("");
               }}
             />
+            {cloneFile && (
+              <div className="undo-toast" role="status">
+                <span>Selected sample: {cloneFile.name}</span>
+                <button type="button" className="text-copy-btn" onClick={() => setCloneFile(null)}>Clear</button>
+              </div>
+            )}
             <p className="clone-intro">
-              WAV / MP3 / M4A / OGG · Max 20 MB. Clean 8–20s recording without music gives the most natural child/adult cloning.
+              WAV / MP3 / M4A / OGG (max 20 MB) or MP4 / WebM video (max 60 MB — backend auto-extracts 24kHz mono WAV).
             </p>
             {cloneProfileLoading && (
               <div className="clone-disabled">
@@ -1131,6 +1259,73 @@ export default function VoiceoverStudio() {
             )}
             {cloneMessage && <div className="notice">{cloneMessage}</div>}
             {cloneError && <div className="notice">{cloneError}</div>}
+          </div>
+
+          <div id="video-audio-extractor" className="clone-setup" style={{ marginTop: "14px" }}>
+            <div className="voice-section-title"><Film size={17} /><strong>03 · Extract Audio from Video (MP4 / WebM → WAV / MP3)</strong></div>
+            <p className="clone-intro">
+              Extract studio-clean mono 24 kHz WAV (best for Voice Cloning) or 192 kbps MP3 directly from any video file without loading the whole video into memory.
+            </p>
+            <label className="field-label">VIDEO FILE (.MP4, .WEBM, .MOV)</label>
+            <input
+              className="text-input"
+              type="file"
+              accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.mkv,.avi"
+              onChange={e => {
+                const file = e.target.files?.[0] || null;
+                if (file && file.size > 150 * 1024 * 1024) {
+                  setExtractVideoFile(null);
+                  setExtractError("Video file exceeds 150 MB limit.");
+                  e.target.value = "";
+                  return;
+                }
+                setExtractVideoFile(file);
+                setExtractError("");
+                setExtractMessage("");
+              }}
+            />
+            <label className="field-label">OUTPUT AUDIO FORMAT</label>
+            <div className="ratio-pill-row" style={{ marginBottom: "12px" }}>
+              <button
+                type="button"
+                className={`song-preset-btn secondary-btn ${extractFormat === "wav" ? "active" : ""}`}
+                onClick={() => setExtractFormat("wav")}
+              >
+                WAV (Best for Voice Clone · 24kHz)
+              </button>
+              <button
+                type="button"
+                className={`song-preset-btn secondary-btn ${extractFormat === "mp3" ? "active" : ""}`}
+                onClick={() => setExtractFormat("mp3")}
+              >
+                MP3 (192 kbps · Stereo)
+              </button>
+            </div>
+            <button
+              type="button"
+              className="primary-btn voice-generate"
+              onClick={handleExtractAudio}
+              disabled={!extractVideoFile || extractBusy}
+            >
+              {extractBusy ? <LoaderCircle className="spin" size={16} /> : <AudioLines size={16} />}{" "}
+              {extractBusy ? "Extracting clean audio…" : "Extract Audio"}
+            </button>
+            {extractedUrl && (
+              <div className="audio-result">
+                <strong>{extractedFileName || "Extracted audio preview"}</strong>
+                <audio controls controlsList="nodownload" src={extractedUrl} preload="metadata" />
+                <div className="settings-actions">
+                  <button type="button" className="secondary-btn" onClick={downloadExtractedAudio}>
+                    <Download size={14} /> Download {extractFormat.toUpperCase()}
+                  </button>
+                  <button type="button" className="secondary-btn" onClick={sendExtractedToVoiceClones}>
+                    <Send size={14} /> Send to Voice Clones
+                  </button>
+                </div>
+              </div>
+            )}
+            {extractMessage && <div className="notice">{extractMessage}</div>}
+            {extractError && <div className="notice">{extractError}</div>}
           </div>
 
           <div className="note-card">

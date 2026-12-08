@@ -1133,6 +1133,7 @@ function App() {
     { id: "visuals", label: "Visual & Animation Studio", icon: Sparkles },
     { id: "pipeline", label: "Production pipeline", icon: Layers3 },
     { id: "voiceover", label: "Voice-over Studio", icon: Mic2 },
+    { id: "extract-audio", label: "Extract Video Audio", icon: Film },
     { id: "songs", label: "Songs Studio", icon: Music2 },
     { id: "sounds", label: "Sound Effects", icon: AudioLines }
   ];
@@ -1629,7 +1630,7 @@ function App() {
         </section>}
 
         {active === "visuals" && <VisualAnimationStudio mediaStatus={mediaStatus} />}
-        {active === "voiceover" && <VoiceoverStudio />}
+        {(active === "voiceover" || active === "extract-audio") && <VoiceoverStudio initialSection={active === "extract-audio" ? "extract-audio" : ""} />}
         {active === "songs" && <SongsStudio />}
 
         {active === "sounds" && <section className="content">

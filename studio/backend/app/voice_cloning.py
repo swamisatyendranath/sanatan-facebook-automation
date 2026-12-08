@@ -429,6 +429,72 @@ def apply_child_vocal_tract_tuning(
     return wav_bytes, "natural-unpitched"
 
 
+VIDEO_MEDIA_EXTENSIONS: tuple[str, ...] = (".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v")
+
+
+def extract_audio_from_media_file(
+    input_path: Path,
+    output_path: Path,
+    *,
+    audio_format: str = "wav",
+) -> Path:
+    """Extract clean audio from a video/media file on disk using FFmpeg without loading full video into RAM."""
+    if not input_path.is_file():
+        raise FileNotFoundError(f"Source media file not found: {input_path}")
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if not ffmpeg_exe:
+        raise RuntimeError("FFmpeg is required on the server to extract audio from video files.")
+
+    fmt = (audio_format or "wav").strip().lower()
+    if fmt not in ("wav", "mp3"):
+        raise ValueError("Unsupported output format. Choose 'wav' or 'mp3'.")
+
+    if fmt == "mp3":
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-i",
+            str(input_path),
+            "-vn",
+            "-ac",
+            "2",
+            "-ar",
+            "44100",
+            "-b:a",
+            "192k",
+            str(output_path),
+        ]
+    else:
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-i",
+            str(input_path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "24000",
+            "-c:a",
+            "pcm_s16le",
+            str(output_path),
+        ]
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    if proc.returncode != 0 or not output_path.is_file() or output_path.stat().st_size <= 44:
+        err_tail = (proc.stderr or proc.stdout or "").strip()[-240:]
+        raise RuntimeError(f"Audio extraction failed: {err_tail or 'video contains no audio stream'}")
+    return output_path
+
+
+def maybe_extract_wav_from_upload(uploaded_path: Path, work_dir: Path) -> Path:
+    """When a user uploads a video file (.mp4/.webm/etc.) for voice cloning, extract mono 24kHz WAV automatically."""
+    if uploaded_path.suffix.lower() not in VIDEO_MEDIA_EXTENSIONS:
+        return uploaded_path
+    out_wav = work_dir / f"{uploaded_path.stem}_extracted.wav"
+    return extract_audio_from_media_file(uploaded_path, out_wav, audio_format="wav")
+
+
 def cache_curated_reference_sample(
     preset_id: str,
     wav_bytes: bytes,

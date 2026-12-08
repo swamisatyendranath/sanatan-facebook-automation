@@ -155,6 +155,45 @@ class VoiceCloningAndPhase1Tests(unittest.TestCase):
         self.assertIsNotNone(audio_file)
         self.assertTrue(audio_file[0].is_file())
 
+    def test_extract_audio_from_media_file_and_maybe_extract_video_upload(self):
+        commands: list[list[str]] = []
+
+        def fake_extract_run(cmd, **kwargs):
+            commands.append(cmd)
+            out_path = Path(cmd[-1])
+            out_path.write_bytes(b"RIFF" + b"\x00" * 64 + b"extracted_audio")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            video_file = root / "sample_katha.mp4"
+            video_file.write_bytes(b"ftypmp42" + b"\x00" * 200)
+            wav_file = root / "already_clean.wav"
+            wav_file.write_bytes(b"RIFF" + b"\x00" * 100)
+            out_wav = root / "out.wav"
+            out_mp3 = root / "out.mp3"
+
+            with patch("app.voice_cloning._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"), patch(
+                "app.voice_cloning.subprocess.run", side_effect=fake_extract_run
+            ):
+                voice_cloning.extract_audio_from_media_file(video_file, out_wav, audio_format="wav")
+                voice_cloning.extract_audio_from_media_file(video_file, out_mp3, audio_format="mp3")
+                resolved_vid = voice_cloning.maybe_extract_wav_from_upload(video_file, root)
+                resolved_wav = voice_cloning.maybe_extract_wav_from_upload(wav_file, root)
+
+            self.assertEqual(commands[0][-7:], ["-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(out_wav)][-7:])
+            self.assertIn("-ac", commands[0])
+            self.assertEqual(commands[0][commands[0].index("-ac") + 1], "1")
+            self.assertEqual(commands[0][commands[0].index("-ar") + 1], "24000")
+            self.assertEqual(commands[1][commands[1].index("-b:a") + 1], "192k")
+            self.assertEqual(commands[1][commands[1].index("-ar") + 1], "44100")
+            self.assertTrue(resolved_vid.name.endswith("_extracted.wav"))
+            self.assertEqual(resolved_wav, wav_file)
+
+            with patch("app.voice_cloning._find_ffmpeg_exe", return_value=None):
+                with self.assertRaises(RuntimeError):
+                    voice_cloning.extract_audio_from_media_file(video_file, out_wav, audio_format="wav")
+
     def test_child_vocal_tract_ffmpeg_filters_fallback_and_reference_cache(self):
         import io
         import wave
