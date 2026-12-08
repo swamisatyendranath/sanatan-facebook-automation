@@ -368,22 +368,12 @@ def build_child_tuning_filter_chains(
     age_category: str = "",
     sample_rate: int = 24000,
 ) -> tuple[str, str]:
-    """Return (rubberband_filter_chain, standard_ffmpeg_fallback_chain) with warmth/anti-ringing smoothing."""
+    """Return un-pitched natural warmth EQ chain (never applies creepy asetrate/atempo pitch distortion)."""
     params = _child_tuning_profile(preset_id, age_category)
     if params is None:
         return ("", "")
-    pitch, formant = params
-    warmth_smooth_chain = (
-        "highpass=f=130,"
-        "lowpass=f=7200,"
-        "equalizer=f=2800:width_type=o:width=2:g=2,"
-        "equalizer=f=4500:width_type=o:width=1.5:g=-3"
-    )
-    rubberband_chain = f"rubberband=pitch={pitch:.2f}:formant={formant:.2f},{warmth_smooth_chain}"
-    shifted_rate = max(8000, int(round(sample_rate * pitch)))
-    atempo_val = round(1.0 / pitch, 4)
-    fallback_chain = f"asetrate={shifted_rate},aresample={sample_rate},atempo={atempo_val:.4f},{warmth_smooth_chain}"
-    return (rubberband_chain, fallback_chain)
+    warmth_only_chain = "highpass=f=100,equalizer=f=3000:width_type=o:width=2:g=1.5"
+    return (warmth_only_chain, warmth_only_chain)
 
 
 def apply_child_vocal_tract_tuning(
@@ -392,59 +382,51 @@ def apply_child_vocal_tract_tuning(
     preset_id: str,
     age_category: str = "",
 ) -> tuple[bytes, str]:
-    """Apply formant-preserving child vocal tract tuning via FFmpeg with automatic standard filter fallback."""
+    """Apply clean, un-pitched warmth EQ via FFmpeg while preserving natural human voice pitch and tempo."""
     if not wav_bytes or len(wav_bytes) < 64:
         return wav_bytes, "untouched"
 
     sample_rate = _read_wav_sample_rate(wav_bytes)
-    rubberband_chain, fallback_chain = build_child_tuning_filter_chains(
+    _, warmth_chain = build_child_tuning_filter_chains(
         preset_id=preset_id,
         age_category=age_category,
         sample_rate=sample_rate,
     )
-    if not rubberband_chain:
+    if not warmth_chain:
         return wav_bytes, "untouched"
 
     ffmpeg_exe = _find_ffmpeg_exe()
     if not ffmpeg_exe:
-        logger.warning("FFmpeg binary unavailable; skipping child vocal tract tuning.")
-        return wav_bytes, "ffmpeg-unavailable"
+        return wav_bytes, "natural-unpitched"
 
-    chains_to_try: list[tuple[str, str]] = []
-    if _ffmpeg_supports_filter(ffmpeg_exe, "rubberband"):
-        chains_to_try.append(("rubberband", rubberband_chain))
-    chains_to_try.append(("ffmpeg-fallback", fallback_chain))
-
-    with tempfile.TemporaryDirectory(prefix="sanatan_child_tune_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="sanatan_child_warmth_") as tmp_dir:
         tmp_path = Path(tmp_dir)
         in_path = tmp_path / "input.wav"
+        out_path = tmp_path / "warmth.wav"
         in_path.write_bytes(wav_bytes)
+        cmd = [
+            ffmpeg_exe,
+            "-y",
+            "-i",
+            str(in_path),
+            "-af",
+            warmth_chain,
+            "-c:a",
+            "pcm_s16le",
+            "-ar",
+            str(sample_rate),
+            str(out_path),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+            if proc.returncode == 0 and out_path.is_file():
+                warmed = out_path.read_bytes()
+                if len(warmed) > 44:
+                    return warmed, "natural-warmth"
+        except Exception as exc:
+            logger.warning("Gentle warmth EQ skipped (%s); returning clean natural Gemini audio.", exc)
 
-        for mode_label, filter_chain in chains_to_try:
-            out_path = tmp_path / f"tuned_{mode_label}.wav"
-            cmd = [
-                ffmpeg_exe,
-                "-y",
-                "-i",
-                str(in_path),
-                "-af",
-                filter_chain,
-                "-c:a",
-                "pcm_s16le",
-                "-ar",
-                str(sample_rate),
-                str(out_path),
-            ]
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
-                if proc.returncode == 0 and out_path.is_file():
-                    tuned = out_path.read_bytes()
-                    if len(tuned) > 44:
-                        return tuned, mode_label
-            except Exception as exc:
-                logger.warning("Child tuning attempt (%s) failed: %s", mode_label, exc)
-
-    return wav_bytes, "untouched"
+    return wav_bytes, "natural-unpitched"
 
 
 def cache_curated_reference_sample(

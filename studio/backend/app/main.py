@@ -72,7 +72,7 @@ async def studio_api_access_guard(request, call_next):
     # all other API routes require the owner-managed token before any database/provider work can run.
     if (
         request.url.path.startswith("/api/")
-        and not (request.url.path == "/api/media/download-temp" and request.method == "GET")
+        and not (request.url.path.startswith("/api/media/download-temp") and request.method == "GET")
         and request.url.path not in (
             "/api/health",
             "/api/drive/auth/callback",
@@ -925,10 +925,11 @@ async def create_temp_download_url(
         _cleanup_temp_downloads_locked(now)
         _TEMP_DOWNLOAD_FILES[token] = (tmp_path, clean_name, mime, now)
 
-    rel_path = f"/api/media/download-temp?token={quote(token)}&filename={quote(clean_name)}"
+    rel_path = f"/api/media/download-temp/{quote(token)}/{quote(clean_name)}"
     return {"download_path": rel_path, "filename": clean_name}
 
 
+@app.get("/api/media/download-temp/{token}/{filename}")
 @app.get("/api/media/download-temp")
 def serve_temp_download_attachment(token: str = "", filename: str = "") -> Response:
     import time as _time

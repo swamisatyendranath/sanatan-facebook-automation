@@ -1085,7 +1085,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
 
             {animResult?.videoUrl && (
               <div className="scene-ai-video">
-                <video controls playsInline loop preload="metadata" src={animResult.videoUrl} />
+                <video controls controlsList="nodownload" playsInline loop preload="metadata" src={animResult.videoUrl} />
                 <div className="scene-card-top">
                   <span>{animResult.model || "WAN 2.2"} · {animResult.fps} FPS · {animResult.duration_seconds}s</span>
                   <button type="button" className="text-copy-btn" onClick={downloadAnimMp4}>

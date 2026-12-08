@@ -1349,7 +1349,7 @@ function App() {
                 <button className="secondary-btn" type="button" onClick={generateVoiceover} disabled={voiceBusy}>{voiceBusy ? <LoaderCircle className="spin" size={15}/> : <AudioLines size={15}/>} {voiceBusy ? "Generating Hindi voice…" : voiceoverUrl ? "Regenerate voiceover" : "Generate AI voiceover"}</button>
                 {voiceoverUrl && <button className="secondary-btn" type="button" onClick={downloadVoiceover}><Download size={15}/> Download WAV</button>}
               </div>
-              {voiceoverUrl && <audio className="voiceover-player" controls preload="metadata" src={voiceoverUrl}/>}
+              {voiceoverUrl && <audio className="voiceover-player" controls controlsList="nodownload" preload="metadata" src={voiceoverUrl}/>}
               {voiceError && <div className="notice"><AlertCircle size={16}/>{voiceError}</div>}
             </div>
             <div className="scene-heading"><h3>Scene-by-scene storyboard</h3><span>{selectedPlan.scenes?.length || 0} scenes</span></div>
@@ -1457,7 +1457,7 @@ function App() {
                   )}
                   {clip?.dataUrl && (
                     <div className="scene-ai-video">
-                      <video controls playsInline preload="metadata" src={clip.dataUrl}/>
+                      <video controls controlsList="nodownload" playsInline preload="metadata" src={clip.dataUrl}/>
                       <div className="scene-card-top">
                         <span>REAL AI VIDEO · {clip.metadata?.model || "WAN 2.2"} · {clip.metadata?.fps || 16} FPS</span>
                         <button className="text-copy-btn" type="button" onClick={() => downloadAnimatedClip(scene.scene_number)}><Download size={13}/> Download MP4</button>

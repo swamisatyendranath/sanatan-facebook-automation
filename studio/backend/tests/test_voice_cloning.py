@@ -167,72 +167,45 @@ class VoiceCloningAndPhase1Tests(unittest.TestCase):
             wf.writeframes(b"\x01\x02" * 24000)  # 1s 24 kHz PCM WAV
         sample_wav = buf.getvalue()
 
-        # 1. Verify exact Boy (3-4 yrs) & Girl (2 yrs) FFmpeg filter strings (moderate pitch + anti-ringing smoothing)
-        boy_rb, boy_fb = voice_cloning.build_child_tuning_filter_chains(
+        # 1. Verify Boy & Girl filter chains NEVER apply asetrate/atempo/rubberband pitch distortion
+        boy_primary, boy_fb = voice_cloning.build_child_tuning_filter_chains(
             preset_id="hindi_toddler_boy_3_4", age_category="toddler_boy", sample_rate=24000
         )
-        self.assertIn("rubberband=pitch=1.11:formant=1.10", boy_rb)
-        self.assertIn("asetrate=26640,aresample=24000,atempo=0.9009", boy_fb)
-        self.assertIn("highpass=f=130,lowpass=f=7200", boy_fb)
-        self.assertIn("equalizer=f=2800:width_type=o:width=2:g=2", boy_fb)
-        self.assertIn("equalizer=f=4500:width_type=o:width=1.5:g=-3", boy_fb)
-
-        girl_rb, girl_fb = voice_cloning.build_child_tuning_filter_chains(
+        girl_primary, girl_fb = voice_cloning.build_child_tuning_filter_chains(
             preset_id="hindi_toddler_girl_2", age_category="toddler_girl", sample_rate=24000
         )
-        self.assertIn("rubberband=pitch=1.16:formant=1.14", girl_rb)
-        self.assertIn("asetrate=27840,aresample=24000,atempo=0.8621", girl_fb)
-        self.assertIn("highpass=f=130,lowpass=f=7200", girl_fb)
-        self.assertIn("equalizer=f=4500:width_type=o:width=1.5:g=-3", girl_fb)
+        for chain in (boy_primary, boy_fb, girl_primary, girl_fb):
+            self.assertNotIn("asetrate", chain)
+            self.assertNotIn("atempo", chain)
+            self.assertNotIn("rubberband", chain)
+            self.assertEqual(chain, "highpass=f=100,equalizer=f=3000:width_type=o:width=2:g=1.5")
 
-        # 2. Verify automatic fallback when librubberband is missing from FFmpeg
+        # 2. Verify clean natural warmth EQ runs without pitch-shifting
         recorded_filters: list[str] = []
 
-        def fake_run_no_rubberband(cmd, **kwargs):
-            if "-filters" in cmd:
-                return SimpleNamespace(returncode=0, stdout=" ... asetrate ... aresample ... atempo ... highpass ... equalizer ...", stderr="")
+        def fake_run_warmth(cmd, **kwargs):
             af_idx = cmd.index("-af")
             recorded_filters.append(cmd[af_idx + 1])
             Path(cmd[-1]).write_bytes(sample_wav + b"\x00\x00")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        voice_cloning._ffmpeg_supports_filter.cache_clear()
         with patch("app.voice_cloning._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"), patch(
-            "app.voice_cloning.subprocess.run", side_effect=fake_run_no_rubberband
+            "app.voice_cloning.subprocess.run", side_effect=fake_run_warmth
         ):
             tuned, mode = voice_cloning.apply_child_vocal_tract_tuning(
                 sample_wav, preset_id="hindi_toddler_boy_3_4", age_category="toddler_boy"
             )
-        self.assertEqual(mode, "ffmpeg-fallback")
-        self.assertEqual(len(recorded_filters), 1)
-        self.assertEqual(recorded_filters[0], boy_fb)
+        self.assertEqual(mode, "natural-warmth")
+        self.assertEqual(recorded_filters, [boy_fb])
         self.assertTrue(tuned.startswith(b"RIFF"))
 
-        # 3. Verify runtime rubberband error cleanly falls back to standard FFmpeg filters without crashing
-        rubberband_attempts: list[str] = []
-
-        def fake_run_rubberband_fails(cmd, **kwargs):
-            if "-filters" in cmd:
-                return SimpleNamespace(returncode=0, stdout=" ... rubberband ... asetrate ... ", stderr="")
-            af_arg = cmd[cmd.index("-af") + 1]
-            rubberband_attempts.append(af_arg)
-            if af_arg.startswith("rubberband="):
-                return SimpleNamespace(returncode=1, stdout="", stderr="No such filter: 'rubberband'")
-            Path(cmd[-1]).write_bytes(sample_wav)
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-        voice_cloning._ffmpeg_supports_filter.cache_clear()
-        with patch("app.voice_cloning._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"), patch(
-            "app.voice_cloning.subprocess.run", side_effect=fake_run_rubberband_fails
-        ):
-            tuned2, mode2 = voice_cloning.apply_child_vocal_tract_tuning(
+        # 3. Verify FFmpeg failure or absence cleanly returns untouched natural voice
+        with patch("app.voice_cloning._find_ffmpeg_exe", return_value=None):
+            untouched, mode2 = voice_cloning.apply_child_vocal_tract_tuning(
                 sample_wav, preset_id="hindi_toddler_girl_2", age_category="toddler_girl"
             )
-        self.assertEqual(mode2, "ffmpeg-fallback")
-        self.assertEqual(len(rubberband_attempts), 2)
-        self.assertTrue(rubberband_attempts[0].startswith("rubberband=pitch=1.16:formant=1.14"))
-        self.assertEqual(rubberband_attempts[1], girl_fb)
-        self.assertEqual(tuned2, sample_wav)
+        self.assertEqual(mode2, "natural-unpitched")
+        self.assertEqual(untouched, sample_wav)
 
         # 4. Verify Boy voice uses Aoede + Gemini fallback caches reference.wav when absent
         boy_preset = voice_cloning.get_curated_voice_preset("hindi_toddler_boy_3_4")
@@ -248,11 +221,10 @@ class VoiceCloningAndPhase1Tests(unittest.TestCase):
                     json_data={"output_audio": {"data": base64.b64encode(sample_wav).decode("ascii")}},
                 )
 
-            voice_cloning._ffmpeg_supports_filter.cache_clear()
             with patch.dict(os.environ, {"GEMINI_API_KEY": "gem_key"}, clear=False), patch(
                 "app.voice_cloning.VOICES_DIR", voices_path
             ), patch("app.voice_cloning._find_ffmpeg_exe", return_value="/usr/bin/ffmpeg"), patch(
-                "app.voice_cloning.subprocess.run", side_effect=fake_run_no_rubberband
+                "app.voice_cloning.subprocess.run", side_effect=fake_run_warmth
             ), patch("app.voice_cloning.httpx.Client") as mock_http_cls:
                 mock_http_cls.return_value.__enter__.return_value.post.side_effect = fake_post
                 out_bytes, mime, provider = voice_cloning.synthesize_toddler_gemini_fallback(
@@ -263,7 +235,7 @@ class VoiceCloningAndPhase1Tests(unittest.TestCase):
                 )
             self.assertEqual(captured_bodies[0]["generation_config"]["speech_config"][0]["voice"], "Aoede")
             self.assertIn("Aoede", provider)
-            self.assertIn("ffmpeg-fallback", provider)
+            self.assertIn("natural-warmth", provider)
             cached_ref = voices_path / "hindi_toddler_boy_3_4" / "reference.wav"
             self.assertTrue(cached_ref.is_file())
             self.assertEqual(cached_ref.read_bytes(), out_bytes)
