@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+studio.db
+data/songs_cache/
+tests/
+scripts/
+temp/
+tmp/
+.pytest_cache/
+.git/

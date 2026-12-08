@@ -5,6 +5,7 @@ import {
   VOICE_AGE_CATEGORIES,
   buildDescriptiveFileName,
   exportMediaFile,
+  fetchWithWakeRetry,
   formatApiError,
   safeParseJson,
   studioFetch,
@@ -153,7 +154,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
       const formData = new FormData();
       formData.append("file", extractVideoFile);
       formData.append("format", extractFormat);
-      const res = await studioFetch(`${API}/api/media/extract-audio`, {
+      const res = await fetchWithWakeRetry(`${API}/api/media/extract-audio`, {
         method: "POST",
         body: formData,
       });
@@ -318,7 +319,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     setCloneProfileLoading(true);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
-    fetch(API + "/api/voiceclone/profiles", {
+    fetchWithWakeRetry(API + "/api/voiceclone/profiles", {
       headers: { "X-Studio-Access-Token": accessToken },
       signal: controller.signal,
     })
@@ -349,7 +350,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
           setAccessUnlocked(false);
           setCloneError(
             err.name === "AbortError"
-              ? "Studio server did not respond within 20 seconds. Check Render service status and try again."
+              ? "Studio server did not respond within 20 seconds. It may still be waking up; please try again."
               : (err.message || "Could not load saved voice profile.")
           );
         }
@@ -359,7 +360,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
         if (active) setCloneProfileLoading(false);
       });
 
-    fetch(API + "/api/voiceclone/status", { headers: { "X-Studio-Access-Token": accessToken } })
+    fetchWithWakeRetry(API + "/api/voiceclone/status", { headers: { "X-Studio-Access-Token": accessToken } })
       .then(async r => (r.ok ? safeParseJson(r) : null))
       .then(info => {
         if (active && info) setCloneStatusInfo(info);
@@ -448,7 +449,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     setCloneError("");
     setCloneMessage("");
     try {
-      const response = await fetch(API + `/api/voiceclone/profiles/${encodeURIComponent(cloneVoiceId)}`, {
+      const response = await fetchWithWakeRetry(API + `/api/voiceclone/profiles/${encodeURIComponent(cloneVoiceId)}`, {
         method: "DELETE",
         headers: { "X-Studio-Access-Token": accessToken },
       });
@@ -473,7 +474,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     setCloneError("");
     setPronunciationPreview(null);
     try {
-      const response = await fetch(API + "/api/voiceclone/pronunciation-preview", {
+      const response = await fetchWithWakeRetry(API + "/api/voiceclone/pronunciation-preview", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Studio-Access-Token": accessToken },
         body: JSON.stringify({
@@ -516,7 +517,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
           cloneBody.append("reference_audio", cloneFile);
           cloneBody.append("name", cloneVoiceName.trim() || "My Sanatan Voice");
           cloneBody.append("consent", "true");
-          const cloneResponse = await fetch(API + "/api/voiceclone/clone", {
+          const cloneResponse = await fetchWithWakeRetry(API + "/api/voiceclone/clone", {
             method: "POST",
             headers: { "X-Studio-Access-Token": accessToken },
             body: cloneBody,
@@ -546,7 +547,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
         speechBody.append("reference_audio", uploadForDirectSpeech);
       }
 
-      const speechResponse = await fetch(API + "/api/voiceclone/speech", {
+      const speechResponse = await fetchWithWakeRetry(API + "/api/voiceclone/speech", {
         method: "POST",
         headers: { "X-Studio-Access-Token": accessToken },
         body: speechBody,
@@ -611,7 +612,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
         English: "Welcome to Sanatan Decoded. Let us explore a timeless story with clarity, warmth and understanding.",
         Hinglish: "Namaskar. Aaj hum Sanatan parampara ke ek rochak aur gyaanvardhak vishay ko samjhenge.",
       };
-      const response = await studioFetch(API + "/api/voiceover/gemini", {
+      const response = await fetchWithWakeRetry(API + "/api/voiceover/gemini", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -647,7 +648,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     setMessage("");
     setAudioUrl("");
     try {
-      const response = await studioFetch(API + "/api/voiceover/gemini", {
+      const response = await fetchWithWakeRetry(API + "/api/voiceover/gemini", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

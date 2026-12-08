@@ -113,6 +113,10 @@ allowed_origins = [
         + [
             "http://localhost:5173",
             "http://127.0.0.1:5173",
+            "http://localhost:7860",
+            "http://127.0.0.1:7860",
+            "https://swamisatyendranath.in",
+            "https://www.swamisatyendranath.in",
             "https://swamisatyendranath.github.io",
             "https://localhost",
             "http://localhost",
@@ -127,6 +131,7 @@ allowed_origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip().rstrip("/") for origin in allowed_origins if origin.strip()],
+    allow_origin_regex=r"^https?://([a-z0-9-]+\.github\.io|[a-z0-9-]+\.hf\.space|swamisatyendranath\.in|www\.swamisatyendranath\.in|localhost(:\d+)?|127\.0\.0\.1(:\d+)?)$",
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-Studio-Access-Token"],
@@ -180,6 +185,7 @@ def startup() -> None:
     init_db()
 
 
+@app.get("/health")
 @app.get("/api/health")
 def health() -> dict:
     try:
