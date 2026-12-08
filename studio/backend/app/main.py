@@ -462,6 +462,8 @@ from .drive_sync import (
 from .voice_cloning import (
     _download_or_resolve_ref_audio,
     _read_wav_duration_seconds,
+    apply_child_vocal_tract_tuning,
+    cache_curated_reference_sample,
     format_toddler_hindi,
     get_curated_voice_preset,
     list_curated_voice_presets,
@@ -1829,6 +1831,10 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
             character_mode = "dedicated_designed_voice"
         else:
             character_mode = "prompt_directed_experimental"
+            if payload.voice_persona == "baby_boy":
+                voice = "Aoede"
+            elif payload.voice_persona in ("baby_girl", "child"):
+                voice = "Leda"
     personas = {
         "natural": "Use the selected voice's natural identity and timbre. Do not imitate another age or alter pitch.",
         "baby_boy": "Perform as a believable 3–4-year-old toddler boy speaking directly to his mother in natural Indian Hindi. The voice should have the spontaneous, small, light, youthful vocal quality and expressive pitch movement of a preschool child, with innocent curiosity, tiny hesitations, soft playful emphasis and age-appropriate articulation. It must sound like a young child voice, not an adult narrator acting cute and not a cartoon/chipmunk. Keep the words intelligible and the delivery conversational. Do not force falsetto, mechanically pitch-shift, sing, exaggerate baby-talk, squeak, or add echo/reverb.",
@@ -1904,6 +1910,19 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
             audio_b64 = data["output_audio"].get("data")
         if not audio_b64:
             raise ValueError("Gemini returned no audio data.")
+        provider_label = "Gemini TTS"
+        if character_mode != "dedicated_designed_voice" and payload.voice_persona in ("baby_boy", "baby_girl", "child"):
+            persona_preset_id = "hindi_toddler_boy_3_4" if payload.voice_persona == "baby_boy" else "hindi_toddler_girl_2"
+            tuned_wav, tune_mode = await asyncio.to_thread(
+                apply_child_vocal_tract_tuning,
+                base64.b64decode(audio_b64),
+                preset_id=persona_preset_id,
+                age_category=payload.voice_persona,
+            )
+            audio_b64 = base64.b64encode(tuned_wav).decode("ascii")
+            provider_label = f"Gemini TTS ({voice}, {tune_mode})"
+            if payload.voice_persona in ("baby_boy", "baby_girl"):
+                await asyncio.to_thread(cache_curated_reference_sample, persona_preset_id, tuned_wav)
         schedule_drive_base64_upload(
             engine,
             b64_data=audio_b64,
@@ -1911,10 +1930,10 @@ async def generate_standalone_gemini_voiceover(payload: VoiceoverRequest) -> dic
             mime_type="audio/wav",
             source_studio="voiceover",
             asset_type="audio",
-            metadata={"provider": "Gemini TTS", "voice": voice, "language": payload.language},
+            metadata={"provider": provider_label, "voice": voice, "language": payload.language},
         )
         return {"mime_type": "audio/wav", "audio_data": audio_b64,
-                "provider": "Gemini TTS", "model": model, "voice": voice,
+                "provider": provider_label, "model": model, "voice": voice,
                 "character_mode": character_mode,
                 "character_note": ("Dedicated designed voice" if character_mode == "dedicated_designed_voice"
                                    else "Prompt-directed experimental performance; not a separate stored voice"

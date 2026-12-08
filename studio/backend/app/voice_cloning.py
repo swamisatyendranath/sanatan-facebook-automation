@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 import io
 import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unicodedata
 import wave
@@ -61,10 +64,7 @@ def format_toddler_hindi(
     preset_id: str = "hindi_toddler_boy_3_4",
     articulation_enabled: bool = True,
 ) -> str:
-    """Format Hindi script for natural toddler delivery with breath pauses and optional soft consonants.
-
-    Preserves vocal naturalness purely via text phrasing and pauses without any PCM pitch shifting.
-    """
+    """Format Hindi script for natural toddler delivery with breath pauses and optional soft consonants."""
     cleaned = unicodedata.normalize("NFC", text or "")
     cleaned = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]", "", cleaned)
     cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
@@ -154,6 +154,11 @@ def list_curated_voice_presets() -> list[dict[str, Any]]:
                 "reference_audio_url": env_url,
                 "sonex_voice_id": sonex_voice_id,
                 "reference_ready": bool(ref_local.is_file() or env_url or sonex_voice_id),
+                "gemini_base_voice": str(
+                    profile_data.get("gemini_base_voice")
+                    or entry.get("gemini_base_voice")
+                    or ("Aoede" if "boy" in preset_id.lower() else ("Leda" if "girl" in preset_id.lower() else ""))
+                ),
                 "gemini_persona_prompt": str(
                     ((profile_data.get("vocal_characteristics") or {}).get("gemini_persona_prompt")) or ""
                 ),
@@ -304,6 +309,176 @@ def synthesize_via_voice_clone_space(
     raise RuntimeError(f"HF Voice Clone Space failed: {last_exc}")
 
 
+def _find_ffmpeg_exe() -> str | None:
+    """Locate system ffmpeg or bundled imageio-ffmpeg binary safely."""
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+    if importlib.util.find_spec("imageio_ffmpeg") is not None:
+        try:
+            import imageio_ffmpeg  # type: ignore
+
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+            if exe and os.path.isfile(exe):
+                return exe
+        except Exception:
+            pass
+    return None
+
+
+@lru_cache(maxsize=8)
+def _ffmpeg_supports_filter(ffmpeg_exe: str, filter_name: str) -> bool:
+    try:
+        res = subprocess.run(
+            [ffmpeg_exe, "-hide_banner", "-filters"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        return re.search(rf"\b{re.escape(filter_name)}\b", res.stdout or "") is not None
+    except Exception:
+        return False
+
+
+def _read_wav_sample_rate(wav_bytes: bytes, default_rate: int = 24000) -> int:
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            rate = int(wf.getframerate() or 0)
+            if 8000 <= rate <= 96000:
+                return rate
+    except Exception:
+        pass
+    return default_rate
+
+
+def _child_tuning_profile(preset_id: str, age_category: str = "") -> tuple[float, float, int, int, int] | None:
+    """Return (pitch_factor, formant_factor, highpass_hz, eq_freq_hz, eq_gain_db) for a toddler profile."""
+    token = f"{preset_id} {age_category}".lower()
+    if "girl_2" in token or "2yr" in token or "toddler_girl" in token or "baby_girl" in token:
+        return (1.26, 1.20, 160, 3600, 4)
+    if "boy" in token or "toddler" in token or "child" in token:
+        return (1.18, 1.14, 140, 3200, 3)
+    return None
+
+
+def build_child_tuning_filter_chains(
+    *,
+    preset_id: str,
+    age_category: str = "",
+    sample_rate: int = 24000,
+) -> tuple[str, str]:
+    """Return (rubberband_filter_chain, standard_ffmpeg_fallback_chain)."""
+    params = _child_tuning_profile(preset_id, age_category)
+    if params is None:
+        return ("", "")
+    pitch, formant, highpass_hz, eq_freq, eq_gain = params
+    eq_chain = f"highpass=f={highpass_hz},equalizer=f={eq_freq}:width_type=o:width=2:g={eq_gain}"
+    rubberband_chain = f"rubberband=pitch={pitch:.2f}:formant={formant:.2f},{eq_chain}"
+    shifted_rate = max(8000, int(round(sample_rate * pitch)))
+    atempo_val = round(1.0 / pitch, 6)
+    fallback_chain = f"asetrate={shifted_rate},aresample={sample_rate},atempo={atempo_val:.6f},{eq_chain}"
+    return (rubberband_chain, fallback_chain)
+
+
+def apply_child_vocal_tract_tuning(
+    wav_bytes: bytes,
+    *,
+    preset_id: str,
+    age_category: str = "",
+) -> tuple[bytes, str]:
+    """Apply formant-preserving child vocal tract tuning via FFmpeg with automatic standard filter fallback."""
+    if not wav_bytes or len(wav_bytes) < 64:
+        return wav_bytes, "untouched"
+
+    sample_rate = _read_wav_sample_rate(wav_bytes)
+    rubberband_chain, fallback_chain = build_child_tuning_filter_chains(
+        preset_id=preset_id,
+        age_category=age_category,
+        sample_rate=sample_rate,
+    )
+    if not rubberband_chain:
+        return wav_bytes, "untouched"
+
+    ffmpeg_exe = _find_ffmpeg_exe()
+    if not ffmpeg_exe:
+        logger.warning("FFmpeg binary unavailable; skipping child vocal tract tuning.")
+        return wav_bytes, "ffmpeg-unavailable"
+
+    chains_to_try: list[tuple[str, str]] = []
+    if _ffmpeg_supports_filter(ffmpeg_exe, "rubberband"):
+        chains_to_try.append(("rubberband", rubberband_chain))
+    chains_to_try.append(("ffmpeg-fallback", fallback_chain))
+
+    with tempfile.TemporaryDirectory(prefix="sanatan_child_tune_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        in_path = tmp_path / "input.wav"
+        in_path.write_bytes(wav_bytes)
+
+        for mode_label, filter_chain in chains_to_try:
+            out_path = tmp_path / f"tuned_{mode_label}.wav"
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-i",
+                str(in_path),
+                "-af",
+                filter_chain,
+                "-c:a",
+                "pcm_s16le",
+                "-ar",
+                str(sample_rate),
+                str(out_path),
+            ]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+                if proc.returncode == 0 and out_path.is_file():
+                    tuned = out_path.read_bytes()
+                    if len(tuned) > 44:
+                        return tuned, mode_label
+            except Exception as exc:
+                logger.warning("Child tuning attempt (%s) failed: %s", mode_label, exc)
+
+    return wav_bytes, "untouched"
+
+
+def cache_curated_reference_sample(
+    preset_id: str,
+    wav_bytes: bytes,
+    *,
+    voices_dir: Path | None = None,
+) -> Path | None:
+    """Cache the first tuned toddler WAV as built-in voices/<preset_id>/reference.wav if missing."""
+    clean_id = (preset_id or "").strip()
+    if not clean_id or not wav_bytes or len(wav_bytes) < 512:
+        return None
+    if not wav_bytes.startswith(b"RIFF"):
+        return None
+    duration = _read_wav_duration_seconds(wav_bytes)
+    if duration > 0.0 and duration < 1.0:
+        return None
+
+    root_dir = voices_dir or VOICES_DIR
+    target_dir = root_dir / clean_id
+    target_path = target_dir / "reference.wav"
+    if target_path.is_file():
+        return target_path
+
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".ref_", suffix=".wav", dir=str(target_dir))
+        try:
+            os.write(fd, wav_bytes)
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, target_path)
+        logger.info("Cached built-in toddler reference sample at %s", target_path)
+        return target_path
+    except OSError as exc:
+        logger.warning("Could not cache reference sample for %s: %s", clean_id, exc)
+        return None
+
+
 def synthesize_toddler_gemini_fallback(
     *,
     text: str,
@@ -316,15 +491,33 @@ def synthesize_toddler_gemini_fallback(
         raise RuntimeError("GEMINI_API_KEY is not configured for fallback toddler synthesis.")
 
     model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
-    voice_name = "Puck" if preset.get("age_category") == "toddler_boy" else "Leda"
+    age_cat = str(preset.get("age_category") or "")
+    preset_id = str(preset.get("id") or "")
+    is_boy = "boy" in f"{preset_id} {age_cat}".lower()
+
+    configured_voice = str(preset.get("gemini_base_voice") or "").strip()
+    if configured_voice:
+        voice_name = configured_voice
+    elif is_boy:
+        voice_name = "Aoede"
+    else:
+        voice_name = "Leda"
+
     pace_note = (
         "slightly slow and playful" if speed < 0.9 else ("lively and bouncy" if speed > 1.05 else "natural unhurried toddler pacing")
     )
     expr_note = "highly expressive, tender, and emotional" if expressiveness >= 0.7 else "warm and gentle"
     base_persona = preset.get("gemini_persona_prompt") or (
-        "Speak in natural Indian Hindi child voice with innocent warmth and natural pauses."
+        "Speak in a strictly light, airy, soft-breathy 3-to-4-year-old Indian toddler boy voice in Hindi with childlike curiosity and zero adult chest weight."
+        if is_boy
+        else "Speak in the highest-register, ultra-soft, sweet 2-year-old Indian baby girl voice in Hindi with innocent baby pauses and delicate tiny articulation."
     )
-    style = f"{base_persona} Use {pace_note}, {expr_note} delivery. Pause naturally wherever '...' appears. Do not sing."
+    cadence_guard = (
+        "Maintain strict childlike breathy cadence, short enthusiastic child phrases, and zero adult narrator weight."
+        if is_boy
+        else "Use highest-register soft baby vocal lightness with gentle innocent baby pauses at every '...'."
+    )
+    style = f"{base_persona} {cadence_guard} Use {pace_note}, {expr_note} delivery. Pause softly wherever '...' appears. Do not sing."
 
     request_body = {
         "model": model,
@@ -361,4 +554,12 @@ def synthesize_toddler_gemini_fallback(
         audio_b64 = data["output_audio"].get("data")
     if not audio_b64:
         raise RuntimeError("Gemini TTS toddler fallback returned no audio.")
-    return base64.b64decode(audio_b64), "audio/wav", f"Gemini Expressive Toddler ({voice_name})"
+
+    raw_wav = base64.b64decode(audio_b64)
+    tuned_wav, tune_mode = apply_child_vocal_tract_tuning(
+        raw_wav,
+        preset_id=preset_id,
+        age_category=age_cat,
+    )
+    cache_curated_reference_sample(preset_id, tuned_wav)
+    return tuned_wav, "audio/wav", f"Gemini Expressive Toddler ({voice_name}, {tune_mode})"

@@ -8,10 +8,11 @@
   "default_speed": 1.0,
   "default_expressiveness": 0.78,
   "articulation_mode_default": true,
+  "gemini_base_voice": "Aoede",
   "vocal_characteristics": {
     "pitch_range_hz": "280-360 Hz",
-    "cadence": "curious, bouncy phrasing with natural breath pauses",
-    "gemini_persona_prompt": "Speak in natural, innocent 3-to-4-year-old Indian toddler boy Hindi voice. Warm, playful, slightly curious intonation with genuine toddler breath pauses and natural soft articulation. Never sing and never use an adult narrator tone."
+    "cadence": "soft, light, childlike breathy phrasing with playful curiosity and natural toddler pauses",
+    "gemini_persona_prompt": "Speak in a soft, light, airy 3-to-4-year-old Indian toddler boy Hindi voice with strict childlike breathy cadence, genuine curiosity, short playful phrases, and natural '...' breath pauses. Never use adult, deep, bass, or narrator vocal weight."
   },
   "reference_audio_file": "reference.wav",
   "reference_text": "अरे मम्मी... देखो वो चाँद कितना बड़ा है! क्या कान्हा जी भी घर में ऐसे ही खेलते थे?"
