@@ -500,7 +500,7 @@ export default function VoiceoverStudio() {
       </select>
       <>
         <label className="field-label">VOICE PERSONA · CHARACTER STYLE {voiceProvider!=="gemini"?"(GEMINI ONLY)":""}</label>
-        <select className="text-input" value={voicePersona} disabled={voiceProvider!=="gemini"} onChange={e=>{setVoicePersona(e.target.value);setGender("None");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");}}>
+        <select className="text-input" value={voicePersona} disabled={voiceProvider!=="gemini"} onChange={e=>{const persona=e.target.value;setVoicePersona(persona);setGender("None");if(persona==="baby_boy")setVoice("Puck");else if(persona==="baby_girl"||persona==="child")setVoice("Leda");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");setMessage("");setError("");}}>
           <option value="natural">Natural voice · no character processing</option>
           <option value="baby_boy">Baby boy · young, playful, naturally spoken</option>
           <option value="baby_girl">Baby girl · sweet, lively, naturally spoken</option>
@@ -511,7 +511,7 @@ export default function VoiceoverStudio() {
           <option value="rakshas">Rakshas · deep, rough, powerful, intelligible</option>
           <option value="friendly_adult">Friendly adult · relaxed conversational</option>
         </select>
-        {voiceProvider==="gemini"?<p className="voice-hint"><strong>Gemini character modes:</strong> Baby Girl, Baby Boy, Elderly Man and Rakshas use a dedicated designed voice when configured. Otherwise Gemini attempts an experimental prompt-directed performance; this is not a guaranteed separate voice identity.</p>:<p className="voice-hint"><strong>NVIDIA limitation:</strong> All character choices remain visible, but this selector is disabled because Magpie only uses its selected provider voice ID. Baby Girl/Boy and other character personas do not change NVIDIA output.</p>}
+        {voiceProvider==="gemini"?<p className="voice-hint"><strong>Child voice:</strong> Baby Boy selects Puck (lively); Baby Girl / Child selects Leda (youthful). Gemini follows the child-performance direction, but these are still stock speakers—not a guaranteed real child voice. Dedicated child voice IDs can replace them when configured.</p>:<p className="voice-hint"><strong>NVIDIA limitation:</strong> All character choices remain visible, but this selector is disabled because Magpie only uses its selected provider voice ID. Baby Girl/Boy and other character personas do not change NVIDIA output.</p>}
       </>}
       </>}
       <div className="voice-character-library">
