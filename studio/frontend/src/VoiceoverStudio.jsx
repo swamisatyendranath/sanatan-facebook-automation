@@ -804,7 +804,7 @@ export default function VoiceoverStudio() {
           {voicePreviewUrl && (
             <div className="voice-preview-player">
               <strong>{voicePreviewName} · Voice sample</strong>
-              <audio controls src={voicePreviewUrl} preload="metadata" />
+              <audio controls controlsList="nodownload" src={voicePreviewUrl} preload="metadata" />
             </div>
           )}
 
@@ -866,7 +866,7 @@ export default function VoiceoverStudio() {
           {audioUrl && (
             <div className="audio-result">
               <strong>Voice-over preview</strong>
-              <audio controls src={audioUrl} />
+              <audio controls controlsList="nodownload" src={audioUrl} />
               <button className="secondary-btn" onClick={download}><Download size={15} /> Download WAV</button>
             </div>
           )}
@@ -1117,7 +1117,7 @@ export default function VoiceoverStudio() {
             {cloneAudioUrl && (
               <div className="audio-result">
                 <strong>Generated voice preview</strong>
-                <audio controls src={cloneAudioUrl} />
+                <audio controls controlsList="nodownload" src={cloneAudioUrl} />
                 <button className="secondary-btn" type="button" onClick={downloadClone}>
                   <Download size={15} /> Save / Share narration
                 </button>

@@ -772,7 +772,7 @@ export default function SongsStudio() {
                   <Trash2 size={12} /> Delete
                 </button>
               </div>
-              {savedPreviewUrl && <audio controls src={savedPreviewUrl} style={{ width: "100%" }} />}
+              {savedPreviewUrl && <audio controls controlsList="nodownload" src={savedPreviewUrl} style={{ width: "100%" }} />}
             </div>
           )}
 
@@ -824,7 +824,7 @@ export default function SongsStudio() {
 
               {form.ref_audio_data && (
                 <div className="song-save-preset-bar">
-                  <audio controls src={form.ref_audio_data} style={{ width: "100%" }} />
+                  <audio controls controlsList="nodownload" src={form.ref_audio_data} style={{ width: "100%" }} />
                   <div className="song-save-preset-fields">
                     <input
                       type="text"
@@ -932,7 +932,7 @@ export default function SongsStudio() {
       {audioUrl && (
         <div className="plan-block">
           <label>YOUR GENERATED SONG</label>
-          <audio controls src={audioUrl} style={{ width: "100%" }} />
+          <audio controls controlsList="nodownload" src={audioUrl} style={{ width: "100%" }} />
           <button
             className="secondary-btn"
             type="button"
@@ -966,7 +966,7 @@ export default function SongsStudio() {
                   <strong>{track.title}</strong>
                   <span>{track.engineLabel} · {formatDurationLabel(track.duration_seconds)} · {track.format.toUpperCase()} · {track.createdAt}</span>
                 </div>
-                <audio controls src={track.audioUrl} style={{ width: "100%" }} />
+                <audio controls controlsList="nodownload" src={track.audioUrl} style={{ width: "100%" }} />
                 <button
                   className="secondary-btn"
                   type="button"
