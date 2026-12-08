@@ -461,13 +461,16 @@ from .drive_sync import (
     GOOGLE_DRIVE_FILES_URL,
 )
 from .voice_cloning import (
+    VIDEO_MEDIA_EXTENSIONS,
     _download_or_resolve_ref_audio,
     _read_wav_duration_seconds,
     apply_child_vocal_tract_tuning,
     cache_curated_reference_sample,
+    extract_audio_from_media_file,
     format_toddler_hindi,
     get_curated_voice_preset,
     list_curated_voice_presets,
+    maybe_extract_wav_from_upload,
     synthesize_toddler_gemini_fallback,
     synthesize_via_voice_clone_api_url,
     synthesize_via_voice_clone_space,
@@ -880,6 +883,120 @@ def _unlink_file_quietly(path_obj: Path) -> None:
         pass
 
 
+def _unlink_paths_quietly(paths: list[Path]) -> None:
+    for path_obj in paths:
+        _unlink_file_quietly(path_obj)
+
+
+async def _stream_upload_to_disk(
+    upload: UploadFile,
+    target_path: Path,
+    *,
+    max_bytes: int,
+) -> int:
+    """Stream UploadFile in 1 MB chunks straight to disk to stay safely within 512 MB Render RAM."""
+    total = 0
+    with target_path.open("wb") as fh:
+        while True:
+            chunk = await upload.read(1_048_576)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Uploaded file exceeds {max_bytes // (1024 * 1024)} MB limit.",
+                )
+            fh.write(chunk)
+    return total
+
+
+@app.post("/api/media/extract-audio")
+async def extract_audio_from_video_endpoint(
+    file: UploadFile = File(...),
+    format: Literal["wav", "mp3"] = Form("wav"),
+) -> Response:
+    """Stream-extract WAV (24kHz mono) or MP3 (192k) audio from an uploaded video file safely within 512 MB RAM."""
+    import shutil
+    from starlette.background import BackgroundTask
+
+    orig_name = file.filename or "video.mp4"
+    suffix = Path(orig_name).suffix.lower() or ".mp4"
+    content_type = (file.content_type or "").lower()
+    if suffix not in VIDEO_MEDIA_EXTENSIONS and not content_type.startswith("video/"):
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file type. Upload an MP4, WebM, MOV, MKV, or AVI video.",
+        )
+
+    out_fmt = (format or "wav").strip().lower()
+    if out_fmt not in ("wav", "mp3"):
+        raise HTTPException(status_code=400, detail="Unsupported output format. Choose 'wav' or 'mp3'.")
+
+    work_dir = Path(tempfile.gettempdir()) / "sanatan_extract_audio"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    in_tmp = tempfile.NamedTemporaryFile(prefix="in_", suffix=suffix, dir=str(work_dir), delete=False)
+    in_path = Path(in_tmp.name)
+    in_tmp.close()
+    out_tmp = tempfile.NamedTemporaryFile(prefix="out_", suffix=f".{out_fmt}", dir=str(work_dir), delete=False)
+    out_path = Path(out_tmp.name)
+    out_tmp.close()
+
+    try:
+        written = await _stream_upload_to_disk(file, in_path, max_bytes=150 * 1024 * 1024)
+        if written <= 0:
+            raise HTTPException(status_code=400, detail="Uploaded video file is empty.")
+        await asyncio.to_thread(extract_audio_from_media_file, in_path, out_path, audio_format=out_fmt)
+    except HTTPException:
+        _unlink_paths_quietly([in_path, out_path])
+        raise
+    except Exception as exc:
+        _unlink_paths_quietly([in_path, out_path])
+        raise HTTPException(status_code=422, detail=str(exc)[:300]) from exc
+
+    # Unlink video input immediately after extraction so disk usage stays minimal.
+    _unlink_file_quietly(in_path)
+
+    out_filename = _timestamped_media_filename(
+        "ExtractedAudio",
+        Path(orig_name).stem,
+        out_fmt,
+        fallback="VideoAudio",
+    )
+    out_mime = "audio/wav" if out_fmt == "wav" else "audio/mpeg"
+
+    if is_drive_connected(engine):
+        try:
+            drv_tmp = tempfile.NamedTemporaryFile(prefix="sanatan_drv_ext_", suffix=f".{out_fmt}", dir=str(work_dir), delete=False)
+            drv_path = Path(drv_tmp.name)
+            drv_tmp.close()
+            shutil.copyfile(out_path, drv_path)
+            schedule_drive_file_upload(
+                engine,
+                file_path=drv_path,
+                file_name=out_filename,
+                mime_type=out_mime,
+                source_studio="voiceover",
+                asset_type="audio",
+                metadata={"source_video": Path(orig_name).name[:120], "format": out_fmt},
+                cleanup_after=True,
+            )
+        except Exception as exc:
+            logger.warning("Drive auto-save scheduling skipped for extracted audio: %s", exc)
+
+    return FileResponse(
+        str(out_path),
+        media_type=out_mime,
+        headers={
+            "Content-Disposition": _content_disposition_header(out_filename, inline=False),
+            "X-Extracted-Filename": out_filename,
+            "Access-Control-Expose-Headers": "Content-Disposition, X-Extracted-Filename",
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(_unlink_file_quietly, out_path),
+    )
+
+
 @app.post("/api/media/download-temp")
 async def create_temp_download_url(
     request: Request,
@@ -1263,13 +1380,26 @@ async def sonex_clone_voice(
     if consent.lower() != "true":
         raise HTTPException(status_code=400, detail="Confirm that this is your own voice or that you have explicit permission.")
     filename = (reference_audio.filename or "voice-sample.wav").lower()
-    if not filename.endswith((".wav", ".mp3", ".m4a", ".ogg", ".mpeg")):
-        raise HTTPException(status_code=400, detail="Upload a WAV, MP3, M4A or OGG voice sample.")
-    audio_bytes = await reference_audio.read()
-    if not audio_bytes or len(audio_bytes) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Voice sample must be between 1 byte and 20 MB.")
+    allowed_exts = (".wav", ".mp3", ".m4a", ".ogg", ".mpeg", *VIDEO_MEDIA_EXTENSIONS)
+    if not filename.endswith(allowed_exts):
+        raise HTTPException(status_code=400, detail="Upload a WAV, MP3, M4A, OGG audio or MP4/WebM video sample.")
+    with tempfile.TemporaryDirectory(prefix="sanatan_sonex_clone_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        raw_path = tmp_path / f"upload{Path(filename).suffix or '.wav'}"
+        written = await _stream_upload_to_disk(reference_audio, raw_path, max_bytes=60 * 1024 * 1024)
+        if written <= 0:
+            raise HTTPException(status_code=400, detail="Voice sample file is empty.")
+        try:
+            clean_ref_path = await asyncio.to_thread(maybe_extract_wav_from_upload, raw_path, tmp_path)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Could not extract voice audio from uploaded video: {str(exc)[:220]}") from exc
+        if clean_ref_path.stat().st_size > 20 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Extracted voice sample must be 20 MB or smaller.")
+        audio_bytes = clean_ref_path.read_bytes()
+        upload_mime = "audio/wav" if clean_ref_path != raw_path else (reference_audio.content_type or "application/octet-stream")
+        upload_name = clean_ref_path.name
     try:
-        files = {"file": (Path(filename).name, audio_bytes, reference_audio.content_type or "application/octet-stream")}
+        files = {"file": (upload_name, audio_bytes, upload_mime)}
         data = {"name": name.strip()}
         async with httpx.AsyncClient(timeout=180.0) as client:
             response = await client.post("https://api.sonexlabs.com/v1/voices/clone", headers=_sonex_headers(), data=data, files=files)
@@ -1575,22 +1705,25 @@ async def sonex_clone_speech(
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     req_engine = (engine or "auto").strip().lower()
 
-    ref_upload_bytes = await reference_audio.read() if reference_audio is not None else b""
-    if ref_upload_bytes and len(ref_upload_bytes) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Uploaded reference audio must be 20 MB or smaller.")
+    has_uploaded_ref = bool(reference_audio is not None and (reference_audio.filename or reference_audio.size or reference_audio.content_type))
 
     errors: list[str] = []
     # 1. Try zero-shot GPU HTTP API or Hugging Face Space (IndicF5 / Qwen3-TTS / Chatterbox) when configured
     if req_engine in ("auto", "api_url", "hf_space") and (voice_clone_api_url or voice_clone_space_id):
-        if curated is not None or ref_upload_bytes:
+        if curated is not None or has_uploaded_ref:
             with tempfile.TemporaryDirectory(prefix="sanatan_vc_req_") as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 ref_path: Path | None = None
                 eff_ref_text = reference_text.strip()
-                if ref_upload_bytes:
-                    suffix = Path((reference_audio.filename if reference_audio else "") or "ref.wav").suffix or ".wav"
-                    ref_path = tmp_path / f"upload{suffix}"
-                    ref_path.write_bytes(ref_upload_bytes)
+                if has_uploaded_ref and reference_audio is not None:
+                    suffix = Path((reference_audio.filename if reference_audio else "") or "ref.wav").suffix.lower() or ".wav"
+                    raw_path = tmp_path / f"upload{suffix}"
+                    written = await _stream_upload_to_disk(reference_audio, raw_path, max_bytes=60 * 1024 * 1024)
+                    if written > 0:
+                        try:
+                            ref_path = await asyncio.to_thread(maybe_extract_wav_from_upload, raw_path, tmp_path)
+                        except Exception as exc:
+                            raise HTTPException(status_code=422, detail=f"Could not extract voice audio from video: {str(exc)[:220]}") from exc
                 elif curated is not None:
                     ref_path = await asyncio.to_thread(_download_or_resolve_ref_audio, curated, tmp_path)
                     if not eff_ref_text:
