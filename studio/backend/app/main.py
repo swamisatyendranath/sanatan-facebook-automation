@@ -54,7 +54,7 @@ app = FastAPI(title="Sanatan AI Video Studio API", version="0.3.0")
 async def studio_api_access_guard(request, call_next):
     # CORS preflight and health checks must remain reachable; all other API routes
     # require the owner-managed token before any database/provider work can run.
-    if request.url.path.startswith("/api/") and request.url.path not in ("/api/health", "/api/google-drive/oauth/callback") and request.method != "OPTIONS":
+    if request.url.path.startswith("/api/") and request.url.path not in ("/api/health", "/api/google-drive/status", "/api/google-drive/connect", "/api/google-drive/oauth/callback") and request.method != "OPTIONS":
         expected = os.getenv("STUDIO_ACCESS_TOKEN", "").strip()
         supplied = request.headers.get("X-Studio-Access-Token", "").strip()
         if not supplied and request.url.path == "/api/songs/audio":
@@ -1899,8 +1899,8 @@ def google_drive_status() -> dict:
     return {"configured": configured, "connected": connected, "provider": "Google Drive",
             "backup_scope": "Studio-created Drive files", "callback_url": GOOGLE_DRIVE_CALLBACK}
 
-@app.post("/api/google-drive/oauth/start")
-def google_drive_oauth_start() -> dict:
+@app.get("/api/google-drive/connect")
+def google_drive_oauth_start():
     client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
     client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
     if not client_id or not client_secret:
@@ -1916,8 +1916,7 @@ def google_drive_oauth_start() -> dict:
     params = {"client_id": client_id, "redirect_uri": GOOGLE_DRIVE_CALLBACK, "response_type": "code",
               "scope": GOOGLE_DRIVE_SCOPES, "access_type": "offline", "prompt": "consent",
               "include_granted_scopes": "true", "state": state}
-    return {"authorization_url": "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params),
-            "callback_url": GOOGLE_DRIVE_CALLBACK}
+    from fastapi.responses import RedirectResponse\n    return RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params), status_code=302)
 
 @app.get("/api/google-drive/oauth/callback")
 async def google_drive_oauth_callback(code: str = "", state: str = "", error: str = ""):
