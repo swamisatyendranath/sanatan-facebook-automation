@@ -504,7 +504,7 @@ export default function VoiceoverStudio() {
         </div>
       </div>
       <div className="two-fields">
-        <div><label className="field-label">VOICE ENGINE</label><select className="text-input" value={voiceProvider} onChange={e=>{setVoiceProvider(e.target.value);setVoicePreviewUrl("");setAudioUrl("");setEffectAudioUrl("");}}><option value="gemini">Gemini TTS · current</option><option value="nvidia">NVIDIA Magpie TTS · built-in voices</option><option value="nvidia_zeroshot">NVIDIA Magpie ZeroShot · reference voice</option></select></div>
+        <div><label className="field-label">VOICE ENGINE</label><select className="text-input" value={voiceProvider} onChange={e=>{setVoiceProvider(e.target.value);setVoicePreviewUrl("");setAudioUrl("");setEffectAudioUrl("");}}><option value="gemini">Gemini 3.8 Flash TTS · toddler mode</option><option value="nvidia">NVIDIA Magpie TTS · built-in voices</option><option value="nvidia_zeroshot">NVIDIA Magpie ZeroShot · reference voice</option></select></div>
         <div><label className="field-label">LANGUAGE</label><select className="text-input" value={language} onChange={e=>{setLanguage(e.target.value);setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");setMessage("");}}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
         <div><label className="field-label">VOICE GENDER</label><select className="text-input" value={gender} onChange={e=>{const g=e.target.value;setGender(g);if(g==="Male")setVoice("Charon");else if(g==="Female")setVoice("Gacrux");}}><option value="None">Auto / None — don't filter by gender</option><option value="Male">Male voice</option><option value="Female">Female voice</option></select></div>
       </div>
@@ -535,8 +535,8 @@ export default function VoiceoverStudio() {
         <label className="field-label">VOICE PERSONA · CHARACTER STYLE {voiceProvider!=="gemini"?"(GEMINI ONLY)":""}</label>
         <select className="text-input" value={voicePersona} disabled={voiceProvider!=="gemini"} onChange={e=>{const persona=e.target.value;setVoicePersona(persona);setGender("None");if(persona==="baby_boy")setVoice("Puck");else if(persona==="baby_girl"||persona==="child")setVoice("Leda");setVoicePreviewUrl("");setVoicePreviewName("");setAudioUrl("");setEffectAudioUrl("");setMessage("");setError("");}}>
           <option value="natural">Natural voice · no character processing</option>
-          <option value="baby_boy">Baby boy · young, playful, naturally spoken</option>
-          <option value="baby_girl">Baby girl · sweet, lively, naturally spoken</option>
+          <option value="baby_boy">Toddler Boy · 3–4 years · natural Hindi</option>
+          <option value="baby_girl">Toddler Girl · 3–4 years · natural Hindi</option>
           <option value="child">Child narrator · curious, clear, expressive</option>
           <option value="whisper">Whisper · very soft, close-mic, no echo</option>
           <option value="rishi">Rishi / sage · mature, calm, resonant, natural</option>
@@ -544,7 +544,7 @@ export default function VoiceoverStudio() {
           <option value="rakshas">Rakshas · deep, rough, powerful, intelligible</option>
           <option value="friendly_adult">Friendly adult · relaxed conversational</option>
         </select>
-        {voiceProvider==="gemini"?<p className="voice-hint"><strong>Child voice:</strong> Baby Boy selects Puck (lively); Baby Girl / Child selects Leda (youthful). Gemini follows the child-performance direction, but these are still stock speakers—not a guaranteed real child voice. Dedicated child voice IDs can replace them when configured.</p>:<p className="voice-hint"><strong>NVIDIA limitation:</strong> All character choices remain visible, but this selector is disabled because Magpie only uses its selected provider voice ID. Baby Girl/Boy and other character personas do not change NVIDIA output.</p>}
+        {voiceProvider==="gemini"?<p className="voice-hint"><strong>Gemini toddler mode:</strong> Uses Gemini 3.8 Flash TTS with a detailed 3–4-year-old child-performance direction. Toddler Boy selects Puck; Toddler Girl selects Leda. This is prompt-directed generation, not a stored custom voice ID or a voice clone, so judge each generated sample before saving it as a character profile.</p>:<p className="voice-hint"><strong>NVIDIA limitation:</strong> All character choices remain visible, but this selector is disabled because Magpie only uses its selected provider voice ID. Baby Girl/Boy and other character personas do not change NVIDIA output.</p>}
       </>}
       </>}
       <div className="voice-character-library">
