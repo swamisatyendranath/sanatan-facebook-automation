@@ -8,10 +8,11 @@
   "default_speed": 0.94,
   "default_expressiveness": 0.86,
   "articulation_mode_default": true,
+  "gemini_base_voice": "Leda",
   "vocal_characteristics": {
     "pitch_range_hz": "310-390 Hz",
-    "cadence": "sweet, gentle two-year-old toddler cadence with short phrases and soft pauses",
-    "gemini_persona_prompt": "Speak in natural, sweet 2-year-old Indian toddler baby girl Hindi voice. Innocent, tender tone, gentle toddler cadence with natural breath pauses and soft articulation. Never sing and never sound adult or mechanical."
+    "cadence": "highest-register ultra-soft 2-year-old baby girl cadence with innocent baby pauses",
+    "gemini_persona_prompt": "Speak in the highest-register, ultra-soft, innocent 2-year-old Indian baby girl Hindi voice with delicate sweet baby pauses at every '...' and tiny playful toddler phrasing. Strictly avoid adult woman resonance, deep weight, or mechanical tone."
   },
   "reference_audio_file": "reference.wav",
   "reference_text": "मम्मी... देखो ना, चिड़िया घर आई... अरे वाह, कितना प्यारा फूल है!"
