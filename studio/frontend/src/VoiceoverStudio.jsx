@@ -546,7 +546,9 @@ export default function VoiceoverStudio() {
         <div><label className="field-label">HINDI PRONUNCIATION</label><select className="text-input" value={accent} onChange={e=>setAccent(e.target.value)}><option>Indian Hindi</option><option>Neutral Hindi</option></select></div>
       </div>
       <p className="voice-hint">Tip: Try Charon for a deep male narration or Gacrux for a mature female narration.</p>
-      <button className="primary-btn voice-generate" type="button" onClick={generate} disabled={busy||!textValue.trim()}>{busy?<LoaderCircle className="spin" size={16}/>:<Sparkles size={16}/>} {busy?"Generating voice…":"Generate voice-over"}</button>
+      <button className="primary-btn voice-generate" type="button" onClick={generate} disabled={busy||!textValue.trim()||(voiceProvider==="nvidia_zeroshot"&&!nvidiaReferenceFile)}>{busy?<LoaderCircle className="spin" size={16}/>:<Sparkles size={16}/>} {busy?"Generating voice…":"Generate voice-over"}</button>
+      {voiceProvider==="nvidia_zeroshot"&&!nvidiaReferenceFile&&<p className="voice-hint" role="status">Upload a 3–5 second WAV reference above before generating with NVIDIA ZeroShot, or switch Voice Engine to Gemini TTS.</p>}
+      {message&&<div className="notice" role="status">{message}</div>}{error&&<div className="notice" role="alert">{error}</div>}
       {audioUrl&&<div className="audio-result"><strong>Voice-over preview · Original</strong><audio controls src={audioUrl}/><button className="secondary-btn" onClick={download}><Download size={15}/> Download original WAV</button></div>}
       <div className="form-panel voice-effects-panel">
         <div className="voice-section-title"><Sparkles size={17}/><strong>04 · Character Voice Effects</strong></div>
@@ -581,7 +583,7 @@ export default function VoiceoverStudio() {
         {effectError&&<div className="notice">{effectError}</div>}
         {effectAudioUrl&&<div className="audio-result"><strong>Processed character voice · {effectPreset}</strong><audio controls src={effectAudioUrl}/><button className="secondary-btn" type="button" onClick={downloadEffect}><Download size={15}/> Download effected WAV</button></div>}
       </div>
-      {message&&<div className="notice">{message}</div>}{error&&<div className="notice">{error}</div>}
+      
     </div><div className="voice-side">
       <div className="form-panel clone-panel"><div className="voice-section-title"><Mic2 size={17}/><strong>02 · Voice cloning</strong></div>
         <p>Adam and Marcus are ElevenLabs voice names, not Gemini voices. Exact matching requires those specific voice models. This Studio offers different Gemini voice characters and richer performance direction; it does not clone or impersonate those voices.</p>
