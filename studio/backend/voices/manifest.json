@@ -1,0 +1,38 @@
+{
+  "version": "1.0",
+  "language": "Hindi",
+  "presets": [
+    {
+      "id": "hindi_toddler_boy_3_4",
+      "name": "Aarav / Bal Gopal — 3–4 yrs Boy",
+      "short_name": "Aarav (Bal Gopal)",
+      "age_category": "toddler_boy",
+      "age_label": "Toddler Boy 3–4 yrs",
+      "gender": "Male",
+      "language": "Hindi",
+      "default_speed": 1.0,
+      "default_expressiveness": 0.78,
+      "articulation_mode_default": true,
+      "reference_audio": "hindi_toddler_boy_3_4/reference.wav",
+      "env_audio_url_var": "HINDI_TODDLER_BOY_REF_URL",
+      "sonex_env_voice_id_var": "SONEX_TODDLER_BOY_VOICE_ID",
+      "reference_text": "अरे मम्मी... देखो वो चाँद कितना बड़ा है! क्या कान्हा जी भी घर में ऐसे ही खेलते थे?"
+    },
+    {
+      "id": "hindi_toddler_girl_2",
+      "name": "Ananya / Ladli — 2 yrs Baby Girl",
+      "short_name": "Ananya (Ladli)",
+      "age_category": "toddler_girl",
+      "age_label": "Toddler Baby Girl 2 yrs",
+      "gender": "Female",
+      "language": "Hindi",
+      "default_speed": 0.94,
+      "default_expressiveness": 0.86,
+      "articulation_mode_default": true,
+      "reference_audio": "hindi_toddler_girl_2/reference.wav",
+      "env_audio_url_var": "HINDI_TODDLER_GIRL_REF_URL",
+      "sonex_env_voice_id_var": "SONEX_TODDLER_GIRL_VOICE_ID",
+      "reference_text": "मम्मी... देखो ना, चिड़िया घर आई... अरे वाह, कितना प्यारा फूल है!"
+    }
+  ]
+}

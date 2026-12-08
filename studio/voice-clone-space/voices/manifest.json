@@ -1,0 +1,20 @@
+{
+  "version": "1.0",
+  "language": "Hindi",
+  "presets": [
+    {
+      "id": "hindi_toddler_boy_3_4",
+      "name": "Aarav / Bal Gopal — 3–4 yrs Boy",
+      "age_category": "toddler_boy",
+      "reference_audio": "hindi_toddler_boy_3_4/reference.wav",
+      "reference_text": "अरे मम्मी... देखो वो चाँद कितना बड़ा है! क्या कान्हा जी भी घर में ऐसे ही खेलते थे?"
+    },
+    {
+      "id": "hindi_toddler_girl_2",
+      "name": "Ananya / Ladli — 2 yrs Baby Girl",
+      "age_category": "toddler_girl",
+      "reference_audio": "hindi_toddler_girl_2/reference.wav",
+      "reference_text": "मम्मी... देखो ना, चिड़िया घर आई... अरे वाह, कितना प्यारा फूल है!"
+    }
+  ]
+}

@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import sys
 import time
 import unittest
@@ -82,7 +83,24 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertIn("reference weight 0.90", oil_prompt)
 
     def test_image_generation_cloudflare_primary_and_5_token_hf_fallback(self):
-        fake_png = b"\x89PNG\r\n\x1a\n" + b"\x12" * 512
+        pixels = random.Random(12345).randbytes(64 * 64 * 3)
+        try:
+            from PIL import Image
+            png_buffer = io.BytesIO()
+            Image.frombytes("RGB", (64, 64), pixels).save(png_buffer, format="PNG")
+            fake_png = png_buffer.getvalue()
+        except ImportError:
+            import struct
+            import zlib
+            def _png_chunk(tag: bytes, data: bytes) -> bytes:
+                return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+            raw_scanlines = b"".join(b"\x00" + pixels[y * 64 * 3 : (y + 1) * 64 * 3] for y in range(64))
+            fake_png = (
+                b"\x89PNG\r\n\x1a\n"
+                + _png_chunk(b"IHDR", struct.pack("!IIBBBBB", 64, 64, 8, 2, 0, 0, 0))
+                + _png_chunk(b"IDAT", zlib.compress(raw_scanlines))
+                + _png_chunk(b"IEND", b"")
+            )
 
         # 1. Explicit cloudflare_flux succeeds directly with aspect ratio 1:1 & seed
         cf_calls = []
@@ -736,7 +754,14 @@ class MediaStudioUnitTests(unittest.TestCase):
         self.assertEqual(final["status"], "succeeded")
         self.assertEqual(final["fps"], 24)
         self.assertEqual(final["duration_seconds"], 5.5)
-        self.assertEqual(base64.b64decode(final["video_data"]), fake_mp4_24)
+        self.assertIsNone(final["video_data"])
+        self.assertEqual(final["video_url"], f"/api/studio/jobs/{submitted['job_id']}/video")
+        streamed = media_studio.get_studio_job_video_file(submitted["job_id"])
+        self.assertIsNotNone(streamed)
+        self.assertEqual(streamed[0].read_bytes(), fake_mp4_24)
+        self.assertEqual(streamed[1], "video/mp4")
+        self.assertEqual(media_studio._MAX_STUDIO_JOBS, 12)
+        self.assertEqual(media_studio._STUDIO_JOB_TTL_SECONDS, 1200)
         self.assertEqual(len(wan_calls), 2)
         self.assertEqual(wan_calls[0][1], "hf_t1")
         self.assertEqual(wan_calls[1][1], "hf_t2")
@@ -786,6 +811,8 @@ class MediaStudioUnitTests(unittest.TestCase):
                     "black-forest-labs/FLUX.1-dev",
                 ],
             )
+            self.assertEqual(media_studio.hf_image_spaces("qwen_image_2512"), ["Qwen/Qwen-Image-2512"])
+            self.assertEqual(media_studio.hf_image_models("qwen_image_2512"), [])
             self.assertEqual(
                 media_studio.hf_image_models("flux_2_dev")[:2],
                 ["black-forest-labs/FLUX.1-dev", "stabilityai/stable-diffusion-3.5-large"],
@@ -937,9 +964,13 @@ class MediaStudioFastAPITests(unittest.TestCase):
         self.assertTrue(info["ai_video_async_jobs"])
         self.assertIn("9:16", info["aspect_ratios"])
 
-        for legacy_choice in ("qwen_image_2512", "flux_2_dev", "flux_1_dev", "flux_1_schnell"):
+        for explicit_choice in ("qwen_image_2512", "flux_2_dev"):
+            req = SceneImageRequest(prompt="Devotional sunrise diya", model_choice=explicit_choice)
+            self.assertEqual(req.model_choice, explicit_choice)
+
+        for legacy_choice in ("flux_1_dev", "flux_1_schnell"):
             req = SceneImageRequest(prompt="Devotional sunrise diya", model_choice=legacy_choice)
-            self.assertEqual(req.model_choice, "auto_best")
+            self.assertEqual(req.model_choice, "auto")
 
 
 if __name__ == "__main__":

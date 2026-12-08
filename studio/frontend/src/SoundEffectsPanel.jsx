@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioLines, Play, Pause, Plus, Trash2, Download, Search, LoaderCircle, Volume2, ExternalLink } from "lucide-react";
+import { exportMediaFile, unicodeSafeSlug } from "./studioApi.js";
 
 const CATEGORIES = [
   { id:"all", label:"All sounds", query:"bell", terms:["bell","footsteps","rain","coins","fan","laughter"] },
@@ -34,7 +35,7 @@ function toDataUrl(buffer, mime) {
   return "data:"+(mime || "audio/mpeg")+";base64,"+btoa(binary);
 }
 function safeName(value) {
-  return String(value || "sound-effect").normalize("NFKD").replace(/[^a-z0-9]+/gi,"-").replace(/^-|-$/g,"").slice(0,70) || "sound-effect";
+  return unicodeSafeSlug(value, "sound-effect");
 }
 function audioBufferToWav(audioBuffer) {
   const channels=audioBuffer.numberOfChannels, frames=audioBuffer.length, bytesPerSample=2;
@@ -55,10 +56,8 @@ async function convertBlobToWav(blob) {
   try{return audioBufferToWav(await ctx.decodeAudioData(await blob.arrayBuffer()));}
   finally{await ctx.close();}
 }
-function saveBlob(blob,filename) {
-  const url=URL.createObjectURL(blob),link=document.createElement("a");
-  link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),120000);
+async function saveBlob(blob,filename) {
+  await exportMediaFile({ blob, fileName: filename, title: filename });
 }
 function durationLabel(ms) {
   const sec=Math.max(0,Math.round((Number(ms)||0)/1000));
@@ -96,7 +95,7 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
           if(response.status===429) { await new Promise(resolve=>setTimeout(resolve,1200)); continue; }
           throw new Error("Open sound library returned HTTP "+response.status+".");
         }
-        const data=await response.json();
+        const data=await response.json().catch(()=>({}));
         collected.push(...(data.results||[]).filter(x=>
           x.url && x.foreign_landing_url &&
           (LICENSE_LABEL[x.license] || x.license==="sampling+") &&
@@ -179,7 +178,7 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
         const declared=String(item.filetype||"").toLowerCase(),mime=String(sourceBlob.type||"").toLowerCase();
         if(!(declared==="mp3"||mime.includes("mpeg")||mime.includes("mp3")))throw new Error("This recording is not MP3. WAV format is available for this source; MP3 encoding is not supported for non-MP3 originals yet.");
       }
-      saveBlob(outputBlob,safeName(item.title)+"."+extension);
+      await saveBlob(outputBlob,safeName(item.title)+"."+extension);
       setNotice(format.toUpperCase()+" download started: "+(item.title||"sound effect"));
     }catch(e){setError("Could not create "+format.toUpperCase()+" file: "+(e.message||"download failed"));}
     finally{setBusy("");}
@@ -189,7 +188,7 @@ export default function SoundEffectsPanel({ effects=[], onChange }) {
   const activeCategory=CATEGORIES.find(c=>c.id===category)||CATEGORIES[0];
   return <div className="sound-panel">
     <div className="sound-panel-head"><div><div className="eyebrow"><span/> OPEN-LICENSED REAL-WORLD RECORDINGS</div><h3>Sound effects library</h3><p>Search authentic field recordings and Foley sounds from Openverse. Commercial-use licences only; check each creator's licence and attribution before publishing.</p></div><AudioLines size={25}/></div>
-    <div className="sound-search-row"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&searchSounds(query||activeCategory.query)} placeholder="Search footsteps, temple bell, baby crying, coins…"/><button className="secondary-btn" type="button" onClick={()=>searchSounds(query||activeCategory.query,activeCategory.terms)} disabled={loading}>{loading?<LoaderCircle className="spin" size={14}/>:<Search size={14}/>} Search</button></div>
+    <div className="sound-search-row"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&searchSounds(query||activeCategory.query)} placeholder="Search footsteps, temple bell, baby crying, coins…"/><button className="secondary-btn" type="button" onClick={()=>searchSounds(query||activeCategory.query, query.trim() ? [] : activeCategory.terms)} disabled={loading}>{loading?<LoaderCircle className="spin" size={14}/>:<Search size={14}/>} Search</button></div>
     <div className="sound-category-tabs">{CATEGORIES.map(c=><button key={c.id} type="button" className={category===c.id?"active":""} onClick={()=>{setCategory(c.id);setQuery(c.query);searchSounds(c.query,c.terms);}}>{c.label}</button>)}</div>
     <div className="sound-quick-searches"><span>QUICK SEARCH</span>{QUICK_SEARCHES.map(term=><button key={term} type="button" onClick={()=>{setQuery(term);searchSounds(term);}}>{term}</button>)}</div>
     <div className="sound-controls">

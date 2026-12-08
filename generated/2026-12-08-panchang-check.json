@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-08",
+  "engine": "swisseph",
+  "mismatches": [],
+  "display": {
+    "date_line": "मंगलवार, 8 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "मार्गशीर्ष कृष्ण पक्ष",
+    "tithi": "अमावस्या",
+    "tithi_sub": "प्रातः 06:21 तक (9 दिस.)\nतत्पश्चात प्रतिपदा",
+    "nakshatra": "अनुराधा",
+    "nakshatra_sub": "सायं 06:16 तक\nतत्पश्चात ज्येष्ठा",
+    "yoga": "सुकर्मा",
+    "yoga_sub": "प्रातः 08:06 तक\nतत्पश्चात धृति",
+    "karana": "चतुष्पद",
+    "karana_sub": "सायं 05:15 तक\nतत्पश्चात नाग",
+    "moon_rashi": "वृश्चिक",
+    "sunrise": "07:01 AM",
+    "sunset": "05:24 PM",
+    "moonrise": "06:23 AM",
+    "moonset": "04:38 PM",
+    "rahukaal": [
+      "02:48 PM",
+      "04:06 PM"
+    ],
+    "yamaganda": [
+      "09:37 AM",
+      "10:54 AM"
+    ],
+    "gulika": [
+      "12:12 PM",
+      "01:30 PM"
+    ],
+    "abhijit": [
+      "11:52 AM",
+      "12:33 PM"
+    ],
+    "abhijit_note": "",
+    "special": "अमावस्या तिथि पितृ-स्मरण, तर्पण और दान के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.008706545308401037,
+    "waxing": false,
+    "_backend": "swisseph"
+  }
+}

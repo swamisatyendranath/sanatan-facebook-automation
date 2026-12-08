@@ -1,0 +1,18 @@
+{
+  "id": "hindi_toddler_boy_3_4",
+  "name": "Aarav / Bal Gopal — 3–4 yrs Boy",
+  "age_category": "toddler_boy",
+  "age_label": "Toddler Boy 3–4 yrs",
+  "gender": "Male",
+  "language": "Hindi",
+  "default_speed": 1.0,
+  "default_expressiveness": 0.78,
+  "articulation_mode_default": true,
+  "vocal_characteristics": {
+    "pitch_range_hz": "280-360 Hz",
+    "cadence": "curious, bouncy phrasing with natural breath pauses",
+    "gemini_persona_prompt": "Speak in natural, innocent 3-to-4-year-old Indian toddler boy Hindi voice. Warm, playful, slightly curious intonation with genuine toddler breath pauses and natural soft articulation. Never sing and never use an adult narrator tone."
+  },
+  "reference_audio_file": "reference.wav",
+  "reference_text": "अरे मम्मी... देखो वो चाँद कितना बड़ा है! क्या कान्हा जी भी घर में ऐसे ही खेलते थे?"
+}

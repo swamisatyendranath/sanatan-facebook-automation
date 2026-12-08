@@ -1,0 +1,3 @@
+मम्मी... देखो ना, चिड़िया घर आई... अरे वाह, कितना प्यारा फूल है!
+# Place a clean 8-15 second 24kHz mono WAV sample at reference.wav in this folder,
+# or set HINDI_TODDLER_GIRL_REF_URL / SONEX_TODDLER_GIRL_VOICE_ID in Render env vars.

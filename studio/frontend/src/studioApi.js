@@ -1,4 +1,6 @@
 import { Capacitor } from "@capacitor/core";
+import { Filesystem, Directory } from "@capacitor/filesystem";
+import { Share } from "@capacitor/share";
 import { SecureStorage } from "@aparajita/capacitor-secure-storage";
 
 const TOKEN_KEY = "sanatan_voice_access_token";
@@ -22,18 +24,110 @@ export async function getStudioAccessToken() {
   return readToken();
 }
 
-export async function studioFetch(input, options = {}) {
-  let token = await readToken();
-  if (!token && typeof window !== "undefined") {
-    token = (window.prompt("Enter your Sanatan Studio access key (STUDIO_ACCESS_TOKEN):") || "").trim();
-    if (token) {
-      try { await saveToken(token); }
-      catch { throw new Error("Could not securely save the Studio access key. Please check app storage."); }
-    }
+export async function setStudioAccessToken(token) {
+  const cleaned = String(token || "").trim();
+  if (!cleaned) {
+    return clearStudioAccessToken();
   }
+  await saveToken(cleaned);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("sanatan-token-updated", { detail: { token: cleaned } }));
+  }
+  return cleaned;
+}
+
+export async function clearStudioAccessToken() {
+  try {
+    if (Capacitor.isNativePlatform()) await SecureStorage.removeItem(TOKEN_KEY);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Ignore storage removal failure.
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("sanatan-token-updated", { detail: { token: "" } }));
+  }
+}
+
+export async function studioFetch(input, options = {}) {
+  const token = await readToken();
   const headers = new Headers(options.headers || {});
   if (token) headers.set("X-Studio-Access-Token", token);
-  return fetch(input, { ...options, headers });
+  const response = await fetch(input, { ...options, headers });
+  if (response.status === 401 && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("sanatan-auth-required", { detail: { url: String(input) } }));
+  }
+  return response;
+}
+
+export function unicodeSafeSlug(value, fallback = "sanatan-media") {
+  const cleaned = String(value || "")
+    .normalize("NFC")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .toLowerCase()
+    .slice(0, 64);
+  return cleaned || fallback;
+}
+
+export function mediaFileStamp() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}-${String(d.getMinutes()).padStart(2, "0")}-${String(d.getSeconds()).padStart(2, "0")}`;
+}
+
+async function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || "");
+      resolve(res.includes(",") ? res.split(",", 2)[1] : res);
+    };
+    reader.onerror = () => reject(new Error("Could not encode binary file for native export."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function exportMediaFile({ dataUrl = "", blob = null, fileName = "sanatan-media.bin", title = "Sanatan Studio Export" }) {
+  if (!dataUrl && !blob) return;
+  if (Capacitor.isNativePlatform()) {
+    let base64Data = "";
+    if (dataUrl && dataUrl.includes(";base64,")) {
+      base64Data = dataUrl.split(";base64,", 2)[1];
+    } else if (blob) {
+      base64Data = await blobToBase64(blob);
+    } else if (dataUrl) {
+      const fetched = await fetch(dataUrl);
+      base64Data = await blobToBase64(await fetched.blob());
+    }
+    const saved = await Filesystem.writeFile({
+      path: fileName,
+      data: base64Data,
+      directory: Directory.Cache,
+    });
+    await Share.share({
+      title,
+      text: title,
+      url: saved.uri,
+      dialogTitle: `Save or share ${fileName}`,
+    });
+    return;
+  }
+
+  let href = dataUrl;
+  let revoke = false;
+  if (!href && blob) {
+    href = URL.createObjectURL(blob);
+    revoke = true;
+  }
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  if (revoke) {
+    window.setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  }
 }
 
 export function formatApiError(value, fallback = "Request failed.") {
@@ -68,16 +162,27 @@ export function formatApiError(value, fallback = "Request failed.") {
   return fallback;
 }
 
+export async function safeParseJson(response) {
+  try {
+    return await response.json();
+  } catch {
+    return {};
+  }
+}
+
+export function createRequestTimeoutSignal(timeoutMs = 165_000) {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    return AbortSignal.timeout(timeoutMs);
+  }
+  return undefined;
+}
+
 export async function studioFetchBlobUrl(input, options = {}) {
   const response = await studioFetch(input, options);
   if (!response.ok) {
     let detail = `Could not download audio (HTTP ${response.status}).`;
-    try {
-      const data = await response.json();
-      detail = formatApiError(data, detail);
-    } catch {
-      // Ignore non-JSON error responses.
-    }
+    const data = await safeParseJson(response);
+    detail = formatApiError(data, detail);
     throw new Error(detail);
   }
   const blob = await response.blob();
@@ -110,7 +215,8 @@ export const CAMERA_MOTION_OPTIONS = [
 ];
 
 export const IMAGE_MODEL_CHOICES = [
-  { id: "auto", label: "Auto Best (NVIDIA FLUX.1-dev -> Google Imagen 3 / Gemini Image -> Cloudflare -> Pollinations)" },
+  { id: "auto", label: "Auto Best (Qwen Image 2512 first -> other configured models)" },
+  { id: "qwen_image_2512", label: "Qwen Image 2512 • Hugging Face (High Detail)" },
   { id: "gemini_imagen", label: "Google Imagen 3 / Gemini Image" },
   { id: "nvidia", label: "NVIDIA NIM • FLUX.1-dev (90s High-Precision) -> FLUX.1-schnell" },
   { id: "cloudflare", label: "Cloudflare • FLUX.2-dev" },
@@ -122,6 +228,71 @@ export const VIDEO_ENGINE_CHOICES = [
   { id: "ltx_2_5_motion", label: "LTX-2.5 / LTX-2 (Kling-Class Motion)" },
   { id: "wan_2_2_realism", label: "Wan 2.2 14B (Photoreal Realism)" },
 ];
+
+export const PROJECT_VOICE_OPTIONS = [
+  { id: "Charon", label: "Adult Male · Charon (Deep Narrator)", presetId: "" },
+  { id: "Gacrux", label: "Adult Female · Gacrux (Mature Warm)", presetId: "" },
+  { id: "Achird", label: "Adult Male · Achird (Friendly)", presetId: "" },
+  { id: "Aoede", label: "Adult Female · Aoede (Expressive)", presetId: "" },
+  { id: "hindi_toddler_boy_3_4", label: "Toddler Boy 3–4 yrs · Aarav / Bal Gopal", presetId: "hindi_toddler_boy_3_4" },
+  { id: "hindi_toddler_girl_2", label: "Toddler Baby Girl 2 yrs · Ananya / Ladli", presetId: "hindi_toddler_girl_2" },
+];
+
+export const VOICE_AGE_CATEGORIES = [
+  { id: "all", label: "All Voices" },
+  { id: "adult_male", label: "Adult Male" },
+  { id: "adult_female", label: "Adult Female" },
+  { id: "toddler_boy", label: "Toddler Boy 3–4 yrs" },
+  { id: "toddler_girl", label: "Toddler Baby Girl 2 yrs" },
+  { id: "custom", label: "My Clones" },
+];
+
+export const CURATED_TODDLER_PRESETS = [
+  {
+    id: "hindi_toddler_boy_3_4",
+    name: "Aarav / Bal Gopal — 3–4 yrs Boy",
+    short_name: "Aarav (Bal Gopal)",
+    age_category: "toddler_boy",
+    age_label: "Toddler Boy 3–4 yrs",
+    gender: "Male",
+    default_speed: 1.0,
+    default_expressiveness: 0.78,
+    articulation_mode_default: true,
+    reference_text: "अरे मम्मी... देखो वो चाँद कितना बड़ा है! क्या कान्हा जी भी घर में ऐसे ही खेलते थे?",
+  },
+  {
+    id: "hindi_toddler_girl_2",
+    name: "Ananya / Ladli — 2 yrs Baby Girl",
+    short_name: "Ananya (Ladli)",
+    age_category: "toddler_girl",
+    age_label: "Toddler Baby Girl 2 yrs",
+    gender: "Female",
+    default_speed: 0.94,
+    default_expressiveness: 0.86,
+    articulation_mode_default: true,
+    reference_text: "मम्मी... देखो ना, चिड़िया घर आई... अरे वाह, कितना प्यारा फूल है!",
+  },
+];
+
+export async function fetchMediaAsDataUrl(mediaUrl, options = {}) {
+  const response = await studioFetch(mediaUrl, options);
+  if (!response.ok) {
+    const errData = await safeParseJson(response);
+    throw new Error(formatApiError(errData, `Could not download video clip (HTTP ${response.status}).`));
+  }
+  const blob = await response.blob();
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Could not decode downloaded media stream."));
+    reader.readAsDataURL(blob);
+  });
+  return {
+    dataUrl,
+    blobUrl: URL.createObjectURL(blob),
+    mimeType: (blob.type || response.headers.get("content-type") || "video/mp4").split(";")[0].trim(),
+  };
+}
 
 export async function resizeImageDataUrl(imageUrl, maxEdge = 512, quality = 0.86) {
   const image = await new Promise((resolve, reject) => {
@@ -165,15 +336,36 @@ export async function submitAndPollAnimationJob(endpointUrl, payload, apiBaseUrl
   if (onStatus) onStatus(submitData);
 
   const deadline = Date.now() + 900_000;
+  let transientFailures = 0;
+  const MAX_POLL_RETRIES = 4;
   while (Date.now() < deadline) {
     await new Promise(resolve => window.setTimeout(resolve, 1800));
-    const pollRes = await studioFetch(pollUrl);
-    const job = await pollRes.json().catch(() => ({}));
+    let pollRes;
+    try {
+      pollRes = await studioFetch(pollUrl);
+    } catch (networkErr) {
+      transientFailures += 1;
+      if (transientFailures > MAX_POLL_RETRIES) {
+        throw new Error(networkErr?.message || "Lost connection while checking animation status.");
+      }
+      continue;
+    }
+    const job = await safeParseJson(pollRes);
     if (!pollRes.ok) {
+      if ((pollRes.status >= 500 || pollRes.status === 429) && transientFailures < MAX_POLL_RETRIES) {
+        transientFailures += 1;
+        continue;
+      }
       throw new Error(formatApiError(job, `Could not check animation status (HTTP ${pollRes.status}).`));
     }
+    transientFailures = 0;
     if (onStatus) onStatus(job);
     if (job.status === "succeeded") {
+      if (!job.video_data && job.video_url) {
+        const resolvedUrl = job.video_url.startsWith("http") ? job.video_url : `${apiBaseUrl}${job.video_url}`;
+        const fetched = await fetchMediaAsDataUrl(resolvedUrl);
+        return { ...job, videoDataUrl: fetched.dataUrl, videoBlobUrl: fetched.blobUrl, mime_type: fetched.mimeType || job.mime_type };
+      }
       return job;
     }
     if (job.status === "failed") {

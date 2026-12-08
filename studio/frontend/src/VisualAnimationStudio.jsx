@@ -5,10 +5,14 @@ import {
   IMAGE_MODEL_CHOICES,
   IMAGE_STYLE_PRESETS,
   VIDEO_ENGINE_CHOICES,
+  createRequestTimeoutSignal,
+  exportMediaFile,
   formatApiError,
+  mediaFileStamp,
   resizeImageDataUrl,
   studioFetch,
   submitAndPollAnimationJob,
+  unicodeSafeSlug,
 } from "./studioApi.js";
 import {
   AlertCircle,
@@ -26,6 +30,27 @@ import {
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 const GALLERY_DB = "sanatan-studio-visuals";
 const GALLERY_STORE = "gallery";
+
+const TEMP_TEST_PROMPTS = [
+  {
+    id: "shiva_portrait",
+    label: "Lord Shiva — Divine Portrait",
+    prompt: "An unmistakably male, authentic depiction of Lord Shiva (Mahadev), the supreme Hindu deity, shown as a powerful yet serene divine presence, mature masculine facial structure, calm compassionate eyes, natural realistic human skin with fine pores and subtle texture, clearly visible sacred white Tripundra with central third eye, deep blue Neelkanth throat, long dark matted jata adorned with a delicate crescent moon and a subtle stream of Ganga, sacred Rudraksha malas, Vasuki cobra resting naturally around the neck, traditional tiger-skin garment with dignified saffron cloth, seated in meditation on Mount Kailash, refined sacred atmosphere, photorealistic live-action Indian mythological feature-film still, physically believable anatomy, authentic traditional iconography, cinematic natural lighting, detailed but restrained divine aura, shot on a high-end cinema camera, lifelike proportions, premium color grading. Lord Shiva must read immediately as the male deity Mahadev, not as a human monk, sadhu, generic yogi, or woman.",
+    negative: "female, woman, goddess, feminine face, androgynous face, generic monk, sadhu, ordinary yogi, human ascetic, modern clothing, bald head, short hair, missing third eye, missing Tripundra, missing crescent moon, missing blue throat, plastic skin, wax figure, mannequin, CGI, video game render, cartoon, anime, illustration, oversmoothed face, artificial muscles, distorted anatomy, extra fingers, malformed hands, duplicate limbs, blurry, low detail, text, logo, watermark"
+  },
+  {
+    id: "shiva_cinema",
+    label: "Lord Shiva — Mythological Cinema",
+    prompt: "A grand live-action mythological cinema scene featuring Lord Shiva (Mahadev), unmistakably the male Hindu deity, standing majestically on the windswept heights of Mount Kailash beneath a vast dramatic Himalayan sky, mature masculine face and powerful natural human physique, serene but commanding divine expression, clearly visible Tripundra and third eye, blue Neelkanth throat, flowing dark matted jata with crescent moon and Ganga, Rudraksha ornaments, Vasuki cobra, traditional tiger-skin and sacred cloth, realistic fabric and hair movement, atmospheric mountain mist, authentic Indian sacred visual language, photographed as a frame from a premium big-budget Indian mythological feature film, practical cinematic lighting, realistic skin texture and pores, anatomically correct body and hands, physically grounded proportions, rich yet natural color grade, subtle volumetric light, detailed environment, lifelike photorealism. Preserve Shiva's unmistakable masculine deity identity; do not reinterpret him as a generic ascetic.",
+    negative: "female, woman, goddess, feminine body, androgynous face, generic monk, sadhu, ordinary yogi, modern guru, bald head, short hair, missing Shiva iconography, plastic skin, waxy face, rubber body, bodybuilder exaggeration, glossy CGI, 3D render, video game art, cartoon, anime, painting, illustration, fantasy armor, modern clothes, distorted anatomy, extra limbs, extra fingers, malformed hands, duplicate face, blur, low resolution, text, logo, watermark"
+  },
+  {
+    id: "durga_portrait",
+    label: "Maa Durga — Divine Portrait",
+    prompt: "An unmistakably female, majestic and compassionate depiction of Maa Durga, the Hindu Divine Mother, with a dignified mature feminine face, natural realistic skin texture and lifelike proportions, expressive serene eyes, traditional red and gold Banarasi silk sari, authentic gold temple jewellery, ornate traditional crown, subtle red bindi and sacred tilak, radiant yet gentle divine presence, seated regally on a powerful natural-looking lion, a balanced traditional depiction of her multiple arms holding sacred attributes with anatomically coherent hands, richly detailed Indian temple architecture softly visible behind her, premium live-action Indian mythological feature-film still, photorealistic human facial detail, realistic silk, metal and hair textures, cinematic warm key light, natural shadow, refined devotional atmosphere, restrained golden aura, elegant high-end color grading. She must be clearly recognizable as Maa Durga, the female Divine Mother, not a generic model or fantasy queen.",
+    negative: "male, man, masculine face, generic fashion model, generic queen, western fantasy armor, modern clothing, plastic skin, wax figure, mannequin, CGI, video game render, cartoon, anime, illustration, oversmoothed face, exaggerated beauty filter, malformed arms, incorrectly fused arms, extra fingers, missing fingers, duplicated hands, distorted lion, blurry face, low detail, text, logo, watermark"
+  }
+];
 
 function openGalleryDB() {
   return new Promise((resolve, reject) => {
@@ -100,6 +125,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   const [prompt, setPrompt] = useState(
     "Lord Shiva seated calmly in deep meditation on snow-clad Mount Kailash at dawn, golden diya rays illuminating crescent moon and trishula beside him"
   );
+  const [testPromptChoice, setTestPromptChoice] = useState("");
   const [stylePreset, setStylePreset] = useState("photorealistic_mythology");
   const [modelChoice, setModelChoice] = useState("auto");
   const [aspectRatio, setAspectRatio] = useState("9:16");
@@ -115,6 +141,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   const [imageBusy, setImageBusy] = useState(false);
   const [upscaleBusy, setUpscaleBusy] = useState(false);
   const [imageError, setImageError] = useState("");
+  const [hfTokenStatus, setHfTokenStatus] = useState(null);
   const [activeImage, setActiveImage] = useState(null);
   const [gallery, setGallery] = useState([]);
 
@@ -143,6 +170,21 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     });
   }, []);
 
+  useEffect(() => {
+    let alive = true;
+    let timer;
+    const refresh = async () => {
+      try {
+        const response = await studioFetch(`${API}/api/media/tokens-status`);
+        const data = await response.json().catch(() => ({}));
+        if (response.ok && alive) setHfTokenStatus(data);
+      } catch { /* keep the last known status */ }
+    };
+    refresh();
+    timer = window.setInterval(refresh, imageBusy ? 1800 : 12000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [imageBusy]);
+
   async function handleReferenceUpload(event) {
     const files = Array.from(event.target.files || []).slice(0, Math.max(0, 4 - referenceImages.length));
     event.target.value = "";
@@ -160,6 +202,16 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     } catch (err) {
       setImageError(err.message || "Could not prepare reference image.");
     }
+  }
+
+  function applyTestPrompt(value) {
+    setTestPromptChoice(value);
+    const preset = TEMP_TEST_PROMPTS.find(item => item.id === value);
+    if (!preset) return;
+    setPrompt(preset.prompt);
+    setNegativePrompt(preset.negative);
+    setEnhanceInfo(null);
+    setImageError("");
   }
 
   async function handleEnhancePrompt() {
@@ -195,9 +247,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     setImageBusy(true);
     setImageError("");
     const activeSeed = useRandomSeed ? Math.floor(Math.random() * 1_000_000) : Number(seed) || 108;
-    const requestSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(120000)
-      : undefined;
+    const requestSignal = createRequestTimeoutSignal(300_000);
     try {
       const res = await studioFetch(`${API}/api/studio/images/generate`, {
         method: "POST",
@@ -283,14 +333,53 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     animSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  function downloadActiveImage() {
+  async function downloadActiveImage() {
     if (!activeImage?.dataUrl) return;
-    const link = document.createElement("a");
-    link.href = activeImage.dataUrl;
-    link.download = `sanatan-${activeImage.stylePreset || "art"}_${activeImage.imageSize || "hd"}.png`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    await exportMediaFile({
+      dataUrl: activeImage.dataUrl,
+      fileName: `${unicodeSafeSlug(activeImage.prompt?.slice(0, 48), "sanatan-art")}_${activeImage.stylePreset || "art"}_${activeImage.imageSize || "hd"}_${mediaFileStamp()}.png`,
+      title: "Sanatan Sacred Artwork",
+    });
+  }
+
+  async function handleChatGPTImport(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)) {
+      setImageError("Please choose a PNG, JPG, WEBP or GIF image.");
+      return;
+    }
+    setImageError("");
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const now = new Date();
+      const pad = value => String(value).padStart(2, "0");
+      const dateFolder = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const timeStamp = `${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+      const extension = file.name.split(".").pop()?.toLowerCase() || "png";
+      const record = {
+        id: `chatgpt-${now.getTime()}`,
+        dataUrl,
+        prompt: "Imported from ChatGPT",
+        stylePreset: "chatgpt_import",
+        aspectRatio: "original",
+        provider: "ChatGPT (manual import)",
+        model: "Downloaded image",
+        imageSize: `${file.type || "image"} · ${Math.round(file.size / 1024)} KB`,
+        sourceFileName: file.name,
+        folderDate,
+        fileName: `${timeStamp}_chatgpt-image.${extension}`,
+        createdAt: now.getTime(),
+      };
+      await persistGalleryItem(record);
+      setGallery(curr => [record, ...curr].slice(0, 24));
+      setActiveImage(record);
+      setAnimSourceUrl(dataUrl);
+      setAnimError("");
+    } catch (err) {
+      setImageError(err.message || "Could not import this ChatGPT image.");
+    }
   }
 
   async function handleAnimSourceUpload(event) {
@@ -331,8 +420,13 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         API,
         jobUpdate => setAnimStatus(jobUpdate)
       );
-      const videoUrl = `data:${result.mime_type || "video/mp4"};base64,${result.video_data}`;
-      setAnimResult({ ...result, videoUrl });
+      const videoUrl = result.videoBlobUrl || result.videoDataUrl || (result.video_data ? `data:${result.mime_type || "video/mp4"};base64,${result.video_data}` : "");
+      setAnimResult(prev => {
+        if (prev?.videoBlobUrl && prev.videoBlobUrl.startsWith("blob:")) {
+          try { URL.revokeObjectURL(prev.videoBlobUrl); } catch {}
+        }
+        return { ...result, videoUrl };
+      });
     } catch (err) {
       setAnimError(formatApiError(err?.message || err, "AI animation failed."));
     } finally {
@@ -340,14 +434,20 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     }
   }
 
-  function downloadAnimMp4() {
+  async function downloadAnimMp4() {
     if (!animResult?.videoUrl) return;
-    const link = document.createElement("a");
-    link.href = animResult.videoUrl;
-    link.download = `sanatan-ai-motion-${cameraMotion}_${animResult.fps || animFps}fps.mp4`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    const fileName = `${unicodeSafeSlug(motionPrompt.slice(0, 48), "sanatan-ai-motion")}-${cameraMotion}_${animResult.fps || animFps}fps.mp4`;
+    if (animResult.videoDataUrl || (animResult.videoUrl && animResult.videoUrl.startsWith("data:"))) {
+      await exportMediaFile({
+        dataUrl: animResult.videoDataUrl || animResult.videoUrl,
+        fileName,
+        title: "Sanatan AI Animated Clip",
+      });
+      return;
+    }
+    const resp = await fetch(animResult.videoUrl);
+    const blob = await resp.blob();
+    await exportMediaFile({ blob, fileName, title: "Sanatan AI Animated Clip" });
   }
 
   async function removeGalleryItem(id) {
@@ -369,6 +469,27 @@ export default function VisualAnimationStudio({ mediaStatus }) {
 
   return (
     <section className="content visual-studio-page">
+      <div className="form-panel" style={{ marginBottom: 22 }}>
+        <div className="voice-section-title">
+          <Sparkles size={18} />
+          <strong>GENERATE WITH GPT — ChatGPT Web Workspace</strong>
+        </div>
+        <p className="muted-copy">ChatGPT को इस workspace में खोलने का प्रयास करें। अगर browser सुरक्षा के कारण embedded login उपलब्ध न हो, तो Open ChatGPT दबाकर उसी account में login करें।</p>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0" }}>
+          <button className="primary-btn" type="button" onClick={() => window.open("https://chatgpt.com/", "_blank", "noopener,noreferrer")}>Open ChatGPT <span aria-hidden="true">↗</span></button>
+          <label className="secondary-btn" style={{ cursor: "pointer" }}>
+            <Upload size={14} /> IMPORT FROM CHATGPT
+            <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={handleChatGPTImport} style={{ display: "none" }} />
+          </label>
+        </div>
+        <div style={{ border: "1px solid rgba(214,168,75,.28)", borderRadius: 12, padding: 22, background: "linear-gradient(145deg, #17130d, #101114)", textAlign: "center" }}>
+          <div style={{ fontSize: 34, marginBottom: 10 }}>✦</div>
+          <strong style={{ display: "block", fontSize: 18, marginBottom: 8 }}>Your dedicated ChatGPT workspace</strong>
+          <p className="muted-copy" style={{ maxWidth: 620, margin: "0 auto 16px" }}>Secure ChatGPT sign-in opens in its own browser tab. After creating an image, return here and import it directly into your Studio Gallery.</p>
+          <button className="primary-btn" type="button" onClick={() => window.open("https://chatgpt.com/", "_blank", "noopener,noreferrer")}>Continue to ChatGPT <span aria-hidden="true">↗</span></button>
+        </div>
+        <p className="muted-copy" style={{ marginTop: 10 }}>ChatGPT sign-in cannot be embedded inside this web app because ChatGPT blocks third-party frames. This dedicated panel keeps the ChatGPT workflow and image import together in Studio.</p>
+      </div>
       <div className="page-heading">
         <div className="eyebrow"><span /> STANDALONE VISUAL &amp; MOTION ENGINE</div>
         <h1>Visual &amp; <em>Animation Studio.</em></h1>
@@ -378,6 +499,25 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         </p>
       </div>
 
+      {hfTokenStatus?.configured && (
+        <div className="notice" style={{display:"grid",gap:8,marginBottom:12}}>
+          <strong>Hugging Face account rotation · {hfTokenStatus.token_count} accounts</strong>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:7}}>
+            {(hfTokenStatus.tokens || []).map(token => (
+              <div key={token.index} style={{padding:"8px 10px",border:"1px solid var(--border, #444)",borderRadius:10}}>
+                <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
+                  <strong>HF {token.index}</strong>
+                  <small>{token.status === "cooldown" || token.status === "quota_limited" ? "Quota / cooldown" : token.status === "active" ? "Last success" : "Ready / untested"}</small>
+                </div>
+                <small>{token.masked}</small>
+                {token.cooldown_remaining_seconds > 0 && <small> · Retry in {Math.ceil(token.cooldown_remaining_seconds / 60)} min</small>}
+                {token.last_error && <small style={{display:"block",opacity:.75,marginTop:3}}>{token.last_error.slice(0,110)}</small>}
+              </div>
+            ))}
+          </div>
+          <small>Account status is based on recent generation attempts (same tracker as Songs Studio); it is not a live GPU-seconds balance.</small>
+        </div>
+      )}
       {mediaStatus && (
         <div className="voice-status-row">
           <div>
@@ -449,6 +589,19 @@ export default function VisualAnimationStudio({ mediaStatus }) {
               </button>
             ))}
           </div>
+
+          <label className="field-label" htmlFor="vs-test-prompts">TEMP TEST PROMPTS <span>REMOVE AFTER IMAGE QUALITY TESTING</span></label>
+          <select
+            id="vs-test-prompts"
+            className="text-input"
+            value={testPromptChoice}
+            onChange={e => applyTestPrompt(e.target.value)}
+          >
+            <option value="">Choose a ready-made test prompt…</option>
+            {TEMP_TEST_PROMPTS.map(item => (
+              <option key={item.id} value={item.id}>{item.label}</option>
+            ))}
+          </select>
 
           <div className="song-label-row">
             <label htmlFor="vs-prompt">SCENE / ARTWORK PROMPT (HINDI OR ENGLISH)</label>

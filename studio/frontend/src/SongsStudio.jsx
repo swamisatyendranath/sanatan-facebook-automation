@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioLines, BookmarkPlus, Download, History, LoaderCircle, Music2, RefreshCw, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
-import { studioFetch, studioFetchBlobUrl } from "./studioApi.js";
+import {
+  exportMediaFile,
+  formatApiError,
+  mediaFileStamp,
+  safeParseJson,
+  studioFetch,
+  studioFetchBlobUrl,
+  unicodeSafeSlug,
+} from "./studioApi.js";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
@@ -182,8 +190,8 @@ export default function SongsStudio() {
     setProvider(current => ({ ...current, checking: true }));
     try {
       const response = await studioFetch(API + "/api/songs/status");
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Could not check music engine.");
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(formatApiError(data, "Could not check music engine."));
       const engines = Array.isArray(data.engines) && data.engines.length ? data.engines : DEFAULT_ENGINES;
       setProvider({ ...data, engines, checking: false });
       setForm(current => {
@@ -208,7 +216,7 @@ export default function SongsStudio() {
     try {
       const response = await studioFetch(API + "/api/songs/voice-presets");
       if (!response.ok) return;
-      const data = await response.json();
+      const data = await safeParseJson(response);
       if (Array.isArray(data.builtin) && data.builtin.length) {
         setBuiltinVoices(data.builtin);
       }
@@ -354,8 +362,8 @@ export default function SongsStudio() {
           filename: form.ref_audio_name || "singer.mp3",
         }),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Could not save singer voice preset.");
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(formatApiError(data, "Could not save singer voice preset."));
       if (Array.isArray(data.saved)) setSavedVoices(data.saved);
       if (Array.isArray(data.builtin) && data.builtin.length) setBuiltinVoices(data.builtin);
       if (data.preset?.id) {
@@ -385,8 +393,8 @@ export default function SongsStudio() {
       const response = await studioFetch(API + "/api/songs/voice-presets/" + encodeURIComponent(presetId), {
         method: "DELETE",
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Could not delete saved voice preset.");
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(formatApiError(data, "Could not delete saved voice preset."));
       if (Array.isArray(data.saved)) setSavedVoices(data.saved);
       setForm(current => ({
         ...current,
@@ -441,16 +449,34 @@ export default function SongsStudio() {
           duration_seconds: resolvedDurationPayload,
         }),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Song generation could not start.");
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(formatApiError(data, "Song generation could not start."));
       setJob(data);
       let attempts = 0;
+      let transientErrors = 0;
+      const MAX_POLL_RETRIES = 4;
       while (pollRef.current && attempts < 450) {
         await new Promise(resolve => window.setTimeout(resolve, 2000));
         if (!pollRef.current) break;
-        const statusResponse = await studioFetch(API + "/api/songs/jobs/" + encodeURIComponent(data.job_id));
-        const status = await statusResponse.json();
-        if (!statusResponse.ok) throw new Error(status.detail || "Could not check generation progress.");
+        let statusResponse;
+        try {
+          statusResponse = await studioFetch(API + "/api/songs/jobs/" + encodeURIComponent(data.job_id));
+        } catch (netErr) {
+          transientErrors += 1;
+          if (transientErrors > MAX_POLL_RETRIES) {
+            throw new Error(netErr?.message || "Lost connection while polling song status.");
+          }
+          continue;
+        }
+        const status = await safeParseJson(statusResponse);
+        if (!statusResponse.ok) {
+          if ((statusResponse.status >= 500 || statusResponse.status === 429) && transientErrors < MAX_POLL_RETRIES) {
+            transientErrors += 1;
+            continue;
+          }
+          throw new Error(formatApiError(status, "Could not check generation progress."));
+        }
+        transientErrors = 0;
         setJob(current => ({ ...current, ...status }));
         if (status.status === "succeeded" && status.audio_url) {
           const { url, mimeType } = await studioFetchBlobUrl(API + status.audio_url);
@@ -463,7 +489,7 @@ export default function SongsStudio() {
           setAudioUrl(url);
           const engineObj = (provider.engines || DEFAULT_ENGINES).find(item => item.id === (status.engine || form.engine));
           const trackTitle = form.title.trim() || "Devotional Song";
-          const downloadName = `${fileSlug(form.title || form.caption || form.lyrics)}_${form.language || "audio"}_${fileStamp()}.${finalFmt}`;
+          const downloadName = `${unicodeSafeSlug(form.title || form.caption || form.lyrics, "sanatan-song")}_${form.language || "audio"}_${mediaFileStamp()}.${finalFmt}`;
           setTracks(prev => [
             {
               id: data.job_id,
@@ -809,6 +835,7 @@ export default function SongsStudio() {
           <select value={form.audio_format} onChange={e => setForm({ ...form, audio_format: e.target.value })}>
             <option value="mp3">MP3</option>
             <option value="wav">WAV (lossless)</option>
+            <option value="flac">FLAC (lossless)</option>
           </select>
         </label>
         <label>AI Music Engine
@@ -822,11 +849,11 @@ export default function SongsStudio() {
         </label>
       </div>
 
-      <button className="primary-btn voice-generate" type="submit" disabled={busy || !provider.reachable}>
+      <button className="primary-btn voice-generate" type="submit" disabled={busy || (!provider.checking && !provider.reachable)}>
         <Music2 size={16} />{busy ? "Generating your song…" : "Generate devotional song"}
       </button>
 
-      {!provider.reachable && (
+      {!provider.checking && !provider.reachable && (
         <div className="service-warning" role="status">
           <strong>Song engine needs reconnection.</strong><br />
           {provider.message || "The in-app music engines are not connected yet."}<br />
@@ -862,9 +889,21 @@ export default function SongsStudio() {
         <div className="plan-block">
           <label>YOUR GENERATED SONG</label>
           <audio controls src={audioUrl} style={{ width: "100%" }} />
-          <a className="secondary-btn" href={audioUrl} download={`${fileSlug(form.title || form.caption || form.lyrics)}_${form.language || "audio"}_${fileStamp()}.${resultFormat}`}>
+          <button
+            className="secondary-btn"
+            type="button"
+            onClick={async () => {
+              const resp = await fetch(audioUrl);
+              const blob = await resp.blob();
+              await exportMediaFile({
+                blob,
+                fileName: `${unicodeSafeSlug(form.title || form.caption || form.lyrics, "sanatan-song")}_${form.language || "audio"}_${mediaFileStamp()}.${resultFormat}`,
+                title: form.title || "Devotional Song",
+              });
+            }}
+          >
             <Download size={14} /> Download {resultFormat.toUpperCase()}
-          </a>
+          </button>
         </div>
       )}
 
@@ -879,9 +918,17 @@ export default function SongsStudio() {
                   <span>{track.engineLabel} · {formatDurationLabel(track.duration_seconds)} · {track.format.toUpperCase()} · {track.createdAt}</span>
                 </div>
                 <audio controls src={track.audioUrl} style={{ width: "100%" }} />
-                <a className="secondary-btn" href={track.audioUrl} download={track.downloadName}>
+                <button
+                  className="secondary-btn"
+                  type="button"
+                  onClick={async () => {
+                    const resp = await fetch(track.audioUrl);
+                    const blob = await resp.blob();
+                    await exportMediaFile({ blob, fileName: track.downloadName, title: track.title });
+                  }}
+                >
                   <Download size={13} /> Download {track.format.toUpperCase()}
-                </a>
+                </button>
               </div>
             ))}
           </div>
