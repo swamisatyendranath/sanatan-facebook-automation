@@ -167,22 +167,23 @@ class VoiceCloningAndPhase1Tests(unittest.TestCase):
             wf.writeframes(b"\x01\x02" * 24000)  # 1s 24 kHz PCM WAV
         sample_wav = buf.getvalue()
 
-        # 1. Verify exact Boy (3-4 yrs) & Girl (2 yrs) FFmpeg filter strings
+        # 1. Verify exact Boy (3-4 yrs) & Girl (2 yrs) FFmpeg filter strings (moderate pitch + anti-ringing smoothing)
         boy_rb, boy_fb = voice_cloning.build_child_tuning_filter_chains(
             preset_id="hindi_toddler_boy_3_4", age_category="toddler_boy", sample_rate=24000
         )
-        self.assertIn("rubberband=pitch=1.18:formant=1.14", boy_rb)
-        self.assertIn("highpass=f=140", boy_fb)
-        self.assertIn("equalizer=f=3200:width_type=o:width=2:g=3", boy_fb)
-        self.assertIn("asetrate=28320,aresample=24000", boy_fb)
+        self.assertIn("rubberband=pitch=1.11:formant=1.10", boy_rb)
+        self.assertIn("asetrate=26640,aresample=24000,atempo=0.9009", boy_fb)
+        self.assertIn("highpass=f=130,lowpass=f=7200", boy_fb)
+        self.assertIn("equalizer=f=2800:width_type=o:width=2:g=2", boy_fb)
+        self.assertIn("equalizer=f=4500:width_type=o:width=1.5:g=-3", boy_fb)
 
         girl_rb, girl_fb = voice_cloning.build_child_tuning_filter_chains(
             preset_id="hindi_toddler_girl_2", age_category="toddler_girl", sample_rate=24000
         )
-        self.assertIn("rubberband=pitch=1.26:formant=1.20", girl_rb)
-        self.assertIn("highpass=f=160", girl_fb)
-        self.assertIn("equalizer=f=3600:width_type=o:width=2:g=4", girl_fb)
-        self.assertIn("asetrate=30240,aresample=24000", girl_fb)
+        self.assertIn("rubberband=pitch=1.16:formant=1.14", girl_rb)
+        self.assertIn("asetrate=27840,aresample=24000,atempo=0.8621", girl_fb)
+        self.assertIn("highpass=f=130,lowpass=f=7200", girl_fb)
+        self.assertIn("equalizer=f=4500:width_type=o:width=1.5:g=-3", girl_fb)
 
         # 2. Verify automatic fallback when librubberband is missing from FFmpeg
         recorded_filters: list[str] = []
@@ -229,7 +230,7 @@ class VoiceCloningAndPhase1Tests(unittest.TestCase):
             )
         self.assertEqual(mode2, "ffmpeg-fallback")
         self.assertEqual(len(rubberband_attempts), 2)
-        self.assertTrue(rubberband_attempts[0].startswith("rubberband=pitch=1.26:formant=1.20"))
+        self.assertTrue(rubberband_attempts[0].startswith("rubberband=pitch=1.16:formant=1.14"))
         self.assertEqual(rubberband_attempts[1], girl_fb)
         self.assertEqual(tuned2, sample_wav)
 

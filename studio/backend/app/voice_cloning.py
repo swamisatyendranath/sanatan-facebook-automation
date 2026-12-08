@@ -352,13 +352,13 @@ def _read_wav_sample_rate(wav_bytes: bytes, default_rate: int = 24000) -> int:
     return default_rate
 
 
-def _child_tuning_profile(preset_id: str, age_category: str = "") -> tuple[float, float, int, int, int] | None:
-    """Return (pitch_factor, formant_factor, highpass_hz, eq_freq_hz, eq_gain_db) for a toddler profile."""
+def _child_tuning_profile(preset_id: str, age_category: str = "") -> tuple[float, float] | None:
+    """Return moderate (pitch_factor, formant_factor) for a toddler fallback profile without phasing."""
     token = f"{preset_id} {age_category}".lower()
     if "girl_2" in token or "2yr" in token or "toddler_girl" in token or "baby_girl" in token:
-        return (1.26, 1.20, 160, 3600, 4)
+        return (1.16, 1.14)
     if "boy" in token or "toddler" in token or "child" in token:
-        return (1.18, 1.14, 140, 3200, 3)
+        return (1.11, 1.10)
     return None
 
 
@@ -368,16 +368,21 @@ def build_child_tuning_filter_chains(
     age_category: str = "",
     sample_rate: int = 24000,
 ) -> tuple[str, str]:
-    """Return (rubberband_filter_chain, standard_ffmpeg_fallback_chain)."""
+    """Return (rubberband_filter_chain, standard_ffmpeg_fallback_chain) with warmth/anti-ringing smoothing."""
     params = _child_tuning_profile(preset_id, age_category)
     if params is None:
         return ("", "")
-    pitch, formant, highpass_hz, eq_freq, eq_gain = params
-    eq_chain = f"highpass=f={highpass_hz},equalizer=f={eq_freq}:width_type=o:width=2:g={eq_gain}"
-    rubberband_chain = f"rubberband=pitch={pitch:.2f}:formant={formant:.2f},{eq_chain}"
+    pitch, formant = params
+    warmth_smooth_chain = (
+        "highpass=f=130,"
+        "lowpass=f=7200,"
+        "equalizer=f=2800:width_type=o:width=2:g=2,"
+        "equalizer=f=4500:width_type=o:width=1.5:g=-3"
+    )
+    rubberband_chain = f"rubberband=pitch={pitch:.2f}:formant={formant:.2f},{warmth_smooth_chain}"
     shifted_rate = max(8000, int(round(sample_rate * pitch)))
-    atempo_val = round(1.0 / pitch, 6)
-    fallback_chain = f"asetrate={shifted_rate},aresample={sample_rate},atempo={atempo_val:.6f},{eq_chain}"
+    atempo_val = round(1.0 / pitch, 4)
+    fallback_chain = f"asetrate={shifted_rate},aresample={sample_rate},atempo={atempo_val:.4f},{warmth_smooth_chain}"
     return (rubberband_chain, fallback_chain)
 
 
