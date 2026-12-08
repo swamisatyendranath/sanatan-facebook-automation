@@ -427,7 +427,7 @@ export default function VoiceoverStudio() {
         English:"Welcome to Sanatan Decoded. Let us explore a timeless story with clarity, warmth and understanding.",
         Hinglish:"Namaskar. Aaj hum Sanatan parampara ke ek rochak aur gyaanvardhak vishay ko samjhenge."
       };
-      const response=await studioFetch(API+(voiceProvider==="nvidia"?"/api/voiceover/nvidia":"/api/voiceover/gemini"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(voiceProvider==="nvidia"?{text:samples[language]||samples.Hindi,language,voice}:{text:samples[language]||samples.Hindi,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
+      const response=await studioFetch(API+(voiceProvider==="nvidia"?"/api/voiceover/nvidia":"/api/voiceover/gemini"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(voiceProvider==="nvidia"?{text:samples[language]||samples.Hindi,language,voice}:{text:samples[language]||samples.Hindi,language,voice:voicePersona==="baby_boy"?"Puck":(voicePersona==="baby_girl"||voicePersona==="child"?"Leda":voice),voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
       const data=await response.json();
       if(!response.ok)throw new Error(data.detail||"Could not preview this voice.");
       if(!data.audio_data)throw new Error("Voice preview returned no audio.");
@@ -462,7 +462,7 @@ export default function VoiceoverStudio() {
         else if(nvidiaReferenceFile)form.append("audio_prompt",nvidiaReferenceFile,nvidiaReferenceFile.name||"reference.wav");
         response=await studioFetch(API+"/api/voiceover/nvidia/zeroshot",{method:"POST",body:form});
       }else{
-        response=await studioFetch(API+(voiceProvider==="nvidia"?"/api/voiceover/nvidia":"/api/voiceover/gemini"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(voiceProvider==="nvidia"?{text:textValue,language,voice}:{text:textValue,language,voice,voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
+        response=await studioFetch(API+(voiceProvider==="nvidia"?"/api/voiceover/nvidia":"/api/voiceover/gemini"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(voiceProvider==="nvidia"?{text:textValue,language,voice}:{text:textValue,language,voice:voicePersona==="baby_boy"?"Puck":(voicePersona==="baby_girl"||voicePersona==="child"?"Leda":voice),voice_persona:voicePersona,delivery_style:delivery,pace,emotion,accent})});
       }
       const data=await response.json();
       if(!response.ok) throw new Error(data.detail||"Voice generation failed.");
