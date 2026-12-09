@@ -12,13 +12,9 @@ import {
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
 const DEFAULT_ENGINES = [
-  { id: "acestep-v15", label: "ACE-Step 1.5 Turbo (Hindi & Sanskrit Vocals)", reachable: true, supports_vocals: true },
-  { id: "ai4bharat-indic", label: "Indian AI4Bharat (IndicF5 + Indic-Parler-TTS)", reachable: true, supports_vocals: true },
-  { id: "native-hindi-ai", label: "Native Hindi + AI Music (Hindi Vocal + AI Instrumental)", reachable: true, supports_vocals: true },
-  { id: "acestep-v1", label: "ACE-Step v1 (Fast MP3 Vocals & Arrangement)", reachable: true, supports_vocals: true },
+  { id: "acestep-v15", label: "ACE-Step 1.5 Melodic Bhajan (Hindi & Sanskrit Singing)", reachable: true, supports_vocals: true },
+  { id: "acestep-v1", label: "ACE-Step v1 (Classical Singing + Cover Reference)", reachable: true, supports_vocals: true },
   { id: "diffrhythm", label: "DiffRhythm 2 (Full-Arrangement Vocals)", reachable: true, supports_vocals: true },
-  { id: "musicgen-instrumental", label: "MusicGen / Instrumental (Bansuri, Tabla, Sitar)", reachable: true, supports_vocals: false },
-  { id: "local-bhajan-synth", label: "Unlimited Offline Bhajan Engine (No Quota)", reachable: true, supports_vocals: true },
 ];
 
 const DURATION_OPTIONS = [
@@ -82,7 +78,7 @@ const SANATAN_PRESETS = [
     music_style: "Soft meditation with bansuri and tanpura",
     language: "hi",
     duration_seconds: 180,
-    engine: "musicgen-instrumental",
+    engine: "acestep-v15",
     sampleLyrics: "[Instrumental]",
   },
   {
@@ -737,7 +733,7 @@ export default function SongsStudio() {
               }));
             }}
           >
-            <option value="">Auto (Hindi Vocal Pronunciation Guide)</option>
+            <option value="">Auto (Pure ACE-Step Melodic Singer)</option>
             {savedVoices.length > 0 && (
               <optgroup label="My Saved Indian Voices">
                 {savedVoices.map(preset => (
@@ -985,7 +981,7 @@ export default function SongsStudio() {
       )}
 
       <p className="service-warning">
-        <ShieldCheck size={13} /> Long tracks (&gt;2 min) are generated in consistent stanza chunks with automatic Space/token failover and stitched with smooth crossfades. Listen before publishing.
+        <ShieldCheck size={13} /> Devotional lyrics are automatically normalized for Hindi &amp; Sanskrit classical singing, and long tracks (&gt;3 min) chain sequential stanza chunks using reference continuity across 5 rotating HF tokens. Listen before publishing.
       </p>
     </form>
   </section>;
