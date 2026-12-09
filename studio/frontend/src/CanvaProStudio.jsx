@@ -14,7 +14,7 @@ import {
   Unplug,
   X,
 } from "lucide-react";
-import { formatApiError, studioFetch } from "./studioApi.js";
+import { formatApiError, getStudioAccessToken, studioFetch } from "./studioApi.js";
 
 export const CANVA_DESIGN_PRESETS = [
   { id: "thumbnail", label: "Thumbnail 1280×720" },
@@ -22,14 +22,65 @@ export const CANVA_DESIGN_PRESETS = [
   { id: "shorts", label: "Shorts 1080×1920" },
 ];
 
-export function buildCanvaLoginUrl(apiBase) {
+export function buildCanvaLoginUrl(apiBase, scopeMode = "") {
   const base = String(apiBase || "").replace(/\/+$/, "");
   const origin = typeof window !== "undefined" ? window.location.origin : "https://swamisatyendranath.github.io";
   const returnTo =
     typeof window !== "undefined"
       ? `${window.location.origin}${window.location.pathname || "/sanatan-facebook-automation/"}`
       : "https://swamisatyendranath.github.io/sanatan-facebook-automation/";
-  return `${base}/api/canva/auth/login?origin=${encodeURIComponent(origin)}&return_to=${encodeURIComponent(returnTo)}`;
+  const params = new URLSearchParams({ origin, return_to: returnTo });
+  if (scopeMode) params.set("scope", scopeMode);
+  return `${base}/api/canva/auth/login?${params.toString()}`;
+}
+
+export function consumeCanvaCallbackParams() {
+  if (typeof window === "undefined") {
+    return { canvaConnectedParam: false, canvaErrorParam: "" };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const canvaConnectedParam = params.get("canva_connected") === "true";
+  const canvaErrorParam = String(params.get("canva_error") || "").trim();
+  if (canvaConnectedParam || canvaErrorParam) {
+    params.delete("canva_connected");
+    params.delete("canva_error");
+    const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+    window.history.replaceState({}, "", nextUrl);
+  }
+  return { canvaConnectedParam, canvaErrorParam };
+}
+
+export async function fetchCanvaStatusWithAuth(apiBase) {
+  const base = String(apiBase || "").replace(/\/+$/, "");
+  const token = await getStudioAccessToken();
+  const headers = token ? { "X-Studio-Access-Token": token } : {};
+  const res = await studioFetch(`${base}/api/canva/status`, { headers });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 || res.status === 503) {
+    return {
+      ok: false,
+      status: res.status,
+      authRequired: true,
+      data: { configured: true, connected: false, profile_name: "" },
+      error: data.detail || "Enter your Private Studio Access Key in Settings to load Canva Pro connection status.",
+    };
+  }
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      authRequired: false,
+      data: { configured: true, connected: false, profile_name: "" },
+      error: data.detail || `Canva status check failed (HTTP ${res.status}).`,
+    };
+  }
+  return {
+    ok: true,
+    status: res.status,
+    authRequired: false,
+    data,
+    error: String(data?.error || "").trim(),
+  };
 }
 
 async function blobToDataUrl(blob) {
@@ -268,7 +319,12 @@ export function CanvaProBar({
       {canvaError && (
         <div className="notice" style={{ marginTop: 8, marginBottom: 0 }}>
           <AlertCircle size={15} />
-          <span>{canvaError}</span>
+          <span style={{ flex: 1 }}>{canvaError}</span>
+          {/scope/i.test(canvaError) && !connected && (
+            <a className="text-copy-btn" href={buildCanvaLoginUrl(apiBase, "core")}>
+              Retry Core Scopes
+            </a>
+          )}
         </div>
       )}
     </div>

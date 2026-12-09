@@ -153,7 +153,7 @@ async function main() {
 
   const synced = [];
   for (const key of SECRET_KEYS) {
-    const val = (envMap[key] || "").trim();
+    const val = String(envMap[key] || "").replace(/[\r\n]+/g, "").trim();
     if (!val) continue;
     await cfApi(cfToken, `/accounts/${accountId}/workers/scripts/${cfg.name}/secrets`, {
       method: "PUT",
