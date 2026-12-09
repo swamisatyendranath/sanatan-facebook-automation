@@ -57,13 +57,13 @@ async function loadMergedHealth(env: Env): Promise<Record<string, TokenHealth>> 
   const merged: Record<string, TokenHealth> = {};
 
   for (const [id, st] of Object.entries(persisted || {})) {
-    if (st && Number(st.cooldownUntil || 0) > now) {
+    if (st && Number(st.cooldownUntil || 0) > now && isQuotaOrRateLimitError(502, st.lastError || "")) {
       merged[id] = st;
     }
   }
   for (const [tok, st] of TOKEN_HEALTH.entries()) {
     const id = tokenKeyId(tok);
-    if (st.cooldownUntil > (merged[id]?.cooldownUntil || 0)) {
+    if (st.cooldownUntil > (merged[id]?.cooldownUntil || 0) && isQuotaOrRateLimitError(502, st.lastError || "")) {
       merged[id] = st;
     }
   }
@@ -298,7 +298,8 @@ export async function waitGradioCallResult(
     const errMatch = text.match(/event:\s*error\s*\ndata:\s*(.+)/);
     if (errMatch) {
       const errMsg = errMatch[1].slice(0, 260);
-      throw new HfCallError(errMsg, 429, isQuotaOrRateLimitError(429, errMsg));
+      const isQuota = isQuotaOrRateLimitError(502, errMsg);
+      throw new HfCallError(errMsg, isQuota ? 429 : 502, isQuota);
     }
     const okMatch = text.match(/event:\s*complete\s*\ndata:\s*(.+)/);
     if (!okMatch) {
