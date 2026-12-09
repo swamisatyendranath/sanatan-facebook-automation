@@ -1,9 +1,0 @@
-{
-  "date": "2026-12-08",
-  "slot": "panchang",
-  "title": "मार्गशीर्ष अमावस्या: दैनिक पंचांग एवं आध्यात्मिक संदेश | 8 दिसम्बर 2026",
-  "model": "gemini-2.5-flash-preview-tts",
-  "voice": "Charon",
-  "audio": "generated/2026-12-08-panchang-voice.wav",
-  "duration_seconds": 52.89
-}
