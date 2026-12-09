@@ -769,7 +769,20 @@ export async function handleVoiceRoutes(
 
   if (path === "/api/voiceover/gemini" && method === "POST") {
     const body = (await request.json()) as Record<string, unknown>;
-    return jsonResponse(await generateGeminiVoiceoverPayload(env, ctx, body), 200, request, env);
+    const vp = String(body.voice_preset || "").trim().toLowerCase();
+    const mapped: Record<string, unknown> = { ...body };
+    if (vp === "male_hindi" && !mapped.voice) mapped.voice = "Charon";
+    else if (vp === "female_hindi" && !mapped.voice) mapped.voice = "Aoede";
+    else if (vp === "toddler_boy" && !mapped.preset_id) {
+      mapped.preset_id = "hindi_toddler_boy_3_4";
+      mapped.toddler_articulation = true;
+    } else if (vp === "toddler_girl" && !mapped.preset_id) {
+      mapped.preset_id = "hindi_toddler_girl_2";
+      mapped.toddler_articulation = true;
+    }
+    const projectId = mapped.project_id ? String(mapped.project_id).trim() : undefined;
+    const projectTitle = mapped.project_title ? String(mapped.project_title).trim() : undefined;
+    return jsonResponse(await generateGeminiVoiceoverPayload(env, ctx, mapped, projectId, projectTitle), 200, request, env);
   }
 
   const projVoiceMatch = path.match(/^\/api\/projects\/([^/]+)\/voiceover$/);

@@ -42,6 +42,7 @@ const initialForm = {
 const IMAGE_DB = "sanatan-studio-media";
 const IMAGE_STORE = "scene-images";
 const AUDIO_STORE = "voiceovers";
+const SCENE_AUDIO_STORE = "scene-audio";
 const VIDEO_STORE = "scene-videos";
 const SOUND_STORE = "sound-effects";
 const SOUND_LIBRARY_STORE = "sound-library";
@@ -53,10 +54,11 @@ function downloadStamp() {
 }
 function openMediaDB() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(IMAGE_DB, 5);
+    const request = indexedDB.open(IMAGE_DB, 6);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(IMAGE_STORE)) request.result.createObjectStore(IMAGE_STORE, { keyPath: "key" });
       if (!request.result.objectStoreNames.contains(AUDIO_STORE)) request.result.createObjectStore(AUDIO_STORE, { keyPath: "projectId" });
+      if (!request.result.objectStoreNames.contains(SCENE_AUDIO_STORE)) request.result.createObjectStore(SCENE_AUDIO_STORE, { keyPath: "key" });
       if (!request.result.objectStoreNames.contains(VIDEO_STORE)) request.result.createObjectStore(VIDEO_STORE, { keyPath: "key" });
       if (!request.result.objectStoreNames.contains(SOUND_STORE)) request.result.createObjectStore(SOUND_STORE, { keyPath: "projectId" });
       if (!request.result.objectStoreNames.contains(SOUND_LIBRARY_STORE)) request.result.createObjectStore(SOUND_LIBRARY_STORE, { keyPath: "id" });
@@ -64,6 +66,25 @@ function openMediaDB() {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+}
+async function saveSceneAudio(projectId, sceneNumber, dataUrl, metadata = {}) {
+  const db = await openMediaDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(SCENE_AUDIO_STORE, "readwrite");
+    tx.objectStore(SCENE_AUDIO_STORE).put({ key: projectId + ":" + sceneNumber, projectId, sceneNumber, dataUrl, metadata });
+    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+async function loadProjectSceneAudios(projectId) {
+  const db = await openMediaDB();
+  const rows = await new Promise((resolve, reject) => {
+    const req = db.transaction(SCENE_AUDIO_STORE, "readonly").objectStore(SCENE_AUDIO_STORE).getAll();
+    req.onsuccess = () => resolve(req.result.filter(row => row.projectId === projectId));
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return Object.fromEntries(rows.map(row => [String(row.sceneNumber), row]));
 }
 async function saveSceneImage(projectId, sceneNumber, dataUrl) {
   const db = await openMediaDB();
@@ -159,7 +180,7 @@ async function saveLibrarySoundsToDB(effects) {
 async function clearAllStudioMedia() {
   const db = await openMediaDB();
   await new Promise((resolve, reject) => {
-    const stores = [IMAGE_STORE, AUDIO_STORE, VIDEO_STORE, SOUND_STORE, SOUND_LIBRARY_STORE].filter(name => db.objectStoreNames.contains(name));
+    const stores = [IMAGE_STORE, AUDIO_STORE, SCENE_AUDIO_STORE, VIDEO_STORE, SOUND_STORE, SOUND_LIBRARY_STORE].filter(name => db.objectStoreNames.contains(name));
     const tx = db.transaction(stores, "readwrite");
     stores.forEach(name => tx.objectStore(name).clear());
     tx.oncomplete = resolve;
@@ -183,7 +204,18 @@ function App() {
   const [planError, setPlanError] = useState("");
   const [copiedPrompt, setCopiedPrompt] = useState("");
   const [sceneImages, setSceneImages] = useState({});
+  const [sceneAudios, setSceneAudios] = useState({});
+  const [sceneAudioBusy, setSceneAudioBusy] = useState("");
   const [animatedClips, setAnimatedClips] = useState({});
+  const [storyPrompt, setStoryPrompt] = useState("");
+  const [storySceneCount, setStorySceneCount] = useState(5);
+  const [storyVisualStyle, setStoryVisualStyle] = useState("photorealistic_mythology");
+  const [storyFormat, setStoryFormat] = useState("reel");
+  const [storyVoicePreset, setStoryVoicePreset] = useState("male_hindi");
+  const [storyBusy, setStoryBusy] = useState(false);
+  const [storyError, setStoryError] = useState("");
+  const [allScenesBatchBusy, setAllScenesBatchBusy] = useState(false);
+  const [allScenesBatchStatus, setAllScenesBatchStatus] = useState("");
   const [animationBusy, setAnimationBusy] = useState("");
   const [animationStatusText, setAnimationStatusText] = useState("");
   const [animationError, setAnimationError] = useState("");
@@ -432,6 +464,7 @@ function App() {
     setPlanDirty(false);
     setPlanSavedNote("");
     setSceneImages({});
+    setSceneAudios({});
     setAnimatedClips({});
     setAnimationError("");
     setImageError("");
@@ -445,6 +478,7 @@ function App() {
     setRenderError("");
     try {
       setSceneImages(await loadProjectImages(project.id));
+      setSceneAudios(await loadProjectSceneAudios(project.id));
       setAnimatedClips(await loadProjectVideos(project.id));
       setVoiceoverUrl(await loadVoiceover(project.id));
       setSoundEffects(await loadProjectSounds(project.id));
@@ -666,11 +700,120 @@ function App() {
       const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
       setSceneImages(current => ({ ...current, [key]: imageUrl }));
       try { await saveSceneImage(selectedProject.id, key, imageUrl); } catch { setImageError("Image generated, but browser storage is full. Download this image to keep a copy."); }
-      return true;
+      if (driveStatus?.connected) loadDriveStatusAndAssets();
+      return imageUrl;
     } catch (error) {
       setImageError(error.message || "Could not generate this scene image.");
-      return false;
+      return "";
     } finally { setImageBusy(""); }
+  }
+
+  async function generateOnePromptStoryboard(event) {
+    event?.preventDefault();
+    if (!storyPrompt.trim() || storyBusy) return;
+    setStoryBusy(true);
+    setStoryError("");
+    setPlanError("");
+    setImageError("");
+    setAnimationError("");
+    try {
+      const response = await studioFetch(`${API}/api/storyboard/generate-story`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: storyPrompt.trim(),
+          scene_count: Number(storySceneCount) || 5,
+          visual_style: storyVisualStyle,
+          voice_preset: storyVoicePreset,
+          format: storyFormat,
+          language: "Hindi",
+          save_project: true,
+        }),
+      });
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(data.detail || "Could not generate full storyboard.");
+      if (data.project) {
+        setSelectedProject(data.project);
+        setProjects(curr => [data.project, ...curr.filter(p => p.id !== data.project.id)]);
+      }
+      setSelectedPlan(data.plan || { title: data.title, hook: data.hook, full_narration: data.full_narration, scenes: data.scenes });
+      setDefaultSceneStyle(storyVisualStyle);
+      const voiceMap = {
+        male_hindi: "Charon",
+        female_hindi: "Aoede",
+        toddler_boy: "hindi_toddler_boy_3_4",
+        toddler_girl: "hindi_toddler_girl_2",
+      };
+      if (voiceMap[storyVoicePreset]) setProjectVoiceChoice(voiceMap[storyVoicePreset]);
+      setSceneImages({});
+      setSceneAudios({});
+      setAnimatedClips({});
+      setVoiceoverUrl("");
+      setPlanDirty(false);
+    } catch (err) {
+      setStoryError(err.message || "One-Prompt Storyboard generation failed.");
+    } finally {
+      setStoryBusy(false);
+    }
+  }
+
+  async function generateSceneAudio(scene, projectOverride = selectedProject) {
+    const proj = projectOverride || selectedProject;
+    const textVal = String(scene?.dialogue_hindi ?? scene?.narration ?? "").trim();
+    if (!proj || !textVal) return "";
+    const key = String(scene.scene_number);
+    setSceneAudioBusy(key);
+    setVoiceError("");
+    try {
+      const genderPreset =
+        scene.speaker_gender === "female"
+          ? "female_hindi"
+          : scene.speaker_gender === "child"
+            ? (storyVoicePreset.includes("toddler") ? storyVoicePreset : "toddler_boy")
+            : storyVoicePreset;
+      const response = await studioFetch(`${API}/api/voiceover/gemini`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: textVal,
+          language: proj.language || "Hindi",
+          voice_preset: genderPreset,
+          project_id: proj.id,
+          project_title: proj.title,
+          scene_number: scene.scene_number,
+        }),
+      });
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(data.detail || "Scene Hindi audio generation failed.");
+      const dataUrl = `data:${data.mime_type || "audio/wav"};base64,${data.audio_data}`;
+      const meta = { provider: data.provider, model: data.model, voice: data.voice, mimeType: data.mime_type || "audio/wav" };
+      setSceneAudios(curr => ({ ...curr, [key]: { dataUrl, metadata: meta } }));
+      try { await saveSceneAudio(proj.id, key, dataUrl, meta); } catch { /* ignore storage quota */ }
+      if (driveStatus?.connected) loadDriveStatusAndAssets();
+      return dataUrl;
+    } catch (err) {
+      setVoiceError(err.message || "Could not generate scene Hindi audio.");
+      return "";
+    } finally {
+      setSceneAudioBusy("");
+    }
+  }
+
+  async function downloadSceneAudio(scene) {
+    const key = String(scene.scene_number);
+    const rec = sceneAudios[key];
+    if (!rec?.dataUrl) return;
+    const ext = (rec.metadata?.mimeType || "").includes("mpeg") || rec.dataUrl.includes("audio/mpeg") ? "mp3" : "wav";
+    await exportMediaFile({
+      dataUrl: rec.dataUrl,
+      fileName: buildDescriptiveFileName({
+        prefix: "SceneAudio",
+        title: `${selectedProject?.title || "Story"}_Scene${String(scene.scene_number).padStart(2, "0")}`,
+        fallback: `Scene${key}`,
+        ext,
+      }),
+      title: `Scene ${scene.scene_number} Hindi Audio`,
+    });
   }
 
   async function generateAllSceneImages() {
@@ -705,8 +848,10 @@ function App() {
     });
   }
 
-  async function animateScene(scene) {
-    if (!selectedProject || !scene?.animation_prompt || !sceneImages[String(scene.scene_number)]) return;
+  async function animateScene(scene, imagesOverride = null) {
+    const imgSrc = (imagesOverride || sceneImages)[String(scene.scene_number)];
+    const motion = scene?.animation_prompt || scene?.motion_prompt || "subtle cinematic devotional camera push-in";
+    if (!selectedProject || !imgSrc) return "";
     const sceneNumber = String(scene.scene_number);
     setAnimationBusy(sceneNumber);
     setAnimationStatusText("Queueing ZeroGPU animation job...");
@@ -716,8 +861,8 @@ function App() {
       const data = await submitAndPollAnimationJob(
         `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
         {
-          image_data: sceneImages[sceneNumber],
-          motion_prompt: `${scene.animation_prompt}. Preserve exact character face, costume and sacred attributes with smooth natural motion.`,
+          image_data: imgSrc,
+          motion_prompt: `${motion}. Preserve exact character face, costume and sacred attributes with smooth natural motion.`,
           camera_motion: scene.camera_motion || "dolly_push_in",
           video_engine: projectVideoEngine,
           duration_seconds: requestedDur,
@@ -735,11 +880,116 @@ function App() {
       }
       await saveSceneVideo(selectedProject.id, sceneNumber, videoUrl, record.metadata);
       setAnimatedClips(current => ({ ...current, [sceneNumber]: record }));
+      if (driveStatus?.connected) loadDriveStatusAndAssets();
+      return videoUrl;
     } catch (error) {
       setAnimationError(error.message || "The free AI video queue is unavailable. Your still image is safe.");
+      return "";
     } finally {
       setAnimationBusy("");
       setAnimationStatusText("");
+    }
+  }
+
+  async function generateSceneVideoSmart(scene, imagesOverride = null, audiosOverride = null) {
+    if (!selectedProject) return "";
+    const sceneKey = String(scene.scene_number);
+    const imgSrc = (imagesOverride || sceneImages)[sceneKey];
+    if (!imgSrc) {
+      setAnimationError(`Generate Scene ${sceneKey} image first before creating video.`);
+      return "";
+    }
+    if (!scene.has_lip_sync) {
+      return animateScene(scene, imagesOverride);
+    }
+
+    let audioSrc = (audiosOverride || sceneAudios)[sceneKey]?.dataUrl || "";
+    if (!audioSrc) {
+      audioSrc = await generateSceneAudio(scene, selectedProject);
+      if (!audioSrc) {
+        setAnimationError(`Could not generate Hindi audio for Scene ${sceneKey} lip-sync.`);
+        return "";
+      }
+    }
+
+    setAnimationBusy(sceneKey);
+    setAnimationStatusText("Queueing ZeroGPU Lip-Sync job...");
+    setAnimationError("");
+    try {
+      const data = await submitAndPollAnimationJob(
+        `${API}/api/studio/lipsync`,
+        {
+          image_data: imgSrc,
+          audio_data: audioSrc,
+          project_id: selectedProject.id,
+          scene_number: scene.scene_number,
+          seed: 420,
+        },
+        API,
+        jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Lip-syncing...")
+      );
+      const videoUrl = data.videoDataUrl || (data.video_data ? `data:${data.mime_type || "video/mp4"};base64,${data.video_data}` : "");
+      const record = {
+        dataUrl: videoUrl,
+        metadata: {
+          provider: data.provider || "ZeroGPU Lip-Sync",
+          model: data.model || "EchoMimic",
+          duration_seconds: data.duration_seconds || scene.duration_seconds || 5,
+          fps: data.fps || 24,
+          has_lip_sync: true,
+        },
+      };
+      if (data.videoBlobUrl && data.videoBlobUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(data.videoBlobUrl); } catch {}
+      }
+      await saveSceneVideo(selectedProject.id, sceneKey, videoUrl, record.metadata);
+      setAnimatedClips(current => ({ ...current, [sceneKey]: record }));
+      if (driveStatus?.connected) loadDriveStatusAndAssets();
+      return videoUrl;
+    } catch (error) {
+      setAnimationError(error.message || "ZeroGPU Lip-Sync failed. Your image and Hindi audio remain saved.");
+      return "";
+    } finally {
+      setAnimationBusy("");
+      setAnimationStatusText("");
+    }
+  }
+
+  async function generateAllScenesPipeline() {
+    if (!selectedProject || !selectedPlan?.scenes?.length || allScenesBatchBusy) return;
+    setAllScenesBatchBusy(true);
+    setImageError("");
+    setVoiceError("");
+    setAnimationError("");
+    const total = selectedPlan.scenes.length;
+    try {
+      const workingImages = { ...sceneImages };
+      const workingAudios = { ...sceneAudios };
+      for (let i = 0; i < total; i += 1) {
+        const scene = selectedPlan.scenes[i];
+        const key = String(scene.scene_number);
+        if (!workingImages[key]) {
+          setAllScenesBatchStatus(`Scene ${i + 1}/${total}: Generating image…`);
+          const img = await generateSceneImage(scene, workingImages);
+          if (img) workingImages[key] = img;
+        }
+        if (!workingAudios[key]?.dataUrl && (scene.dialogue_hindi || scene.narration)) {
+          setAllScenesBatchStatus(`Scene ${i + 1}/${total}: Generating Hindi voiceover…`);
+          const aud = await generateSceneAudio(scene, selectedProject);
+          if (aud) workingAudios[key] = { dataUrl: aud };
+        }
+        if (workingImages[key] && !animatedClips[key]?.dataUrl) {
+          setAllScenesBatchStatus(
+            `Scene ${i + 1}/${total}: Generating ${scene.has_lip_sync ? "Lip-Sync" : "I2V AI"} video…`
+          );
+          await generateSceneVideoSmart(scene, workingImages, workingAudios);
+        }
+      }
+      if (driveStatus?.connected) await loadDriveStatusAndAssets();
+      setAllScenesBatchStatus(`Completed ${total} scene(s).`);
+      window.setTimeout(() => setAllScenesBatchStatus(""), 4000);
+    } finally {
+      setAllScenesBatchBusy(false);
     }
   }
 
@@ -1129,6 +1379,7 @@ function App() {
 
   const nav = [
     { id: "create", label: "Create video", icon: WandSparkles },
+    { id: "storyboard", label: "Storyboard & Lip-Sync", icon: Clapperboard },
     { id: "projects", label: "My projects", icon: FolderOpen },
     { id: "visuals", label: "Visual & Animation Studio", icon: Sparkles },
     { id: "pipeline", label: "Production pipeline", icon: Layers3 },
@@ -1137,6 +1388,59 @@ function App() {
     { id: "songs", label: "Songs Studio", icon: Music2 },
     { id: "sounds", label: "Sound Effects", icon: AudioLines }
   ];
+
+  function renderOnePromptStoryGenerator() {
+    return (
+      <form className="plan-block one-prompt-story-box" onSubmit={generateOnePromptStoryboard}>
+        <div className="generated-heading" style={{ marginBottom: "8px" }}>
+          <div className="eyebrow"><span/> ONE-PROMPT STORY + LIP-SYNC GENERATOR</div>
+          <h2 style={{ fontSize: "20px", margin: "4px 0 0" }}>Ek Prompt se Poori Storyboard, Hindi Audio &amp; Lip-Sync Video</h2>
+        </div>
+        <textarea
+          className="scene-inline-textarea"
+          rows={3}
+          value={storyPrompt}
+          onChange={e => setStoryPrompt(e.target.value)}
+          placeholder="e.g. भगवान श्रीकृष्ण और सुदामा की मित्रता की भावुक कथा — संवाद और दिव्य दर्शन के साथ..."
+        />
+        <div className="one-prompt-controls">
+          <label className="vs-inline-select">
+            <span>Scenes</span>
+            <select value={storySceneCount} onChange={e => setStorySceneCount(Number(e.target.value))}>
+              {[4, 5, 6, 7, 8].map(n => <option key={n} value={n}>{n} Scenes</option>)}
+            </select>
+          </label>
+          <label className="vs-inline-select">
+            <span>Style</span>
+            <select value={storyVisualStyle} onChange={e => setStoryVisualStyle(e.target.value)}>
+              {IMAGE_STYLE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+            </select>
+          </label>
+          <label className="vs-inline-select">
+            <span>Format</span>
+            <select value={storyFormat} onChange={e => setStoryFormat(e.target.value)}>
+              <option value="reel">9:16 Reel</option>
+              <option value="youtube">16:9 YouTube</option>
+            </select>
+          </label>
+          <label className="vs-inline-select">
+            <span>Voice</span>
+            <select value={storyVoicePreset} onChange={e => setStoryVoicePreset(e.target.value)}>
+              <option value="male_hindi">Male Hindi · Charon / Madhur</option>
+              <option value="female_hindi">Female Hindi · Aoede / Swara</option>
+              <option value="toddler_boy">Toddler Boy · Aarav</option>
+              <option value="toddler_girl">Toddler Girl · Ananya</option>
+            </select>
+          </label>
+          <button className="primary-btn" type="submit" disabled={storyBusy || !storyPrompt.trim()}>
+            {storyBusy ? <LoaderCircle className="spin" size={16}/> : <Sparkles size={16}/>}
+            {storyBusy ? "Generating Storyboard…" : "Generate Full Storyboard"}
+          </button>
+        </div>
+        {storyError && <div className="notice" style={{ marginTop: "10px" }}><AlertCircle size={16}/>{storyError}</div>}
+      </form>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -1150,7 +1454,7 @@ function App() {
         <nav>
           {nav.map(item => {
             const Icon = item.icon;
-            return <button key={item.id} className={`nav-item ${active === item.id ? "active" : ""}`} onClick={() => {setActive(item.id);setSelectedProject(null);setMobileNav(false);}}>
+            return <button key={item.id} className={`nav-item ${active === item.id ? "active" : ""}`} onClick={() => {setActive(item.id); if (item.id !== "storyboard") setSelectedProject(null); setMobileNav(false);}}>
               <Icon size={18}/><span>{item.label}</span>
             </button>;
           })}
@@ -1320,16 +1624,21 @@ function App() {
           </form>
         </section>}
 
-        {active === "projects" && selectedProject && <section className="content">
-          <button className="icon-btn" onClick={() => setSelectedProject(null)} aria-label="Back to projects"><ArrowLeft size={18}/> Back to projects</button>
-          <div className="page-heading"><div className="eyebrow"><span/> PROJECT WORKSPACE</div><h1>{selectedProject.title}</h1><p>Your saved production brief and its next steps.</p></div>
-          <div className="pipeline-list">
-            <div className="pipeline-row"><div className="pipeline-number">✓</div><div className="pipeline-icon"><Clapperboard size={19}/></div><div className="pipeline-text"><strong>Project brief saved</strong><span>{selectedProject.topic}</span></div><span className="draft-status">SAVED</span></div>
-            <div className="pipeline-row"><div className="pipeline-number">02</div><div className="pipeline-icon"><WandSparkles size={19}/></div><div className="pipeline-text"><strong>Script & storyboard</strong><span>{selectedPlan ? "AI script and scene plan saved." : "Generate a script and scene-by-scene production plan."}</span></div><span className={selectedPlan ? "draft-status" : "planned"}>{selectedPlan ? "READY" : "NEXT"}</span></div>
-            <div className="pipeline-row"><div className="pipeline-number">03</div><div className="pipeline-icon"><Image size={19}/></div><div className="pipeline-text"><strong>Scene visuals and animation</strong><span>Prompt preparation comes next. No image or video credits are used here.</span></div><span className="planned">NEXT STAGE</span></div>
-          </div>
-          <div className="plan-actions"><div><strong>Script & storyboard generator</strong><span>Uses your Gemini API key. This step does not generate images or videos.</span></div><button className="primary-btn" onClick={generatePlan} disabled={planBusy}>{planBusy ? <LoaderCircle className="spin" size={17}/> : <Sparkles size={17}/>} {planBusy ? "Writing your plan…" : selectedPlan ? "Regenerate script" : "Generate script & storyboard"}</button></div>
-          {planError && <div className="notice"><AlertCircle size={16}/>{planError}</div>}
+        {(active === "storyboard" || (active === "projects" && selectedProject)) && <section className="content">
+          {selectedProject && active === "projects" && <button className="icon-btn" onClick={() => setSelectedProject(null)} aria-label="Back to projects"><ArrowLeft size={18}/> Back to projects</button>}
+          <div className="page-heading"><div className="eyebrow"><span/> {selectedProject ? "PROJECT STORYBOARD & LIP-SYNC" : "AI STORYBOARD STUDIO"}</div><h1>{selectedProject ? selectedProject.title : "Story & Lip-Sync Studio."}</h1><p>{selectedProject ? "Your saved production brief, scene images, Hindi dialogues, and lip-synced videos." : "Enter a single story prompt to generate scenes, artwork, Hindi voiceovers, and lip-synced videos."}</p></div>
+          {renderOnePromptStoryGenerator()}
+          {selectedProject && (
+            <>
+              <div className="pipeline-list">
+                <div className="pipeline-row"><div className="pipeline-number">✓</div><div className="pipeline-icon"><Clapperboard size={19}/></div><div className="pipeline-text"><strong>Project brief saved</strong><span>{selectedProject.topic}</span></div><span className="draft-status">SAVED</span></div>
+                <div className="pipeline-row"><div className="pipeline-number">02</div><div className="pipeline-icon"><WandSparkles size={19}/></div><div className="pipeline-text"><strong>Script &amp; storyboard</strong><span>{selectedPlan ? "AI script and scene plan saved." : "Generate a script and scene-by-scene production plan."}</span></div><span className={selectedPlan ? "draft-status" : "planned"}>{selectedPlan ? "READY" : "NEXT"}</span></div>
+                <div className="pipeline-row"><div className="pipeline-number">03</div><div className="pipeline-icon"><Image size={19}/></div><div className="pipeline-text"><strong>Scene visuals, Hindi audio &amp; Lip-Sync</strong><span>{driveStatus?.connected ? "Google Drive 5 TB Auto-Save is ON for completed assets." : "Connect Google Drive in Settings for automatic cloud backup."}</span></div><span className="planned">NEXT STAGE</span></div>
+              </div>
+              <div className="plan-actions"><div><strong>Script &amp; storyboard generator</strong><span>Uses your Gemini API key. This step does not generate images or videos.</span></div><button className="primary-btn" onClick={generatePlan} disabled={planBusy}>{planBusy ? <LoaderCircle className="spin" size={17}/> : <Sparkles size={17}/>} {planBusy ? "Writing your plan…" : selectedPlan ? "Regenerate script" : "Generate script & storyboard"}</button></div>
+              {planError && <div className="notice"><AlertCircle size={16}/>{planError}</div>}
+            </>
+          )}
           {selectedPlan && <div className="generated-plan">
             <div className="generated-heading"><div className="eyebrow"><span/> AI PRODUCTION PLAN</div><h2>{selectedPlan.title}</h2></div>
             <div className="plan-block"><label>OPENING HOOK</label><p>{selectedPlan.hook}</p></div>
@@ -1424,7 +1733,11 @@ function App() {
                 {planSaving ? <LoaderCircle className="spin" size={15}/> : <Save size={15}/>}
                 {planSaving ? "Saving edits…" : planDirty ? "Save Storyboard Edits" : "Storyboard Saved"}
               </button>
-              <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || !!imageBusy || characterSheetBusy || imageServiceConfigured === false}>{batchBusy || characterSheetBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy || characterSheetBusy ? "Building character sheets & scenes…" : "Generate character sheets + all scenes"}</button>
+              <button className="primary-btn" type="button" onClick={generateAllScenesPipeline} disabled={allScenesBatchBusy || batchBusy || !!imageBusy || !!animationBusy}>
+                {allScenesBatchBusy ? <LoaderCircle className="spin" size={15}/> : <Sparkles size={15}/>}
+                {allScenesBatchBusy ? (allScenesBatchStatus || "Generating All Scenes…") : "Generate All Scenes (Images + Audio + Video)"}
+              </button>
+              <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || allScenesBatchBusy || !!imageBusy || characterSheetBusy || imageServiceConfigured === false}>{batchBusy || characterSheetBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy || characterSheetBusy ? "Building character sheets & scenes…" : "Generate character sheets + all scenes"}</button>
               {imageServiceConfigured === false && <span className="service-warning">Configure NVIDIA, Gemini, or Cloudflare credentials in Render to enable image generation.</span>}
               <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || (!Object.keys(sceneImages).length && !Object.keys(animatedClips).length)}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
               <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
@@ -1441,10 +1754,64 @@ function App() {
               const sceneKey = String(scene.scene_number);
               const clip = animatedClips[sceneKey];
               const sceneImg = sceneImages[sceneKey];
+              const sceneAud = sceneAudios[sceneKey];
+              const dialogueVal = scene.dialogue_hindi ?? scene.narration ?? "";
               return (
                 <article className="scene-card" key={scene.scene_number}>
-                  <div className="scene-card-top"><strong>SCENE {scene.scene_number}</strong><span>{scene.duration_seconds}s</span></div>
-                  <p className="scene-voice">{scene.narration}</p>
+                  <div className="scene-card-top">
+                    <strong>SCENE {scene.scene_number}{scene.title ? ` · ${scene.title}` : ""}</strong>
+                    <span>{scene.duration_seconds}s · {scene.has_lip_sync ? "LIP-SYNC" : "I2V MOTION"}</span>
+                  </div>
+                  <div className="prompt-label-row">
+                    <label>HINDI DIALOGUE / NARRATION (EDITABLE)</label>
+                    <label className="vs-inline-select" style={{ gap: "6px", cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(scene.has_lip_sync)}
+                        onChange={e => updateSceneField(scene.scene_number, "has_lip_sync", e.target.checked)}
+                      />
+                      <span>Lip-Sync</span>
+                    </label>
+                  </div>
+                  <textarea
+                    className="scene-inline-textarea"
+                    rows={2}
+                    value={dialogueVal}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setSelectedPlan(curr => {
+                        if (!curr?.scenes) return curr;
+                        return {
+                          ...curr,
+                          scenes: curr.scenes.map(sc =>
+                            Number(sc.scene_number) === Number(scene.scene_number)
+                              ? { ...sc, dialogue_hindi: val, narration: val }
+                              : sc
+                          ),
+                        };
+                      });
+                      setPlanDirty(true);
+                    }}
+                  />
+                  <div className="scene-image-actions" style={{ margin: "6px 0" }}>
+                    <button
+                      className="text-copy-btn"
+                      type="button"
+                      onClick={() => generateSceneAudio(scene)}
+                      disabled={!dialogueVal.trim() || sceneAudioBusy === sceneKey}
+                    >
+                      {sceneAudioBusy === sceneKey ? <LoaderCircle className="spin" size={13}/> : <AudioLines size={13}/>}
+                      {sceneAudioBusy === sceneKey ? "Generating Audio…" : sceneAud?.dataUrl ? "Regenerate Hindi Audio" : "Generate Hindi Audio"}
+                    </button>
+                    {sceneAud?.dataUrl && (
+                      <button className="text-copy-btn" type="button" onClick={() => downloadSceneAudio(scene)}>
+                        <Download size={13}/> Audio
+                      </button>
+                    )}
+                  </div>
+                  {sceneAud?.dataUrl && (
+                    <audio className="voiceover-player" controls controlsList="nodownload" preload="metadata" src={sceneAud.dataUrl} style={{ marginBottom: "8px" }}/>
+                  )}
                   {sceneImg && (
                     <>
                       <img className="scene-image-preview" src={sceneImg} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/>
@@ -1460,7 +1827,7 @@ function App() {
                     <div className="scene-ai-video">
                       <video controls controlsList="nodownload" playsInline preload="metadata" src={clip.dataUrl}/>
                       <div className="scene-card-top">
-                        <span>REAL AI VIDEO · {clip.metadata?.model || "WAN 2.2"} · {clip.metadata?.fps || 16} FPS</span>
+                        <span>{clip.metadata?.has_lip_sync ? "AI LIP-SYNC VIDEO" : "REAL AI VIDEO"} · {clip.metadata?.model || "WAN 2.2"} · {clip.metadata?.fps || 24} FPS</span>
                         <button className="text-copy-btn" type="button" onClick={() => downloadAnimatedClip(scene.scene_number)}><Download size={13}/> Download MP4</button>
                       </div>
                       <small>{clip.metadata?.resolution_note || "Included automatically in Render cinematic draft"}</small>
@@ -1511,9 +1878,13 @@ function App() {
                     </label>
                   </div>
 
-                  <button className="secondary-btn scene-generate-btn" type="button" onClick={() => animateScene(scene)} disabled={!sceneImg || !!animationBusy}>
+                  <button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneVideoSmart(scene)} disabled={!sceneImg || !!animationBusy || allScenesBatchBusy}>
                     {animationBusy === sceneKey ? <LoaderCircle className="spin" size={14}/> : <Film size={14}/>}
-                    {animationBusy === sceneKey ? (animationStatusText || "Animating…") : clip ? "Regenerate AI video" : "Animate image with AI"}
+                    {animationBusy === sceneKey
+                      ? (animationStatusText || (scene.has_lip_sync ? "Lip-Syncing…" : "Animating…"))
+                      : clip
+                        ? (scene.has_lip_sync ? "Regenerate Lip-Sync Video" : "Regenerate AI video")
+                        : (scene.has_lip_sync ? "Generate Scene Video (Lip-Sync)" : "Generate Scene Video (Animate)")}
                   </button>
                   <button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>
                     {imageBusy === sceneKey ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>}
