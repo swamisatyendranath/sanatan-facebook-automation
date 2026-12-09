@@ -123,7 +123,7 @@ const QUICK_SONG_TEST_PRESETS = [
     caption:
       "melodic Hindustani classical bhajan singing, Raaga Yaman, soulful harmonium, soft tabla, tanpura drone, expressive Hindi devotional vocals, sustained sur, clear pronunciation",
     lyrics:
-      "[chorus]\nमन मंदिर में ज्योति जगाओ\nप्रेम भाव से प्रभु गुण गाओ\n\n[verse]\nनिर्मल धारा बहती जाए\nहर धड़कन में नाम समाए\nशांति सुधा बरसाने वाले\nभव सागर से पार लगाओ",
+      "[chorus]\nमन मंदिर में ज्योति जगाओ\nप्रेम भाव से प्रभु गुण गाओ\n\n[verse]\nनिर्मल धारा बहती जाए\nभव सागर से पार लगाओ\n[outro]",
   },
   {
     id: "sanskrit-stotram-visarga",
@@ -136,7 +136,7 @@ const QUICK_SONG_TEST_PRESETS = [
     caption:
       "traditional Sanskrit stotram chanting in melodic Indian classical raga, deep resonant temple bells, tanpura, bansuri, clear Sanskrit pronunciation, sustained sur, no spoken narration",
     lyrics:
-      "[chorus]\nनमो देवदेवाय शान्ताय नित्यम्\nप्रसन्नस्वरूपाय दिव्याय सत्यम्\n\n[verse]\nज्ञानप्रकाशं हृदि संनिधत्ते\nसदा भक्तचित्तं शिवं संतनोति",
+      "[chorus]\nनमो देवदेवाय शान्ताय नित्यम्\nप्रसन्नस्वरूपाय दिव्याय सत्यम्\n\n[verse]\nज्ञानप्रकाशं हृदि संनिधत्ते\nसदा भक्तचित्तं शिवं संतनोति\n[outro]",
   },
   {
     id: "energetic-aarti-kirtan",
@@ -149,20 +149,20 @@ const QUICK_SONG_TEST_PRESETS = [
     caption:
       "uplifting traditional Indian temple aarti, rhythmic dholak, manjire, harmonium, energetic devotional group chorus singing, bright festive melody, clear Hindi vocals",
     lyrics:
-      "[chorus]\nजय जय मंगलकारी देवा\nकरते हैं हम निशदिन सेवा\n\n[verse]\nदीप जले मन आँगन सारे\nमिट जाएँ सब तिमिर हमारे\nभक्ति भाव से शीश झुकाएँ\nकृपा दृष्टि सदा बरसाएँ",
+      "[chorus]\nजय जय मंगलकारी देवा\nकरते हैं हम निशदिन सेवा\n\n[verse]\nदीप जले मन आँगन सारे\nकृपा दृष्टि सदा बरसाएँ\n[outro]",
   },
   {
     id: "peaceful-flute-alap",
     label: "4. Peaceful Flute & Alap Meditation (Soft Vocal & Bansuri Test)",
     title: "Bhor Bhayi Morning Meditation",
     language: "hi",
-    duration_seconds: 30,
+    duration_seconds: 35,
     vocal_style: "female",
     music_style: "Soft meditation with bansuri and tanpura",
     caption:
       "serene Indian classical morning bhajan, Raaga Bhairavi, expressive bansuri flute, soft tanpura, gentle tabla, meditative soulful singing, clear Hindi diction",
     lyrics:
-      "[intro]\nओम शान्ति शान्ति शान्ति\n\n[verse]\nभोर भई जब अंबर जागे\nनव प्रकाश किरणें अनुरागे\nअंतरमन में अमृत बरसे\nप्रभु चरणों में प्रीति लागे",
+      "[intro]\nओम शान्ति शान्ति शान्ति\n\n[verse]\nभोर भई जब अंबर जागे\nप्रभु चरणों में प्रीति लागे\n[outro]",
   },
 ];
 
