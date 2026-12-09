@@ -71,7 +71,7 @@ async function deriveAesKey(env: Env): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 }
 
-async function encryptSecret(env: Env, plaintext: string): Promise<string> {
+export async function encryptSecret(env: Env, plaintext: string): Promise<string> {
   if (!plaintext) return "";
   const key = await deriveAesKey(env);
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -80,7 +80,7 @@ async function encryptSecret(env: Env, plaintext: string): Promise<string> {
   return `enc:gcm1:${arrayBufferToBase64(iv)}.${arrayBufferToBase64(cipher)}`;
 }
 
-async function decryptSecret(env: Env, token: string): Promise<string> {
+export async function decryptSecret(env: Env, token: string): Promise<string> {
   if (!token) return "";
   if (!token.startsWith("enc:gcm1:")) {
     throw new Error("Unsupported encrypted token format.");

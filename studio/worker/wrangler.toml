@@ -13,4 +13,5 @@ id = "b59797faa88d4c61a521318122f49b4b"
 [vars]
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
+CANVA_REDIRECT_URI = "https://sanatan-studio-backend.swamisatyendranath.workers.dev/api/canva/auth/callback"
 STUDIO_CORS_ORIGINS = "https://swamisatyendranath.in,https://www.swamisatyendranath.in,https://swamisatyendranath.github.io"
