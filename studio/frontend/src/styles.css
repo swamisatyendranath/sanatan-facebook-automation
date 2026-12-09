@@ -533,3 +533,6 @@
 .canva-design-meta strong{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .canva-design-actions{display:flex;gap:5px;flex-wrap:wrap}
 .canva-design-actions .primary-btn,.canva-design-actions .secondary-btn{padding:4px 8px;font-size:11px}
+.auto-mode-toggle-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
+.auto-plan-summary-badge{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 12px;border-radius:9px;background:#161b14;border:1px solid #35542b;color:#b7f0a6;font-size:12px}
+.auto-plan-summary-badge span{color:#9ec595;font-size:11px}

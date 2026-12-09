@@ -220,9 +220,10 @@ function App() {
   const [sceneAudioBusy, setSceneAudioBusy] = useState("");
   const [animatedClips, setAnimatedClips] = useState({});
   const [storyPrompt, setStoryPrompt] = useState("");
-  const [storySceneCount, setStorySceneCount] = useState(5);
+  const [storyProductionMode, setStoryProductionMode] = useState("shorts");
+  const [storyTargetDuration, setStoryTargetDuration] = useState(45);
+  const [storySceneCount, setStorySceneCount] = useState("auto");
   const [storyVisualStyle, setStoryVisualStyle] = useState("photorealistic_mythology");
-  const [storyFormat, setStoryFormat] = useState("reel");
   const [storyVoicePreset, setStoryVoicePreset] = useState("male_hindi");
   const [storyBusy, setStoryBusy] = useState(false);
   const [storyError, setStoryError] = useState("");
@@ -413,6 +414,7 @@ function App() {
         "";
 
       if (!srcImage) {
+        const isShort = selectedPlan?.aspect_ratio === "9:16" || selectedProject?.format === "reel";
         const thumbPrompt = String(
           selectedPlan?.thumbnail_prompt ||
             selectedPlan?.scenes?.[0]?.visual_prompt ||
@@ -426,7 +428,7 @@ function App() {
           body: JSON.stringify({
             prompt: thumbPrompt,
             style_preset: defaultSceneStyle || "photorealistic_mythology",
-            aspect_ratio: "16:9",
+            aspect_ratio: isShort ? "9:16" : "16:9",
             model_choice: projectImageModel || "auto",
           }),
         });
@@ -448,7 +450,7 @@ function App() {
         apiBase: API,
         imageData: srcImage,
         title: thumbTitle,
-        preset: "thumbnail",
+        preset: selectedPlan?.canva_preset || (selectedProject?.format === "reel" ? "shorts" : "thumbnail"),
         format: "png",
       });
 
@@ -905,7 +907,7 @@ function App() {
         signal: createRequestTimeoutSignal(165_000),
         body: JSON.stringify({
           prompt,
-          aspect_ratio: selectedProject.format === "reel" ? "9:16" : "16:9",
+          aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
           style_preset: scene.style_preset || defaultSceneStyle,
           model_choice: projectImageModel,
           reference_images: referenceImages,
@@ -926,6 +928,38 @@ function App() {
     } finally { setImageBusy(""); }
   }
 
+  function computeAutoClipPlanPreview(mode = storyProductionMode, durationSec = storyTargetDuration, scenesVal = storySceneCount) {
+    const isDoc = mode === "documentary";
+    const dur = Math.max(20, Number(durationSec) || (isDoc ? 240 : 45));
+    const aspect = isDoc ? "16:9 Landscape" : "9:16 Vertical";
+    const dims = isDoc ? "1920×1080" : "1080×1920";
+    let clips;
+    if (String(scenesVal) !== "auto" && Number(scenesVal) >= 3) {
+      clips = Math.round(Number(scenesVal));
+    } else if (!isDoc) {
+      clips = Math.max(5, Math.min(8, Math.round(dur / 7)));
+    } else if (dur <= 150) {
+      clips = Math.max(11, Math.min(14, Math.round(dur / 10)));
+    } else if (dur <= 210) {
+      clips = Math.max(14, Math.min(18, Math.round(dur / 11)));
+    } else if (dur <= 360) {
+      clips = Math.max(22, Math.min(30, Math.round(dur / 10.5)));
+    } else {
+      clips = Math.max(35, Math.min(45, Math.round(dur / 12.5)));
+    }
+    const avgSec = Math.max(4, Math.round((dur / clips) * 10) / 10);
+    const durLabel = dur >= 60 ? `${Math.round((dur / 60) * 10) / 10} min` : `${dur}s`;
+    const prefix = String(scenesVal) === "auto" ? "Auto Plan" : "Custom Plan";
+    const tail = isDoc ? `${durLabel} Documentary · 5 Chapters` : `${durLabel} Shorts · 3–5s Hook First`;
+    return {
+      isDoc,
+      aspectRatio: isDoc ? "16:9" : "9:16",
+      clips,
+      avgSec,
+      badge: `${prefix}: ${aspect} (${dims}) · ~${clips} Clips · ~${avgSec}s/clip (${tail})`,
+    };
+  }
+
   async function generateOnePromptStoryboard(event) {
     event?.preventDefault();
     if (!storyPrompt.trim() || storyBusy) return;
@@ -934,16 +968,21 @@ function App() {
     setPlanError("");
     setImageError("");
     setAnimationError("");
+    const preview = computeAutoClipPlanPreview();
     try {
       const response = await studioFetch(`${API}/api/storyboard/generate-story`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: storyPrompt.trim(),
-          scene_count: Number(storySceneCount) || 5,
+          production_mode: storyProductionMode,
+          scenes: storySceneCount === "auto" ? "auto" : Number(storySceneCount),
+          scene_count: storySceneCount === "auto" ? "auto" : Number(storySceneCount),
+          target_duration_seconds: Number(storyTargetDuration) || (preview.isDoc ? 240 : 45),
           visual_style: storyVisualStyle,
           voice_preset: storyVoicePreset,
-          format: storyFormat,
+          format: preview.isDoc ? "youtube" : "reel",
+          aspect_ratio: preview.aspectRatio,
           language: "Hindi",
           save_project: true,
         }),
@@ -954,8 +993,9 @@ function App() {
         setSelectedProject(data.project);
         setProjects(curr => [data.project, ...curr.filter(p => p.id !== data.project.id)]);
       }
-      setSelectedPlan(data.plan || { title: data.title, hook: data.hook, full_narration: data.full_narration, scenes: data.scenes });
+      setSelectedPlan(data.plan || { title: data.title, hook: data.hook, full_narration: data.full_narration, aspect_ratio: data.aspect_ratio || preview.aspectRatio, auto_plan: data.auto_plan, scenes: data.scenes });
       setDefaultSceneStyle(storyVisualStyle);
+      setCanvaPreset(data.canva_preset || (preview.isDoc ? "thumbnail" : "shorts"));
       const voiceMap = {
         male_hindi: "Charon",
         female_hindi: "Aoede",
@@ -1608,12 +1648,67 @@ function App() {
   ];
 
   function renderOnePromptStoryGenerator() {
+    const planPreview = computeAutoClipPlanPreview();
+    const durationChoices =
+      storyProductionMode === "documentary"
+        ? [
+            { value: 120, label: "2 min (120s)" },
+            { value: 180, label: "3 min (180s)" },
+            { value: 240, label: "4 min (240s)" },
+            { value: 300, label: "5 min (300s)" },
+            { value: 480, label: "8 min (480s)" },
+            { value: 600, label: "10 min (600s)" },
+          ]
+        : [
+            { value: 30, label: "30 seconds" },
+            { value: 45, label: "45 seconds (Optimal)" },
+            { value: 60, label: "60 seconds" },
+            { value: 90, label: "90 seconds" },
+          ];
+
     return (
       <form className="plan-block one-prompt-story-box" onSubmit={generateOnePromptStoryboard}>
         <div className="generated-heading" style={{ marginBottom: "8px" }}>
-          <div className="eyebrow"><span/> ONE-PROMPT STORY + LIP-SYNC GENERATOR</div>
+          <div className="eyebrow"><span/> ONE-PROMPT STORY + AUTO-CLIP + LIP-SYNC GENERATOR</div>
           <h2 style={{ fontSize: "20px", margin: "4px 0 0" }}>Ek Prompt se Poori Storyboard, Hindi Audio &amp; Lip-Sync Video</h2>
         </div>
+        <div className="auto-mode-toggle-row">
+          <button
+            type="button"
+            className={`format-card ${storyProductionMode === "shorts" ? "selected" : ""}`}
+            onClick={() => {
+              setStoryProductionMode("shorts");
+              setStoryTargetDuration(45);
+              setStorySceneCount("auto");
+              setCanvaPreset("shorts");
+            }}
+          >
+            <div className="format-icon"><Smartphone size={18}/></div>
+            <div>
+              <strong>YouTube Shorts / Reels</strong>
+              <small>Locks 9:16 (1080×1920) · 5–8 Fast Clips · 3–5s Hook</small>
+            </div>
+            <span className="radio-dot"></span>
+          </button>
+          <button
+            type="button"
+            className={`format-card ${storyProductionMode === "documentary" ? "selected" : ""}`}
+            onClick={() => {
+              setStoryProductionMode("documentary");
+              setStoryTargetDuration(240);
+              setStorySceneCount("auto");
+              setCanvaPreset("thumbnail");
+            }}
+          >
+            <div className="format-icon"><Youtube size={18}/></div>
+            <div>
+              <strong>Full Documentary</strong>
+              <small>Locks 16:9 (1920×1080) · 12–45 Clips · 5 Story Chapters</small>
+            </div>
+            <span className="radio-dot"></span>
+          </button>
+        </div>
+
         <textarea
           className="scene-inline-textarea"
           rows={3}
@@ -1621,24 +1716,28 @@ function App() {
           onChange={e => setStoryPrompt(e.target.value)}
           placeholder="e.g. भगवान श्रीकृष्ण और सुदामा की मित्रता की भावुक कथा — संवाद और दिव्य दर्शन के साथ..."
         />
+
         <div className="one-prompt-controls">
           <label className="vs-inline-select">
-            <span>Scenes</span>
-            <select value={storySceneCount} onChange={e => setStorySceneCount(Number(e.target.value))}>
-              {[4, 5, 6, 7, 8].map(n => <option key={n} value={n}>{n} Scenes</option>)}
+            <span>Target Duration</span>
+            <select value={storyTargetDuration} onChange={e => setStoryTargetDuration(Number(e.target.value))}>
+              {durationChoices.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+            </select>
+          </label>
+          <label className="vs-inline-select">
+            <span>Scenes / Clips</span>
+            <select
+              value={storySceneCount}
+              onChange={e => setStorySceneCount(e.target.value === "auto" ? "auto" : Number(e.target.value))}
+            >
+              <option value="auto">Auto (Recommended · ~{computeAutoClipPlanPreview(storyProductionMode, storyTargetDuration, "auto").clips} Clips)</option>
+              {[4, 5, 6, 7, 8, 12, 16, 24, 30, 40].map(n => <option key={n} value={n}>{n} Clips (Manual)</option>)}
             </select>
           </label>
           <label className="vs-inline-select">
             <span>Style</span>
             <select value={storyVisualStyle} onChange={e => setStoryVisualStyle(e.target.value)}>
               {IMAGE_STYLE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </select>
-          </label>
-          <label className="vs-inline-select">
-            <span>Format</span>
-            <select value={storyFormat} onChange={e => setStoryFormat(e.target.value)}>
-              <option value="reel">9:16 Reel</option>
-              <option value="youtube">16:9 YouTube</option>
             </select>
           </label>
           <label className="vs-inline-select">
@@ -1652,9 +1751,16 @@ function App() {
           </label>
           <button className="primary-btn" type="submit" disabled={storyBusy || !storyPrompt.trim()}>
             {storyBusy ? <LoaderCircle className="spin" size={16}/> : <Sparkles size={16}/>}
-            {storyBusy ? "Generating Storyboard…" : "Generate Full Storyboard"}
+            {storyBusy ? "Planning Clips…" : "Generate Full Storyboard"}
           </button>
         </div>
+
+        <div className="auto-plan-summary-badge" role="status" aria-live="polite">
+          <Sparkles size={14}/>
+          <strong>{planPreview.badge}</strong>
+          <span>· Speech Pacing ~2.2 Hindi words/s · Locked {planPreview.aspectRatio}</span>
+        </div>
+
         {storyError && <div className="notice" style={{ marginTop: "10px" }}><AlertCircle size={16}/>{storyError}</div>}
       </form>
     );
@@ -2053,8 +2159,11 @@ function App() {
               return (
                 <article className="scene-card" key={scene.scene_number}>
                   <div className="scene-card-top">
-                    <strong>SCENE {scene.scene_number}{scene.title ? ` · ${scene.title}` : ""}</strong>
-                    <span>{scene.duration_seconds}s · {scene.has_lip_sync ? "LIP-SYNC" : "I2V MOTION"}</span>
+                    <div>
+                      <strong>CLIP {scene.scene_number}{scene.title ? ` · ${scene.title}` : ""}</strong>
+                      {scene.chapter && <small style={{ display: "block", color: "#d4af37", fontSize: 11 }}>{scene.chapter}</small>}
+                    </div>
+                    <span>{scene.duration_sec || scene.duration_seconds}s · {scene.aspect_ratio || (selectedProject?.format === "reel" ? "9:16" : "16:9")} · {scene.has_lip_sync ? "LIP-SYNC" : "I2V MOTION"}</span>
                   </div>
                   <div className="prompt-label-row">
                     <label>HINDI DIALOGUE / NARRATION (EDITABLE)</label>
@@ -2334,7 +2443,7 @@ function App() {
                         key: "thumbnail",
                         imageData: sceneImages.thumbnail || sceneImages["1"],
                         title: `${selectedProject?.title || "Sanatan"} · YouTube Thumbnail`,
-                        preset: "thumbnail",
+                        preset: selectedPlan?.canva_preset || (selectedProject?.format === "reel" ? "shorts" : "thumbnail"),
                       })}
                       disabled={!!canvaEditBusyKey}
                     >
