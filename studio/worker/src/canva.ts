@@ -20,7 +20,7 @@ const CANVA_TOKEN_URL = `${CANVA_API_BASE}/oauth/token`;
 const CANVA_REVOKE_URL = `${CANVA_API_BASE}/oauth/revoke`;
 
 const DEFAULT_CANVA_REDIRECT_URI = "https://sanatan-studio-backend.swamisatyendranath.workers.dev/api/canva/auth/callback";
-const DEFAULT_FRONTEND_ORIGIN = "https://swamisatyendranath.in";
+const DEFAULT_FRONTEND_URL = "https://swamisatyendranath.github.io/sanatan-facebook-automation/";
 
 export const CANVA_SCOPES = [
   "asset:read",
@@ -53,7 +53,8 @@ interface CanvaIntegration {
 
 interface CanvaPkceState {
   code_verifier: string;
-  return_origin: string;
+  return_url: string;
+  return_origin?: string;
   redirect_uri: string;
   created_at: number;
 }
@@ -88,22 +89,38 @@ export function resolveCanvaRedirectUri(request: Request, env: Env): string {
   return DEFAULT_CANVA_REDIRECT_URI;
 }
 
-function resolveFrontendReturnOrigin(request: Request, url: URL, env: Env): string {
-  const qOrigin = url.searchParams.get("origin") || "";
-  const allowedQ = isAllowedOriginValue(qOrigin, env);
-  if (allowedQ) return allowedQ;
+function sanitizeReturnUrl(rawUrl: string, env: Env): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const allowedOrigin = isAllowedOriginValue(parsed.origin, env);
+    if (!allowedOrigin) return null;
+    const path = parsed.pathname || "/";
+    return `${allowedOrigin}${path.startsWith("/") ? path : `/${path}`}`;
+  } catch {
+    return null;
+  }
+}
+
+function appendQueryParam(baseUrl: string, key: string, value: string): string {
+  const u = new URL(baseUrl);
+  u.searchParams.set(key, value);
+  return u.toString();
+}
+
+function resolveFrontendReturnUrl(request: Request, url: URL, env: Env): string {
+  const returnTo = sanitizeReturnUrl(url.searchParams.get("return_to") || "", env);
+  if (returnTo) return returnTo;
+
+  const qOrigin = isAllowedOriginValue(url.searchParams.get("origin") || "", env);
+  if (qOrigin) {
+    return qOrigin.includes("github.io") ? `${qOrigin}/sanatan-facebook-automation/` : `${qOrigin}/`;
+  }
 
   const referer = request.headers.get("Referer") || "";
-  if (referer) {
-    try {
-      const refOrigin = new URL(referer).origin;
-      const allowedRef = isAllowedOriginValue(refOrigin, env);
-      if (allowedRef) return allowedRef;
-    } catch {
-      // ignore invalid referer
-    }
-  }
-  return DEFAULT_FRONTEND_ORIGIN;
+  const refUrl = sanitizeReturnUrl(referer, env);
+  if (refUrl) return refUrl;
+
+  return DEFAULT_FRONTEND_URL;
 }
 
 function basicAuthHeader(clientId: string, clientSecret: string): string {
@@ -453,7 +470,7 @@ export async function handleCanvaRoutes(
 
   // 1. OAuth 2.0 PKCE Login Initiation
   if (path === "/api/canva/auth/login" && method === "GET") {
-    const returnOrigin = resolveFrontendReturnOrigin(request, url, env);
+    const returnUrl = resolveFrontendReturnUrl(request, url, env);
     const redirectUri = resolveCanvaRedirectUri(request, env);
     const { clientId } = getCanvaCredentials(env);
 
@@ -462,7 +479,7 @@ export async function handleCanvaRoutes(
         throw new HttpError(503, "Canva Connect OAuth is not configured yet. Set CANVA_CLIENT_ID and CANVA_CLIENT_SECRET in Cloudflare Worker Secrets.");
       }
       return Response.redirect(
-        `${returnOrigin}/?canva_error=${encodeURIComponent("Canva credentials (CANVA_CLIENT_ID / CANVA_CLIENT_SECRET) are not configured on the Worker yet.")}`,
+        appendQueryParam(returnUrl, "canva_error", "Canva credentials (CANVA_CLIENT_ID / CANVA_CLIENT_SECRET) are not configured on the Worker yet."),
         302,
       );
     }
@@ -470,7 +487,7 @@ export async function handleCanvaRoutes(
     const { verifier, challenge, state } = await generatePkcePair();
     const pkceState: CanvaPkceState = {
       code_verifier: verifier,
-      return_origin: returnOrigin,
+      return_url: returnUrl,
       redirect_uri: redirectUri,
       created_at: Date.now(),
     };
@@ -506,28 +523,22 @@ export async function handleCanvaRoutes(
       await env.STUDIO_KV.delete(`${KV_CANVA_PKCE_PREFIX}${state}`);
     }
 
-    const returnOrigin = pkceState?.return_origin || DEFAULT_FRONTEND_ORIGIN;
+    const returnUrl = pkceState?.return_url || (pkceState?.return_origin ? `${pkceState.return_origin}/` : DEFAULT_FRONTEND_URL);
 
     if (errParam) {
-      return Response.redirect(
-        `${returnOrigin}/?canva_error=${encodeURIComponent(errDesc || "Canva authorization cancelled.")}`,
-        302,
-      );
+      return Response.redirect(appendQueryParam(returnUrl, "canva_error", errDesc || "Canva authorization cancelled."), 302);
     }
 
     if (!code || !state || !pkceState?.code_verifier) {
       return Response.redirect(
-        `${returnOrigin}/?canva_error=${encodeURIComponent("Invalid or expired Canva PKCE session. Please click Connect Canva Pro again.")}`,
+        appendQueryParam(returnUrl, "canva_error", "Invalid or expired Canva PKCE session. Please click Connect Canva Pro again."),
         302,
       );
     }
 
     const { clientId, clientSecret } = getCanvaCredentials(env);
     if (!clientId || !clientSecret) {
-      return Response.redirect(
-        `${returnOrigin}/?canva_error=${encodeURIComponent("Canva client credentials missing on backend.")}`,
-        302,
-      );
+      return Response.redirect(appendQueryParam(returnUrl, "canva_error", "Canva client credentials missing on backend."), 302);
     }
 
     const redirectUri = pkceState.redirect_uri || resolveCanvaRedirectUri(request, env);
@@ -547,7 +558,7 @@ export async function handleCanvaRoutes(
 
     if (!tokenResp.ok) {
       const detail = await parseErrorDetail(tokenResp, `Canva token exchange failed (HTTP ${tokenResp.status}).`);
-      return Response.redirect(`${returnOrigin}/?canva_error=${encodeURIComponent(detail)}`, 302);
+      return Response.redirect(appendQueryParam(returnUrl, "canva_error", detail), 302);
     }
 
     const tokenData = (await tokenResp.json()) as {
@@ -558,10 +569,7 @@ export async function handleCanvaRoutes(
     };
 
     if (!tokenData.access_token) {
-      return Response.redirect(
-        `${returnOrigin}/?canva_error=${encodeURIComponent("Canva token exchange did not return an access_token.")}`,
-        302,
-      );
+      return Response.redirect(appendQueryParam(returnUrl, "canva_error", "Canva token exchange did not return an access_token."), 302);
     }
 
     const profile = await fetchCanvaProfile(tokenData.access_token);
@@ -580,7 +588,7 @@ export async function handleCanvaRoutes(
     };
 
     await kvPutJson(env.STUDIO_KV, KV_CANVA_INTEGRATION, record);
-    return Response.redirect(`${returnOrigin}/?canva_connected=true`, 302);
+    return Response.redirect(appendQueryParam(returnUrl, "canva_connected", "true"), 302);
   }
 
   // 3. Status (Auto-refreshes expired token & returns profile name)

@@ -22,12 +22,14 @@ import {
   exportMediaFile,
   formatApiError,
   getStudioAccessToken,
+  mediaFileStamp,
   resizeImageDataUrl,
   safeParseJson,
   setStudioAccessToken,
   studioFetch,
   studioFetchBlobUrl,
   submitAndPollAnimationJob,
+  unicodeSafeSlug,
 } from "./studioApi.js";
 import {
   ArrowLeft, AudioLines, Clapperboard, Cloud, CloudOff, Film, FolderOpen, Image, Layers3,
@@ -2245,7 +2247,9 @@ function App() {
             <div className="plan-block"><label>YOUTUBE TAGS</label><p>{(selectedPlan.youtube_tags || []).join(", ")}</p></div>
             <div className="plan-block"><label>EDITING NOTES</label><ul>{(selectedPlan.editing_notes || []).map((note,index) => <li key={index}>{note}</li>)}</ul></div>
           </div>}
-          <div className="note-card"><Sparkles size={17}/><div><strong>Production settings</strong><p>{selectedProject.language} · {selectedProject.format === "reel" ? "9:16 vertical Reel" : "16:9 YouTube"} · {selectedProject.duration_seconds} seconds · {selectedProject.style}</p></div></div>
+          {selectedProject && (
+            <div className="note-card"><Sparkles size={17}/><div><strong>Production settings</strong><p>{selectedProject.language} · {selectedProject.format === "reel" ? "9:16 vertical Reel" : "16:9 YouTube"} · {selectedProject.duration_seconds} seconds · {selectedProject.style}</p></div></div>
+          )}
         </section>}
 
         {active === "projects" && !selectedProject && <section className="content">

@@ -24,8 +24,12 @@ export const CANVA_DESIGN_PRESETS = [
 
 export function buildCanvaLoginUrl(apiBase) {
   const base = String(apiBase || "").replace(/\/+$/, "");
-  const origin = typeof window !== "undefined" ? window.location.origin : "https://swamisatyendranath.in";
-  return `${base}/api/canva/auth/login?origin=${encodeURIComponent(origin)}`;
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://swamisatyendranath.github.io";
+  const returnTo =
+    typeof window !== "undefined"
+      ? `${window.location.origin}${window.location.pathname || "/sanatan-facebook-automation/"}`
+      : "https://swamisatyendranath.github.io/sanatan-facebook-automation/";
+  return `${base}/api/canva/auth/login?origin=${encodeURIComponent(origin)}&return_to=${encodeURIComponent(returnTo)}`;
 }
 
 async function blobToDataUrl(blob) {
