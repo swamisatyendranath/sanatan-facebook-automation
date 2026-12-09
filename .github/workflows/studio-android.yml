@@ -46,7 +46,7 @@ jobs:
         working-directory: studio/frontend
         env:
           CAPACITOR_BUILD: "true"
-          VITE_API_BASE_URL: https://sanatan-facebook-automation.onrender.com
+          VITE_API_BASE_URL: https://sanatan-studio-backend.swamisatyendranath.workers.dev
         run: npm run build
 
       - name: Generate Android project

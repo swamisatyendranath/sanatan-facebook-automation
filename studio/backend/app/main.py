@@ -2873,7 +2873,7 @@ async def drive_upload_multipart(
 
 
 # Legacy Google Drive backup & NVIDIA ZeroShot voice reference endpoints (preserved from origin/premium-upgrade)
-GOOGLE_DRIVE_CALLBACK = "https://sanatan-facebook-automation.onrender.com/api/google-drive/oauth/callback"
+GOOGLE_DRIVE_CALLBACK = "https://sanatan-studio-backend.swamisatyendranath.workers.dev/api/google-drive/oauth/callback"
 GOOGLE_DRIVE_SCOPES = "https://www.googleapis.com/auth/drive.file"
 
 def _init_drive_tables() -> None:

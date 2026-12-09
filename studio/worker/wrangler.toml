@@ -1,0 +1,16 @@
+name = "sanatan-studio-backend"
+main = "src/index.ts"
+compatibility_date = "2025-03-01"
+workers_dev = true
+
+[ai]
+binding = "AI"
+
+[[kv_namespaces]]
+binding = "STUDIO_KV"
+id = "b59797faa88d4c61a521318122f49b4b"
+
+[vars]
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
+STUDIO_CORS_ORIGINS = "https://swamisatyendranath.in,https://www.swamisatyendranath.in,https://swamisatyendranath.github.io"
