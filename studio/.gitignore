@@ -1,5 +1,10 @@
 # Local app state and dependencies
+backend/.env
+backend/.env.*
+!backend/.env.example
 backend/studio.db
+backend/data/
+backend/temp/
 backend/.venv/
 backend/__pycache__/
 backend/app/__pycache__/
