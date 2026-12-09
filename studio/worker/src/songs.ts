@@ -35,8 +35,8 @@ const TERTIARY_ACESTEP_V1_SPACE = "Sukhjitraja/ACE-Step";
 const DIFFRHYTHM_SPACE = "ASLP-lab/DiffRhythm2";
 
 const DEFAULT_ACESTEP_SPACES = [
-  PRIMARY_ACESTEP_V15_SPACE,
   SECONDARY_KIKU_SPACE,
+  PRIMARY_ACESTEP_V15_SPACE,
   TERTIARY_ACESTEP_V1_SPACE,
 ];
 
@@ -52,7 +52,7 @@ const BUILTIN_VOICE_PRESETS = [
 ];
 
 const HINDI_CLASSICAL_SINGING_TAGS =
-  "melodic Hindustani classical bhajan singing, sustained sur and gamak, expressive devotional vocals, clear Hindi and Sanskrit pronunciation, singing melody, not spoken word, no narration, tanpura, tabla, harmonium, bansuri";
+  "authentic Indian playback singer, pure Hindustani classical vocal timbre, natural Hindi and Sanskrit diction, soft Indian consonants, no western or English accent, melodic Hindustani classical bhajan singing, sustained sur and gamak, expressive devotional vocals, clear Hindi and Sanskrit pronunciation, singing melody, not spoken word, no narration, tanpura, tabla, harmonium, bansuri";
 
 interface SavedSongPreset {
   id: string;
@@ -281,6 +281,11 @@ export function prepareDevotionalLyrics(rawLyrics: string, vocalDirection?: stri
   let result = normalizedLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   if (!/^\[(chorus|verse|intro|bridge|outro|inst)/i.test(result)) {
     result = `[chorus]\n${result}`;
+  }
+  if (!/\[outro\]\s*$/i.test(result)) {
+    result = `${result}\n[outro]\n`;
+  } else if (!result.endsWith("\n")) {
+    result = `${result}\n`;
   }
   return result;
 }
