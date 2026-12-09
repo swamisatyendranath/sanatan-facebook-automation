@@ -3,6 +3,7 @@ import {
   HttpError,
   ProjectRecord,
   arrayBufferToBase64,
+  base64ToUint8Array,
   jsonResponse,
   kvGetJson,
   kvPutJson,
@@ -10,8 +11,19 @@ import {
   timestampedMediaFilename,
 } from "./types.js";
 import { scheduleDriveBase64Upload } from "./drive.js";
+import {
+  HfCallError,
+  callWithHfTokenRotation,
+  extractGradioFileUrl,
+  isQuotaOrRateLimitError,
+  spaceUrl,
+  submitGradioCall,
+  waitGradioCallResult,
+} from "./hfPool.js";
+import { synthesizeEdgeNeuralTts } from "./edgeTts.js";
 
 const KV_VOICE_PROFILES = "voiceclone:profiles";
+const TTS_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 const NVIDIA_MAGPIE_TTS_URL = "https://877104f7-e885-42b9-8de8-f6e4c6303969.invocation.api.nvcf.nvidia.com";
 
 export interface CuratedVoicePreset {
@@ -179,15 +191,15 @@ export function applyPronunciationRules(sourceText: string, rulesText: string): 
   return { spokenText, applied };
 }
 
-function voiceDriveFilename(voiceId: string, prefix = "Voiceover"): string {
+function voiceDriveFilename(voiceId: string, prefix = "Voiceover", ext = "wav"): string {
   const lower = (voiceId || "").toLowerCase();
   if (lower.includes("toddler_boy") || lower.includes("baby_boy")) {
-    return timestampedMediaFilename("Aarav_ToddlerBoy", "", "wav");
+    return timestampedMediaFilename("Aarav_ToddlerBoy", "", ext);
   }
   if (lower.includes("toddler_girl") || lower.includes("baby_girl")) {
-    return timestampedMediaFilename("Ananya_ToddlerGirl", "", "wav");
+    return timestampedMediaFilename("Ananya_ToddlerGirl", "", ext);
   }
-  return timestampedMediaFilename(prefix, voiceId, "wav", "voice");
+  return timestampedMediaFilename(prefix, voiceId, ext, "voice");
 }
 
 const PERSONAS: Record<string, string> = {
@@ -240,76 +252,251 @@ const EMOTIONS: Record<string, string> = {
   neutral: "neutral and balanced",
 };
 
+function wrapPcm16AsWav(pcm: Uint8Array, sampleRate = 24000, channels = 1): Uint8Array {
+  if (pcm.length >= 4 && pcm[0] === 0x52 && pcm[1] === 0x49 && pcm[2] === 0x46 && pcm[3] === 0x46) {
+    return pcm; // Already RIFF WAV
+  }
+  const wav = new Uint8Array(44 + pcm.length);
+  const dv = new DataView(wav.buffer);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i += 1) wav[off + i] = s.charCodeAt(i);
+  };
+  writeStr(0, "RIFF");
+  dv.setUint32(4, 36 + pcm.length, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); // PCM
+  dv.setUint16(22, channels, true);
+  dv.setUint32(24, sampleRate, true);
+  dv.setUint32(28, sampleRate * channels * 2, true);
+  dv.setUint16(32, channels * 2, true);
+  dv.setUint16(34, 16, true);
+  writeStr(36, "data");
+  dv.setUint32(40, pcm.length, true);
+  wav.set(pcm, 44);
+  return wav;
+}
+
+async function computeTtsCacheKey(obj: Record<string, unknown>): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(obj)));
+  const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `tts_cache:${hex}`;
+}
+
 async function callGeminiTts(
   env: Env,
   opts: { text: string; voice: string; style: string },
-): Promise<{ audioB64: string; model: string }> {
+): Promise<{ audioB64: string; mimeType: string; model: string }> {
   const keys = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
-  if (!keys.length) {
-    throw new HttpError(503, "Gemini API key is not configured on the Studio Worker.");
-  }
-  const model = (env.GEMINI_TTS_MODEL || "gemini-3.8-flash-tts").trim();
-  const requestBody = {
-    model,
-    input: [
-      {
-        type: "user_input",
-        content: [
-          {
-            type: "text",
-            text: opts.text,
-            annotations: [{ type: "speech_metadata", style: opts.style }],
-          },
-        ],
-      },
-    ],
-    response_format: { type: "audio" },
-    generation_config: { speech_config: [{ voice: opts.voice }] },
-  };
+  if (!keys.length) throw new Error("GEMINI_API_KEY not configured.");
 
-  let lastStatus = 502;
-  let lastDetail = "Gemini TTS failed.";
-  for (const apiKey of keys) {
-    const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-      method: "POST",
-      headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
-      body: JSON.stringify(requestBody),
-    });
-    if (!resp.ok) {
-      lastStatus = resp.status;
-      lastDetail = (await resp.text()).slice(0, 400);
-      if (resp.status === 429 || resp.status === 401 || resp.status === 403) continue;
-      throw new HttpError(502, `Gemini TTS returned HTTP ${resp.status}: ${lastDetail}`);
-    }
-    const data = (await resp.json()) as {
-      steps?: Array<{ type?: string; content?: Array<{ type?: string; data?: string }> }>;
-      output_audio?: { data?: string };
+  const interactionModels = Array.from(
+    new Set([(env.GEMINI_TTS_MODEL || "gemini-3.8-flash-tts").trim(), "gemini-3.8-flash-lite-tts"]),
+  );
+  const generateContentModels = ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"];
+  const errors: string[] = [];
+
+  for (const model of interactionModels) {
+    const requestBody = {
+      model,
+      input: [
+        {
+          type: "user_input",
+          content: [
+            {
+              type: "text",
+              text: opts.text,
+              annotations: [{ type: "speech_metadata", style: opts.style }],
+            },
+          ],
+        },
+      ],
+      response_format: { type: "audio" },
+      generation_config: { speech_config: [{ voice: opts.voice }] },
     };
-    let audioB64 = "";
-    for (const step of data.steps || []) {
-      if (step.type === "model_output") {
-        for (const item of step.content || []) {
-          if (item.type === "audio" && item.data) {
-            audioB64 = item.data;
-            break;
-          }
+    for (const apiKey of keys) {
+      try {
+        const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+          method: "POST",
+          headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
+          body: JSON.stringify(requestBody),
+        });
+        if (!resp.ok) {
+          errors.push(`${model} HTTP ${resp.status}`);
+          if (resp.status === 400 || resp.status === 404) break;
+          continue;
         }
+        const data = (await resp.json()) as {
+          steps?: Array<{ type?: string; content?: Array<{ type?: string; data?: string }> }>;
+          output_audio?: { data?: string };
+        };
+        let audioB64 = "";
+        for (const step of data.steps || []) {
+          if (step.type === "model_output") {
+            for (const item of step.content || []) {
+              if (item.type === "audio" && item.data) {
+                audioB64 = item.data;
+                break;
+              }
+            }
+          }
+          if (audioB64) break;
+        }
+        if (!audioB64 && data.output_audio?.data) audioB64 = data.output_audio.data;
+        if (audioB64) return { audioB64, mimeType: "audio/wav", model };
+      } catch (err) {
+        errors.push(`${model}: ${err instanceof Error ? err.message : String(err)}`);
       }
-      if (audioB64) break;
     }
-    if (!audioB64 && data.output_audio?.data) {
-      audioB64 = data.output_audio.data;
-    }
-    if (!audioB64) {
-      throw new HttpError(502, "Gemini returned no audio data.");
-    }
-    return { audioB64, model };
   }
 
-  if (lastStatus === 429) {
-    throw new HttpError(502, `Gemini TTS returned HTTP 429: Gemini free-tier quota or rate limit reached. ${lastDetail}`);
+  for (const model of generateContentModels) {
+    const body = {
+      contents: [{ role: "user", parts: [{ text: `${opts.style}\n\nSpeak verbatim:\n${opts.text}` }] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: opts.voice } } },
+      },
+    };
+    for (const apiKey of keys) {
+      try {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+        );
+        if (!resp.ok) {
+          errors.push(`${model} HTTP ${resp.status}`);
+          if (resp.status === 400 || resp.status === 404) break;
+          continue;
+        }
+        const data = (await resp.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> } }>;
+        };
+        const inline = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData;
+        if (inline?.data) {
+          const rawBytes = base64ToUint8Array(inline.data);
+          const mime = (inline.mimeType || "audio/L16;rate=24000").toLowerCase();
+          if (mime.includes("l16") || mime.includes("pcm")) {
+            const rateMatch = mime.match(/rate=(\d+)/);
+            const wav = wrapPcm16AsWav(rawBytes, rateMatch ? Number(rateMatch[1]) : 24000, 1);
+            return { audioB64: arrayBufferToBase64(wav), mimeType: "audio/wav", model };
+          }
+          return { audioB64: inline.data, mimeType: inline.mimeType || "audio/wav", model };
+        }
+      } catch (err) {
+        errors.push(`${model}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
-  throw new HttpError(502, `Gemini TTS returned HTTP ${lastStatus}: ${lastDetail}`);
+
+  throw new Error(errors.join("; ") || "Gemini TTS failed across all keys and models.");
+}
+
+async function callNvidiaMagpieFallback(
+  env: Env,
+  opts: { text: string; language: string; voiceHint?: string },
+): Promise<{ audioB64: string; mimeType: string; voice: string }> {
+  const keys = splitKeyList(env.NVIDIA_API_KEYS, env.NVIDIA_API_KEY);
+  if (!keys.length) throw new Error("No NVIDIA_API_KEYS configured.");
+  const langCode = opts.language === "English" ? "en-US" : "hi-IN";
+
+  for (const key of keys) {
+    try {
+      const catResp = await fetch(`${NVIDIA_MAGPIE_TTS_URL}/v1/audio/list_voices`, {
+        headers: { Authorization: `Bearer ${key}` },
+      });
+      if (!catResp.ok) continue;
+      const catalog = (await catResp.json()) as Record<string, { voices?: string[] }>;
+      const localeVoices = catalog[langCode]?.voices || catalog["hi-IN"]?.voices || [];
+      const chosenVoice =
+        (opts.voiceHint && localeVoices.includes(opts.voiceHint) ? opts.voiceHint : localeVoices[0]) || "";
+      if (!chosenVoice) continue;
+
+      const synthResp = await fetch(`${NVIDIA_MAGPIE_TTS_URL}/v1/audio/synthesize`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          text: opts.text,
+          language: langCode,
+          voice: chosenVoice,
+          encoding: "LINEAR_PCM",
+          sample_rate_hz: "44100",
+        }),
+      });
+      if (synthResp.ok) {
+        const bytes = new Uint8Array(await synthResp.arrayBuffer());
+        return { audioB64: arrayBufferToBase64(bytes), mimeType: "audio/wav", voice: chosenVoice };
+      }
+    } catch {
+      // try next key
+    }
+  }
+  throw new Error("NVIDIA Magpie TTS fallback failed across all keys.");
+}
+
+async function callHfHindiTtsFallback(
+  env: Env,
+  opts: { text: string; voicePersona: string },
+): Promise<{ audioB64: string; mimeType: string; model: string }> {
+  const base = spaceUrl("ai4bharat/indic-parler-tts");
+  const desc =
+    opts.voicePersona === "baby_girl" || opts.voicePersona === "baby_boy" || opts.voicePersona === "child"
+      ? "A soft, light, expressive young Indian speaker speaks clearly in Hindi with warm natural pacing."
+      : opts.voicePersona === "rishi" || opts.voicePersona === "elder"
+        ? "A calm, wise, mature Indian male narrator speaks clearly in Hindi with steady resonant pacing."
+        : "A clear, expressive Indian Hindi speaker delivers the narration in a clean studio environment.";
+
+  const { result: outBytes } = await callWithHfTokenRotation(
+    env,
+    async (token) => {
+      const eventId = await submitGradioCall(base, "generate_finetuned", [opts.text, desc], token);
+      const out = await waitGradioCallResult(base, "generate_finetuned", eventId, token, 22_000);
+      const audioUrl = extractGradioFileUrl(base, out?.[0]);
+      if (!audioUrl) throw new HfCallError("HF Indic Parler TTS returned no audio URL.", 502, false);
+      const resp = await fetch(audioUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!resp.ok) throw new HfCallError(`HF Hindi TTS HTTP ${resp.status}`, resp.status, isQuotaOrRateLimitError(resp.status));
+      return new Uint8Array(await resp.arrayBuffer());
+    },
+    true,
+  );
+  return { audioB64: arrayBufferToBase64(outBytes), mimeType: "audio/wav", model: "ai4bharat/indic-parler-tts" };
+}
+
+function selectEdgeVoiceAndProsody(opts: {
+  voice: string;
+  voicePersona: string;
+  language: string;
+  speed: number;
+  presetId?: string;
+}): { voice: string; rate: string; pitch: string } {
+  const isFemaleOrChild =
+    opts.voicePersona === "baby_girl" ||
+    opts.voicePersona === "baby_boy" ||
+    opts.voicePersona === "child" ||
+    ["Aoede", "Leda", "Gacrux", "Kore"].includes(opts.voice) ||
+    (opts.presetId || "").includes("girl");
+
+  const voice =
+    opts.language === "English"
+      ? isFemaleOrChild
+        ? "en-IN-NeerjaNeural"
+        : "en-IN-PrabhatNeural"
+      : isFemaleOrChild
+        ? "hi-IN-SwaraNeural"
+        : "hi-IN-MadhurNeural";
+
+  const pct = Math.max(-40, Math.min(50, Math.round((opts.speed - 1.0) * 100)));
+  const rate = `${pct >= 0 ? "+" : ""}${pct}%`;
+  const pitch =
+    opts.voicePersona === "baby_girl"
+      ? "+16Hz"
+      : opts.voicePersona === "baby_boy" || opts.voicePersona === "child"
+        ? "+12Hz"
+        : opts.voicePersona === "rakshas"
+          ? "-12Hz"
+          : "+0Hz";
+  return { voice, rate, pitch };
 }
 
 export async function generateGeminiVoiceoverPayload(
@@ -364,15 +551,98 @@ export async function generateGeminiVoiceoverPayload(
       `Keep narration smooth and continuous. Read only the supplied script; do not add, omit, or repeat words.`;
   }
 
-  const { audioB64, model } = await callGeminiTts(env, { text: rawText, voice, style: stylePrompt });
-  const providerLabel = curated ? `Gemini TTS (${curated.name})` : "Gemini TTS";
+  // Check 7-day STUDIO_KV audio cache first
+  const cacheKey = await computeTtsCacheKey({
+    text: rawText,
+    voice,
+    voicePersona,
+    deliveryStyle,
+    pace,
+    emotion,
+    speed,
+    presetId,
+    language,
+    accent,
+  });
+  const cached = await kvGetJson<Record<string, unknown> | null>(env.STUDIO_KV, cacheKey, null);
+  if (cached && typeof cached.audio_data === "string" && cached.audio_data) {
+    return { ...cached, cached: true };
+  }
 
+  let audioB64 = "";
+  let mimeType = "audio/wav";
+  let providerLabel = "Gemini TTS";
+  let modelLabel = (env.GEMINI_TTS_MODEL || "gemini-3.8-flash-tts").trim();
+  let fallbackUsed = false;
+  const cascadeErrors: string[] = [];
+
+  // 1. Gemini TTS (3 keys + primary/secondary models)
+  try {
+    const g = await callGeminiTts(env, { text: rawText, voice, style: stylePrompt });
+    audioB64 = g.audioB64;
+    mimeType = g.mimeType;
+    modelLabel = g.model;
+    providerLabel = curated ? `Gemini TTS (${curated.name})` : "Gemini TTS";
+  } catch (err) {
+    cascadeErrors.push(`Gemini: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  // 2. NVIDIA Magpie TTS (3 keys)
+  if (!audioB64) {
+    try {
+      const nv = await callNvidiaMagpieFallback(env, { text: rawText, language });
+      audioB64 = nv.audioB64;
+      mimeType = nv.mimeType;
+      modelLabel = nv.voice;
+      providerLabel = "NVIDIA Magpie TTS (Fallback)";
+      fallbackUsed = true;
+    } catch (err) {
+      cascadeErrors.push(`NVIDIA: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // 3. Hugging Face Hindi TTS (all HF_TOKENS round-robin)
+  if (!audioB64) {
+    try {
+      const hf = await callHfHindiTtsFallback(env, { text: rawText, voicePersona });
+      audioB64 = hf.audioB64;
+      mimeType = hf.mimeType;
+      modelLabel = hf.model;
+      providerLabel = "HF Indic Parler TTS (Fallback)";
+      fallbackUsed = true;
+    } catch (err) {
+      cascadeErrors.push(`HF TTS: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // 4. Free Unlimited Edge Neural Hindi (hi-IN-MadhurNeural / hi-IN-SwaraNeural)
+  if (!audioB64) {
+    try {
+      const edgeCfg = selectEdgeVoiceAndProsody({ voice, voicePersona, language, speed, presetId });
+      const mp3Bytes = await synthesizeEdgeNeuralTts({
+        text: rawText,
+        voice: edgeCfg.voice,
+        rate: edgeCfg.rate,
+        pitch: edgeCfg.pitch,
+      });
+      audioB64 = arrayBufferToBase64(mp3Bytes);
+      mimeType = "audio/mpeg";
+      modelLabel = edgeCfg.voice;
+      providerLabel = "Edge Neural Hindi (Free Unlimited)";
+      fallbackUsed = true;
+    } catch (err) {
+      cascadeErrors.push(`Edge TTS: ${err instanceof Error ? err.message : String(err)}`);
+      throw new HttpError(502, `All voiceover providers failed: ${cascadeErrors.join(" | ").slice(0, 500)}`);
+    }
+  }
+
+  const outExt = mimeType.includes("mpeg") ? "mp3" : "wav";
   scheduleDriveBase64Upload(ctx, env, {
     b64Data: audioB64,
     fileName: projectId
-      ? timestampedMediaFilename("Project", `${projectTitle || "Narration"}_${voice}`, "wav", "narration")
-      : voiceDriveFilename(curated ? curated.id : voicePersona === "baby_boy" || voicePersona === "baby_girl" ? voicePersona : voice),
-    mimeType: "audio/wav",
+      ? timestampedMediaFilename("Project", `${projectTitle || "Narration"}_${voice}`, outExt, "narration")
+      : voiceDriveFilename(curated ? curated.id : voicePersona === "baby_boy" || voicePersona === "baby_girl" ? voicePersona : voice, "Voiceover", outExt),
+    mimeType,
     sourceStudio: projectId ? "projects" : "voiceover",
     assetType: "audio",
     projectId: projectId || null,
@@ -380,12 +650,15 @@ export async function generateGeminiVoiceoverPayload(
     metadata: { provider: providerLabel, voice, language },
   });
 
-  return {
-    mime_type: "audio/wav",
+  const responsePayload: Record<string, unknown> = {
+    mime_type: mimeType,
     audio_data: audioB64,
     provider: providerLabel,
-    model,
+    model: modelLabel,
     voice: curated ? curated.name : voice,
+    fallback_used: fallbackUsed,
+    cached: false,
+    ...(cascadeErrors.length ? { primary_error: cascadeErrors.join(" | ").slice(0, 350) } : {}),
     ...(curated ? { formatted_text: rawText } : {}),
     character_mode: characterMode,
     character_note:
@@ -393,6 +666,12 @@ export async function generateGeminiVoiceoverPayload(
         ? "Prompt-directed experimental performance; not a separate stored voice"
         : "Natural selected voice",
   };
+
+  if (audioB64.length <= 18_000_000) {
+    ctx.waitUntil(kvPutJson(env.STUDIO_KV, cacheKey, responsePayload, TTS_CACHE_TTL_SECONDS).catch(() => undefined));
+  }
+
+  return responsePayload;
 }
 
 export async function handleVoiceRoutes(
@@ -511,7 +790,7 @@ export async function handleVoiceRoutes(
     const geminiConfigured = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY).length > 0;
     return jsonResponse(
       {
-        configured: Boolean(sonexConfigured || spaceConfigured || apiConfigured || geminiConfigured),
+        configured: Boolean(sonexConfigured || spaceConfigured || apiConfigured || geminiConfigured || true),
         sonex_configured: sonexConfigured,
         zero_shot_space_configured: spaceConfigured,
         zero_shot_space_id: (env.VOICE_CLONE_SPACE_ID || "").trim() || null,
@@ -520,8 +799,8 @@ export async function handleVoiceRoutes(
         access_protection: Boolean((env.STUDIO_ACCESS_TOKEN || "").trim()),
         curated_presets: CURATED_VOICE_PRESETS,
         provider: sonexConfigured
-          ? "Sonex Labs Pāṇini + Gemini Expressive Hindi"
-          : "Gemini Expressive Hindi + Curated Presets",
+          ? "Sonex Labs Pāṇini + Gemini + NVIDIA + Edge Neural"
+          : "Gemini TTS + NVIDIA Magpie + HF Indic + Edge Neural Hindi",
         language_support: ["Hindi", "English", "Hinglish"],
         privacy: "Voice samples are processed in temporary memory and removed after synthesis.",
       },
@@ -537,12 +816,7 @@ export async function handleVoiceRoutes(
       KV_VOICE_PROFILES,
       [],
     );
-    return jsonResponse(
-      { voices: saved, presets: CURATED_VOICE_PRESETS, storage_ready: true },
-      200,
-      request,
-      env,
-    );
+    return jsonResponse({ voices: saved, presets: CURATED_VOICE_PRESETS, storage_ready: true }, 200, request, env);
   }
 
   const delVoiceMatch = path.match(/^\/api\/voiceclone\/profiles\/([^/]+)$/);
