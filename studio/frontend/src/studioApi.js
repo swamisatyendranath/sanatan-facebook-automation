@@ -411,6 +411,84 @@ export async function fetchMediaAsDataUrl(mediaUrl, options = {}) {
   };
 }
 
+const ANIMATION_MAX_RAW_BYTES = 6 * 1024 * 1024; // 6 MB target (safely under 7 MB backend limit)
+
+export function estimateDataUrlByteLength(dataUrl) {
+  const str = String(dataUrl || "").trim();
+  const commaIdx = str.indexOf(",");
+  if (commaIdx === -1) return 0;
+  const head = str.slice(0, commaIdx).toLowerCase();
+  const body = str.slice(commaIdx + 1).trim();
+  if (!body) return 0;
+  if (head.includes(";base64")) {
+    const clean = body.replace(/\s+/g, "");
+    const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+    return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+  }
+  return new TextEncoder().encode(decodeURIComponent(body)).length;
+}
+
+export async function prepareAnimationImagePayload(imageSource) {
+  const src = String(imageSource || "").trim();
+  if (!src) {
+    throw new Error("Select or upload a valid image before animation.");
+  }
+
+  let workingDataUrl = src;
+  let byteLength = 0;
+
+  if (/^https?:\/\//i.test(src)) {
+    const resp = await fetch(src);
+    if (!resp.ok) {
+      throw new Error(`Could not fetch animation source image (HTTP ${resp.status}).`);
+    }
+    const blob = await resp.blob();
+    if (!blob || blob.size <= 0) {
+      throw new Error("Animation source URL returned an empty image (0 bytes).");
+    }
+    byteLength = blob.size;
+    const base64 = await blobToBase64(blob);
+    const mime = (blob.type && blob.type.startsWith("image/")) ? blob.type : "image/png";
+    workingDataUrl = `data:${mime};base64,${base64}`;
+  } else if (src.startsWith("blob:")) {
+    const resp = await fetch(src);
+    if (!resp.ok) {
+      throw new Error("Could not read animation source image.");
+    }
+    const blob = await resp.blob();
+    if (!blob || blob.size <= 0) {
+      throw new Error("Animation source image is empty (0 bytes).");
+    }
+    byteLength = blob.size;
+    const base64 = await blobToBase64(blob);
+    const mime = (blob.type && blob.type.startsWith("image/")) ? blob.type : "image/png";
+    workingDataUrl = `data:${mime};base64,${base64}`;
+  } else {
+    if (!src.startsWith("data:image/") || !src.includes(";base64,")) {
+      throw new Error("Image must be a valid image data URL or http(s) URL.");
+    }
+    byteLength = estimateDataUrlByteLength(src);
+    if (byteLength <= 0) {
+      throw new Error("Animation source image is empty (0 bytes).");
+    }
+  }
+
+  if (byteLength <= ANIMATION_MAX_RAW_BYTES) {
+    return workingDataUrl;
+  }
+
+  // High-resolution asset (> 6 MB, e.g. 4K upscaled PNG): create an animation-only JPEG copy
+  // without touching the original 4K image stored in gallery/preview/Drive.
+  for (const [maxEdge, quality] of [[1920, 0.94], [1536, 0.94], [1280, 0.92]]) {
+    const candidate = await resizeImageDataUrl(workingDataUrl, maxEdge, quality);
+    const candidateBytes = estimateDataUrlByteLength(candidate);
+    if (candidateBytes > 0 && candidateBytes <= ANIMATION_MAX_RAW_BYTES) {
+      return candidate;
+    }
+  }
+  throw new Error("Could not prepare an animation copy under 6 MB.");
+}
+
 export async function resizeImageDataUrl(imageUrl, maxEdge = 512, quality = 0.86) {
   const image = await new Promise((resolve, reject) => {
     const el = new window.Image();
@@ -430,10 +508,13 @@ export async function resizeImageDataUrl(imageUrl, maxEdge = 512, quality = 0.86
 }
 
 export async function submitAndPollAnimationJob(endpointUrl, payload, apiBaseUrl, onStatus) {
+  const preparedPayload = payload?.image_data
+    ? { ...payload, image_data: await prepareAnimationImagePayload(payload.image_data) }
+    : payload;
   const submitRes = await studioFetch(endpointUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(preparedPayload),
   });
   const submitData = await submitRes.json().catch(() => ({}));
   if (!submitRes.ok) {
