@@ -122,7 +122,7 @@ def resolve_google_redirect_uri(request: Any = None) -> str:
     hf_space_host = os.getenv("SPACE_HOST", "").strip()
     if hf_space_host:
         return f"https://{hf_space_host}/api/drive/auth/callback"
-    return "https://sanatan-facebook-automation.onrender.com/api/drive/auth/callback"
+    return "https://sanatan-studio-backend.swamisatyendranath.workers.dev/api/drive/auth/callback"
 
 
 def create_oauth_state(*, frontend_origin: str = "") -> str:

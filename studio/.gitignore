@@ -11,3 +11,6 @@ backend/app/__pycache__/
 frontend/node_modules/
 frontend/dist/
 frontend/.env
+worker/node_modules/
+worker/dist/
+worker/.wrangler/
