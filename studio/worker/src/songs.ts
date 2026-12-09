@@ -11,8 +11,17 @@ import {
   splitKeyList,
   timestampedMediaFilename,
 } from "./types.js";
-import { getHfTokensStatus } from "./media.js";
 import { isDriveConnected, uploadBytesToDrive } from "./drive.js";
+import {
+  HfCallError,
+  callWithHfTokenRotation,
+  extractGradioFileUrl,
+  getHfTokensStatus,
+  isQuotaOrRateLimitError,
+  spaceUrl,
+  submitGradioCall,
+  waitGradioCallResult,
+} from "./hfPool.js";
 
 const KV_SONG_PRESETS = "songs:voice_presets";
 const DEFAULT_ACESTEP_SPACES = ["Reubencf/Kiku-ACE-Step-15", "kansasfan/ACE-Step-v1.5", "ACE-Step/ACE-Step"];
@@ -40,6 +49,7 @@ interface SongJobRecord {
   engine?: string | null;
   model: string;
   space_id?: string;
+  token_index?: number;
   gradio_api_name?: string;
   gradio_event_id?: string;
   audio_url?: string | null;
@@ -49,12 +59,6 @@ interface SongJobRecord {
   queue_position?: number | null;
   drive_autosaved?: boolean;
   created_at: number;
-}
-
-function spaceUrl(spaceId: string): string {
-  const [owner, name] = spaceId.split("/", 2);
-  const host = `${owner}-${name}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-  return `https://${host}.hf.space`;
 }
 
 function acestepConfig(env: Env): { base: string; key: string } {
@@ -103,36 +107,46 @@ export async function handleSongsRoutes(
 
   if (path === "/api/songs/provider-info" && method === "GET") {
     const spaces = splitKeyList(env.ACESTEP_SPACES, env.ACESTEP_SPACE_ID);
-    const targetSpace = spaces[0] || DEFAULT_ACESTEP_SPACES[0];
-    const hfToken = splitKeyList(env.HF_TOKENS, env.HF_TOKEN)[0];
-    try {
-      const resp = await fetch(`${spaceUrl(targetSpace)}/gradio_api/info`, {
-        headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const info = (await resp.json()) as { named_endpoints?: Record<string, unknown> };
-      const endpoints = Object.entries(info.named_endpoints || {}).map(([name, details]) => ({
-        name,
-        ...(typeof details === "object" && details ? details : {}),
-      }));
-      return jsonResponse(
-        { provider: "Sanatan Multi-Engine Hugging Face ZeroGPU", reachable: true, space_id: targetSpace, endpoints },
-        200,
-        request,
-        env,
-      );
-    } catch {
-      return jsonResponse(
-        {
-          provider: "ACE-Step v1.5 Hugging Face ZeroGPU",
-          reachable: false,
-          message: "Could not inspect public Gradio API.",
-        },
-        200,
-        request,
-        env,
-      );
+    const candidates = spaces.length ? spaces : DEFAULT_ACESTEP_SPACES;
+    for (const targetSpace of candidates) {
+      try {
+        const { result: info } = await callWithHfTokenRotation(
+          env,
+          async (token) => {
+            const resp = await fetch(`${spaceUrl(targetSpace)}/gradio_api/info`, {
+              headers: token ? { Authorization: `Bearer ${token}` } : {},
+            });
+            if (!resp.ok) {
+              throw new HfCallError(`HTTP ${resp.status}`, resp.status, isQuotaOrRateLimitError(resp.status));
+            }
+            return (await resp.json()) as { named_endpoints?: Record<string, unknown> };
+          },
+          true,
+        );
+        const endpoints = Object.entries(info.named_endpoints || {}).map(([name, details]) => ({
+          name,
+          ...(typeof details === "object" && details ? details : {}),
+        }));
+        return jsonResponse(
+          { provider: "Sanatan Multi-Engine Hugging Face ZeroGPU", reachable: true, space_id: targetSpace, endpoints },
+          200,
+          request,
+          env,
+        );
+      } catch {
+        // try next space
+      }
     }
+    return jsonResponse(
+      {
+        provider: "ACE-Step v1.5 Hugging Face ZeroGPU",
+        reachable: false,
+        message: "Could not inspect public Gradio API across configured Spaces.",
+      },
+      200,
+      request,
+      env,
+    );
   }
 
   if (path === "/api/songs/voice-presets" && method === "GET") {
@@ -250,32 +264,41 @@ export async function handleSongsRoutes(
     }
     const spaces = splitKeyList(env.ACESTEP_SPACES, env.ACESTEP_SPACE_ID);
     const candidates = spaces.length ? spaces : DEFAULT_ACESTEP_SPACES;
-    const hfToken = splitKeyList(env.HF_TOKENS, env.HF_TOKEN)[0];
+    const hfTokenCount = splitKeyList(env.HF_TOKENS, env.HF_TOKEN).length;
+
     for (const cand of candidates) {
       try {
-        const resp = await fetch(`${spaceUrl(cand)}/gradio_api/info`, {
-          headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
-        });
-        if (resp.ok) {
-          return jsonResponse(
-            {
-              configured: true,
-              reachable: true,
-              provider: "ACE-Step v1.5 Hugging Face ZeroGPU",
-              space_id: cand,
-              models: ["acestep-v15"],
-              engines: [{ id: "acestep-v15", label: `ACE-Step 1.5 (${cand})`, reachable: true, supports_vocals: true }],
-              default_model: "acestep-v15",
-              token_count: splitKeyList(env.HF_TOKENS, env.HF_TOKEN).length,
-              message: `Hugging Face Space ${cand} is reachable.`,
-            },
-            200,
-            request,
-            env,
-          );
-        }
+        await callWithHfTokenRotation(
+          env,
+          async (token) => {
+            const resp = await fetch(`${spaceUrl(cand)}/gradio_api/info`, {
+              headers: token ? { Authorization: `Bearer ${token}` } : {},
+            });
+            if (!resp.ok) {
+              throw new HfCallError(`HTTP ${resp.status}`, resp.status, isQuotaOrRateLimitError(resp.status));
+            }
+            return true;
+          },
+          true,
+        );
+        return jsonResponse(
+          {
+            configured: true,
+            reachable: true,
+            provider: "ACE-Step v1.5 Hugging Face ZeroGPU",
+            space_id: cand,
+            models: ["acestep-v15"],
+            engines: [{ id: "acestep-v15", label: `ACE-Step 1.5 (${cand})`, reachable: true, supports_vocals: true }],
+            default_model: "acestep-v15",
+            token_count: hfTokenCount,
+            message: `Hugging Face Space ${cand} is reachable (${hfTokenCount} rotating HF tokens).`,
+          },
+          200,
+          request,
+          env,
+        );
       } catch {
-        // try next
+        // try next space
       }
     }
     return jsonResponse(
@@ -286,6 +309,7 @@ export async function handleSongsRoutes(
         models: ["acestep-v15"],
         engines: [{ id: "acestep-v15", label: "ACE-Step 1.5 ZeroGPU", reachable: false, supports_vocals: true }],
         default_model: "acestep-v15",
+        token_count: hfTokenCount,
         message: "ACE-Step Space is waking up or temporarily busy. You can still submit a generation job.",
       },
       200,
@@ -344,7 +368,6 @@ export async function handleSongsRoutes(
 
     const spaces = splitKeyList(env.ACESTEP_SPACES, env.ACESTEP_SPACE_ID);
     const candidates = spaces.length ? spaces : DEFAULT_ACESTEP_SPACES;
-    const hfToken = splitKeyList(env.HF_TOKENS, env.HF_TOKEN)[0];
     const jobId = `hf-song-${crypto.randomUUID().replace(/-/g, "")}`;
     const job: SongJobRecord = {
       job_id: jobId,
@@ -357,36 +380,39 @@ export async function handleSongsRoutes(
     };
 
     let submitted = false;
+    let lastErr = "";
     for (const cand of candidates) {
+      const sUrl = spaceUrl(cand);
       try {
-        const sUrl = spaceUrl(cand);
-        const callResp = await fetch(`${sUrl}/gradio_api/call/generate`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(hfToken ? { Authorization: `Bearer ${hfToken}` } : {}),
+        const { result: eventId, tokenIndex } = await callWithHfTokenRotation(
+          env,
+          async (token) => {
+            return await submitGradioCall(
+              sUrl,
+              "generate",
+              [durationSeconds, prompt, lyrics, 60, 15.0, "euler", "apg", 10.0, String(body.seed ?? 42)],
+              token,
+            );
           },
-          body: JSON.stringify({ data: [durationSeconds, prompt, lyrics, 60, 15.0, "euler", "apg", 10.0, String(body.seed ?? 42)] }),
-        });
-        if (callResp.ok) {
-          const out = (await callResp.json()) as { event_id?: string };
-          if (out.event_id) {
-            job.space_id = cand;
-            job.gradio_api_name = "generate";
-            job.gradio_event_id = out.event_id;
-            job.status = "running";
-            submitted = true;
-            break;
-          }
-        }
-      } catch {
-        // try next space
+          true,
+        );
+        job.space_id = cand;
+        job.token_index = tokenIndex;
+        job.gradio_api_name = "generate";
+        job.gradio_event_id = eventId;
+        job.status = "running";
+        submitted = true;
+        break;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
       }
     }
 
     if (!submitted) {
       job.status = "failed";
-      job.error = "Public ACE-Step ZeroGPU Spaces are temporarily busy or sleeping. Configure ACESTEP_API_BASE_URL or retry shortly.";
+      job.error =
+        lastErr ||
+        "Public ACE-Step ZeroGPU Spaces are temporarily busy or sleeping across all HF tokens. Configure ACESTEP_API_BASE_URL or retry shortly.";
     }
     await kvPutJson(env.STUDIO_KV, `songjob:${jobId}`, job, 1800);
     return jsonResponse(
@@ -412,37 +438,24 @@ export async function handleSongsRoutes(
       if (!job) throw new HttpError(404, "Song job not found. Please submit the song again.");
 
       if ((job.status === "running" || job.status === "queued") && job.space_id && job.gradio_event_id) {
-        const hfToken = splitKeyList(env.HF_TOKENS, env.HF_TOKEN)[0];
+        const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+        const hfToken = job.token_index !== undefined && job.token_index >= 0 ? hfTokens[job.token_index] : hfTokens[0];
         const sUrl = spaceUrl(job.space_id);
         try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 4000);
-          const sseResp = await fetch(`${sUrl}/gradio_api/call/${job.gradio_api_name || "generate"}/${job.gradio_event_id}`, {
-            headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
-            signal: controller.signal,
-          });
-          clearTimeout(timer);
-          if (sseResp.ok) {
-            const text = await sseResp.text();
-            const errM = text.match(/event:\s*error\s*\ndata:\s*(.+)/);
-            const okM = text.match(/event:\s*complete\s*\ndata:\s*(.+)/);
-            if (errM) {
-              job.status = "failed";
-              job.error = errM[1].slice(0, 300);
-            } else if (okM) {
-              const parsed = JSON.parse(okM[1]) as Array<{ url?: string; path?: string }>;
-              const first = parsed?.[0];
-              const remoteAudio = first?.url || (first?.path ? `${sUrl}/gradio_api/file=${first.path}` : "");
-              if (remoteAudio) {
-                job.status = "succeeded";
-                job.remote_audio_url = remoteAudio;
-                job.audio_url = `/api/songs/audio?job_id=${encodeURIComponent(jobId)}`;
-              }
-            }
+          const out = await waitGradioCallResult(sUrl, job.gradio_api_name || "generate", job.gradio_event_id, hfToken, 4000);
+          const remoteAudio = extractGradioFileUrl(sUrl, out?.[0]);
+          if (remoteAudio) {
+            job.status = "succeeded";
+            job.remote_audio_url = remoteAudio;
+            job.audio_url = `/api/songs/audio?job_id=${encodeURIComponent(jobId)}`;
             await kvPutJson(env.STUDIO_KV, `songjob:${jobId}`, job, 1800);
           }
-        } catch {
-          // still generating
+        } catch (err) {
+          if (err instanceof HfCallError && err.status === 429) {
+            job.status = "failed";
+            job.error = err.message;
+            await kvPutJson(env.STUDIO_KV, `songjob:${jobId}`, job, 1800);
+          }
         }
       }
 
@@ -519,7 +532,8 @@ export async function handleSongsRoutes(
     if (jobId) {
       const job = await kvGetJson<SongJobRecord | null>(env.STUDIO_KV, `songjob:${jobId}`, null);
       if (!job || !job.remote_audio_url) throw new HttpError(404, "Generated song audio was not found.");
-      const hfToken = splitKeyList(env.HF_TOKENS, env.HF_TOKEN)[0];
+      const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+      const hfToken = job.token_index !== undefined && job.token_index >= 0 ? hfTokens[job.token_index] : hfTokens[0];
       const resp = await fetch(job.remote_audio_url, { headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {} });
       if (!resp.ok) throw new HttpError(502, `Could not download song audio (HTTP ${resp.status}).`);
       const mime = resp.headers.get("content-type") || "audio/mpeg";

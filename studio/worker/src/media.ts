@@ -15,6 +15,19 @@ import {
   timestampedMediaFilename,
 } from "./types.js";
 import { isDriveConnected, scheduleDriveBase64Upload, uploadBytesToDrive } from "./drive.js";
+import {
+  HfCallError,
+  callWithHfTokenRotation,
+  extractGradioFileUrl,
+  getHfTokensStatus,
+  isQuotaOrRateLimitError,
+  spaceUrl,
+  submitGradioCall,
+  uploadBytesToGradio,
+  waitGradioCallResult,
+} from "./hfPool.js";
+
+export { getHfTokensStatus };
 
 export const ASPECT_RATIO_DIMENSIONS: Record<string, [number, number]> = {
   "9:16": [768, 1365],
@@ -69,11 +82,13 @@ export const IMAGE_STYLE_PRESETS: Record<string, { label: string; suffix: string
 };
 
 export const IMAGE_MODEL_CHOICES: Record<string, string> = {
-  auto: "Auto Best (NVIDIA FLUX.1-dev -> Google Imagen 3 / Gemini Image -> Cloudflare -> Pollinations)",
-  gemini_imagen: "Google Imagen 3 / Gemini Image",
+  auto: "Qwen-Image (Auto Fallback)",
+  qwen_image: "Qwen-Image • Hugging Face (ZeroGPU)",
+  qwen_image_2512: "Qwen Image 2512 • Hugging Face (High Detail)",
   nvidia: "NVIDIA NIM • FLUX.1-dev -> FLUX.1-schnell",
+  gemini_imagen: "Google Imagen 3 / Gemini Image",
   cloudflare: "Cloudflare • FLUX.2-dev",
-  pollinations: "Pollinations AI • FLUX / GPTImage",
+  pollinations: "Pollinations AI • GPTImage / FLUX",
 };
 
 export const VIDEO_ENGINE_CHOICES: Record<string, string> = {
@@ -91,6 +106,7 @@ export const CAMERA_MOTION_PROMPTS: Record<string, string> = {
     "steady locked camera, gentle natural breathing motion, flowing cloth, softly flickering diyas and rising incense",
 };
 
+const DEFAULT_QWEN_IMAGE_SPACES = ["Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast", "Qwen/Qwen-Image-2512"];
 const DEFAULT_NVIDIA_IMAGE_MODELS = ["black-forest-labs/flux.1-dev", "black-forest-labs/flux.1-schnell"];
 const DEFAULT_GEMINI_IMAGE_MODELS = [
   "gemini-2.5-flash-image",
@@ -112,31 +128,6 @@ const DEFAULT_HF_VIDEO_SPACES = [
   "Wan-AI/Wan2.2-I2V-A14B",
 ];
 
-function spaceUrl(spaceId: string): string {
-  const [owner, name] = spaceId.split("/", 2);
-  const host = `${owner}-${name}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-  return `https://${host}.hf.space`;
-}
-
-function maskToken(token: string): string {
-  if (token.length <= 10) return "***";
-  return `${token.slice(0, 6)}...${token.slice(-4)}`;
-}
-
-export function getHfTokensStatus(env: Env): Record<string, unknown> {
-  const tokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
-  return {
-    configured: tokens.length > 0,
-    token_count: tokens.length,
-    tokens: tokens.map((tok, i) => ({
-      slot: i + 1,
-      masked: maskToken(tok),
-      cooling_down: false,
-      status: "ready",
-    })),
-  };
-}
-
 export function getStudioMediaStatus(env: Env): Record<string, unknown> {
   const cfAiReady = Boolean(env.AI || (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN));
   const nvidiaKeys = splitKeyList(env.NVIDIA_API_KEYS, env.NVIDIA_API_KEY);
@@ -144,25 +135,31 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
   const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
   const nvidiaReady = nvidiaKeys.length > 0;
   const geminiReady = geminiKeys.length > 0;
+  const hfReady = hfTokens.length > 0;
 
-  const primaryProvider = nvidiaReady
-    ? "NVIDIA NIM"
-    : geminiReady
-      ? "Google Gemini / Imagen"
-      : cfAiReady
-        ? "Cloudflare Workers AI"
-        : "Pollinations AI";
+  const primaryProvider = hfReady
+    ? "Hugging Face Qwen-Image"
+    : nvidiaReady
+      ? "NVIDIA NIM"
+      : geminiReady
+        ? "Google Gemini / Imagen"
+        : cfAiReady
+          ? "Cloudflare Workers AI"
+          : "Pollinations AI";
 
-  const primaryModel = nvidiaReady
-    ? DEFAULT_NVIDIA_IMAGE_MODELS[0]
-    : geminiReady
-      ? DEFAULT_GEMINI_IMAGE_MODELS[0]
-      : cfAiReady
-        ? DEFAULT_CLOUDFLARE_IMAGE_MODELS[0]
-        : "pollinations/gptimage";
+  const primaryModel = hfReady
+    ? "Qwen/Qwen-Image"
+    : nvidiaReady
+      ? DEFAULT_NVIDIA_IMAGE_MODELS[0]
+      : geminiReady
+        ? DEFAULT_GEMINI_IMAGE_MODELS[0]
+        : cfAiReady
+          ? DEFAULT_CLOUDFLARE_IMAGE_MODELS[0]
+          : "pollinations/gptimage";
 
   return {
     image_generation_configured: true,
+    qwen_image_configured: hfReady,
     nvidia_configured: nvidiaReady,
     nvidia_keys_count: nvidiaKeys.length,
     nvidia_image_models: DEFAULT_NVIDIA_IMAGE_MODELS,
@@ -175,17 +172,18 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     pollinations_models: ["gptimage", "flux"],
     cloudflare_configured: cfAiReady,
     cloudflare_models: DEFAULT_CLOUDFLARE_IMAGE_MODELS,
-    hf_tokens_configured: hfTokens.length > 0,
-    hf_fallback_configured: hfTokens.length > 0,
+    hf_tokens_configured: hfReady,
+    hf_fallback_configured: hfReady,
     hf_tokens_count: hfTokens.length,
-    hf_image_models: ["black-forest-labs/FLUX.1-dev", "Qwen/Qwen-Image", "stabilityai/stable-diffusion-3.5-large"],
-    hf_image_spaces: ["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "black-forest-labs/FLUX.1-dev"],
+    hf_image_models: ["Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast", "Qwen/Qwen-Image-2512"],
+    hf_image_spaces: DEFAULT_QWEN_IMAGE_SPACES,
     image_model_choices: Object.entries(IMAGE_MODEL_CHOICES).map(([id, label]) => ({ id, label })),
     reference_image_generation_configured: Boolean(cfAiReady || geminiReady),
     reference_image_model: geminiReady ? "gemini-2.5-flash-image" : DEFAULT_CLOUDFLARE_IMAGE_MODELS[0],
     provider: primaryProvider,
     model: primaryModel,
-    image_model_quality: "NVIDIA FLUX.1-dev -> Google Imagen 3 / Gemini Image -> Cloudflare Workers AI -> Pollinations",
+    image_model_quality:
+      "Qwen-Image (HF ZeroGPU 3x Tokens) -> NVIDIA NIM (3x Keys) -> Google Gemini / Imagen (3x Keys) -> Cloudflare Workers AI -> Pollinations",
     style_presets: Object.entries(IMAGE_STYLE_PRESETS).map(([id, cfg]) => ({ id, label: cfg.label })),
     aspect_ratios: Object.keys(ASPECT_RATIO_DIMENSIONS),
     upscale_scales: [2, 4],
@@ -196,9 +194,9 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     ai_video_provider: "Hugging Face ZeroGPU",
     ai_video_model: DEFAULT_HF_VIDEO_SPACES[0],
     ai_video_spaces: DEFAULT_HF_VIDEO_SPACES,
-    voiceover_generation_configured: geminiReady,
+    voiceover_generation_configured: true,
     prompt_enhancer_configured: true,
-    voiceover_provider: "Gemini TTS",
+    voiceover_provider: "Gemini TTS -> NVIDIA Magpie -> HF Indic -> Edge Neural Hindi",
   };
 }
 
@@ -226,6 +224,71 @@ function composeStyledPrompt(opts: {
   const fullPrompt = `${refPrefix}${opts.prompt.trim()}, ${framing}, ${preset.suffix}`;
   const mergedNegative = [preset.negative, (opts.negativePrompt || "").trim()].filter(Boolean).join(", ");
   return { fullPrompt, mergedNegative };
+}
+
+async function tryQwenImage(
+  env: Env,
+  opts: {
+    fullPrompt: string;
+    aspectRatio: string;
+    width: number;
+    height: number;
+    guidance: number;
+    seed: number | null;
+    spaces: string[];
+    fallbackUsed: boolean;
+  },
+): Promise<Record<string, unknown>> {
+  const gradioRatio = opts.aspectRatio === "4:5" ? "3:4" : opts.aspectRatio;
+  const errors: string[] = [];
+
+  for (const sp of opts.spaces) {
+    const base = spaceUrl(sp);
+    const isFast = sp.toLowerCase().includes("fast");
+    const args = [
+      opts.fullPrompt,
+      opts.seed ?? 0,
+      opts.seed == null,
+      gradioRatio,
+      isFast ? 1 : Math.max(1, Math.min(10, opts.guidance || 4)),
+      isFast ? 8 : 28,
+      false,
+    ];
+
+    try {
+      const { result, tokenIndex } = await callWithHfTokenRotation(
+        env,
+        async (token) => {
+          const eventId = await submitGradioCall(base, "infer", args, token);
+          const out = await waitGradioCallResult(base, "infer", eventId, token, 24_000);
+          const imgUrl = extractGradioFileUrl(base, out?.[0]);
+          if (!imgUrl) throw new HfCallError(`${sp}: empty Gradio image output`, 502, false);
+          const imgResp = await fetch(imgUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+          if (!imgResp.ok) {
+            throw new HfCallError(`${sp} image download HTTP ${imgResp.status}`, imgResp.status, isQuotaOrRateLimitError(imgResp.status));
+          }
+          const bytes = new Uint8Array(await imgResp.arrayBuffer());
+          if (bytes.byteLength < 512) throw new HfCallError(`${sp}: image too small`, 502, false);
+          return bytes;
+        },
+        true,
+      );
+
+      return {
+        mime_type: detectImageMime(result, "image/webp"),
+        image_data: arrayBufferToBase64(result),
+        provider: "Hugging Face Qwen-Image",
+        model: sp,
+        token_slot: tokenIndex >= 0 ? tokenIndex + 1 : 0,
+        fallback_used: opts.fallbackUsed,
+        reference_images_used: false,
+        image_size: `${opts.width}x${opts.height}`,
+      };
+    } catch (err) {
+      errors.push(`${sp}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  throw new Error(errors.join("; ") || "Qwen-Image ZeroGPU generation failed.");
 }
 
 async function tryNvidiaImage(
@@ -494,53 +557,6 @@ async function tryCloudflareWorkersAiImage(
   throw new Error(errors.join("; ") || "Cloudflare Workers AI image generation unavailable.");
 }
 
-async function tryHfInferenceImage(
-  env: Env,
-  opts: { fullPrompt: string; width: number; height: number; fallbackUsed: boolean },
-) {
-  const tokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
-  if (!tokens.length) throw new Error("HF_TOKEN not configured.");
-  const models = ["black-forest-labs/FLUX.1-dev", "black-forest-labs/FLUX.1-schnell", "stabilityai/stable-diffusion-3.5-large"];
-  const errors: string[] = [];
-  for (const model of models) {
-    for (const token of tokens) {
-      try {
-        const resp = await fetch(`https://router.huggingface.co/hf-inference/models/${model}`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-            Accept: "image/png",
-          },
-          body: JSON.stringify({
-            inputs: opts.fullPrompt,
-            parameters: { width: Math.min(1024, opts.width), height: Math.min(1024, opts.height) },
-          }),
-        });
-        if (!resp.ok) {
-          errors.push(`${model} HTTP ${resp.status}`);
-          continue;
-        }
-        const bytes = new Uint8Array(await resp.arrayBuffer());
-        if (bytes.byteLength > 512) {
-          return {
-            mime_type: detectImageMime(bytes, "image/png"),
-            image_data: arrayBufferToBase64(bytes),
-            provider: "Hugging Face Inference",
-            model,
-            fallback_used: opts.fallbackUsed,
-            reference_images_used: false,
-            image_size: `${opts.width}x${opts.height}`,
-          };
-        }
-      } catch (err) {
-        errors.push(`${model}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-  }
-  throw new Error(errors.join("; ") || "Hugging Face Inference failed.");
-}
-
 async function tryPollinationsImage(
   env: Env,
   opts: { fullPrompt: string; width: number; height: number; seed?: number | null; fallbackUsed: boolean },
@@ -605,6 +621,7 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     pollinations_flux: "pollinations",
   };
   const choice = choiceMap[rawChoice] || rawChoice;
+  const guidance = typeof body.guidance === "number" ? body.guidance : 4.5;
   const negativePrompt = String(body.negative_prompt || "");
   const seed = typeof body.seed === "number" ? body.seed : null;
   const referenceImages = Array.isArray(body.reference_images) ? body.reference_images.map(String) : [];
@@ -627,27 +644,42 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   const cfReady = Boolean(env.AI || (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN));
 
   const runners: Array<[string, (fb: boolean) => Promise<Record<string, unknown>>]> = [];
-  const addNvidia = () => nvidiaReady && runners.push(["NVIDIA NIM", (fb) => tryNvidiaImage(env, { fullPrompt, mergedNegative, aspectRatio, seed, fallbackUsed: fb })]);
-  const addGemini = () => geminiReady && runners.push(["Google Gemini / Imagen", (fb) => tryGeminiImage(env, { fullPrompt, mergedNegative, width, height, aspectRatio, referenceImages, fallbackUsed: fb })]);
-  const addCf = () => cfReady && runners.push(["Cloudflare Workers AI", (fb) => tryCloudflareWorkersAiImage(env, { fullPrompt, width, height, fallbackUsed: fb })]);
-  const addHf = () => hfReady && runners.push(["Hugging Face Inference", (fb) => tryHfInferenceImage(env, { fullPrompt, width, height, fallbackUsed: fb })]);
-  const addPol = () => runners.push(["Pollinations AI", (fb) => tryPollinationsImage(env, { fullPrompt, width, height, seed, fallbackUsed: fb })]);
+  const addQwen = (spaces = DEFAULT_QWEN_IMAGE_SPACES) =>
+    !referenceImages.length &&
+    runners.push(["Qwen-Image (HF ZeroGPU)", (fb) => tryQwenImage(env, { fullPrompt, aspectRatio, width, height, guidance, seed, spaces, fallbackUsed: fb })]);
+  const addNvidia = () =>
+    nvidiaReady &&
+    runners.push(["NVIDIA NIM", (fb) => tryNvidiaImage(env, { fullPrompt, mergedNegative, aspectRatio, seed, fallbackUsed: fb })]);
+  const addGemini = () =>
+    geminiReady &&
+    runners.push(["Google Gemini / Imagen", (fb) => tryGeminiImage(env, { fullPrompt, mergedNegative, width, height, aspectRatio, referenceImages, fallbackUsed: fb })]);
+  const addCf = () =>
+    cfReady &&
+    runners.push(["Cloudflare Workers AI", (fb) => tryCloudflareWorkersAiImage(env, { fullPrompt, width, height, fallbackUsed: fb })]);
+  const addPol = () =>
+    runners.push(["Pollinations AI", (fb) => tryPollinationsImage(env, { fullPrompt, width, height, seed, fallbackUsed: fb })]);
 
   if (choice === "nvidia") {
-    addNvidia(); addCf(); addGemini(); addPol();
+    addNvidia(); addQwen(); addGemini(); addCf(); addPol();
   } else if (choice === "gemini_imagen") {
-    addGemini(); addNvidia(); addCf(); addPol();
+    addGemini(); addQwen(); addNvidia(); addCf(); addPol();
   } else if (choice === "cloudflare") {
-    addCf(); addNvidia(); addGemini(); addPol();
+    addCf(); addQwen(); addNvidia(); addGemini(); addPol();
   } else if (choice === "pollinations") {
-    addPol(); addCf(); addGemini(); addNvidia();
-  } else if (choice === "flux_2_dev" || choice === "flux_1_schnell" || choice === "qwen_image_2512") {
-    addHf(); addCf(); addNvidia(); addGemini(); addPol();
+    addPol(); addQwen(); addNvidia(); addGemini(); addCf();
+  } else if (choice === "qwen_image_2512") {
+    addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
+    addNvidia(); addGemini(); addCf(); addPol();
+  } else if (choice === "qwen_image") {
+    addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+    addNvidia(); addGemini(); addCf(); addPol();
   } else {
+    // Auto Priority #1: Qwen-Image (all HF_TOKENS round-robin + ZeroGPU fallback) -> NVIDIA NIM (3 keys) -> Gemini (3 keys) -> Cloudflare AI -> Pollinations
     if (referenceImages.length) {
       addGemini(); addCf(); addPol();
     } else {
-      addNvidia(); addGemini(); addHf(); addCf(); addPol();
+      if (hfReady || true) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      addNvidia(); addGemini(); addCf(); addPol();
     }
   }
 
@@ -750,6 +782,7 @@ interface StudioAnimJob {
   model: string;
   video_engine: string;
   space_id: string;
+  token_index?: number;
   gradio_event_id?: string;
   gradio_api_name?: string;
   camera_motion: string;
@@ -763,34 +796,6 @@ interface StudioAnimJob {
   drive_autosaved?: boolean;
   created_at: number;
   updated_at: number;
-}
-
-async function uploadImageToGradioSpace(baseUrl: string, bytes: Uint8Array, mimeType: string, hfToken?: string): Promise<string> {
-  const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
-  const form = new FormData();
-  form.append("files", new Blob([bytes], { type: mimeType }), `frame.${ext}`);
-  const headers: Record<string, string> = {};
-  if (hfToken) headers.Authorization = `Bearer ${hfToken}`;
-  const resp = await fetch(`${baseUrl}/gradio_api/upload`, { method: "POST", headers, body: form });
-  if (!resp.ok) throw new Error(`Gradio upload failed (${resp.status})`);
-  const paths = (await resp.json()) as string[];
-  if (!Array.isArray(paths) || !paths[0]) throw new Error("Gradio upload returned no file path.");
-  return paths[0];
-}
-
-async function submitGradioCall(baseUrl: string, apiName: string, data: unknown[], hfToken?: string): Promise<string> {
-  const cleanName = apiName.replace(/^\/+/, "");
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (hfToken) headers.Authorization = `Bearer ${hfToken}`;
-  const resp = await fetch(`${baseUrl}/gradio_api/call/${cleanName}`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ data }),
-  });
-  if (!resp.ok) throw new Error(`Gradio /call/${cleanName} HTTP ${resp.status}`);
-  const out = (await resp.json()) as { event_id?: string };
-  if (!out.event_id) throw new Error("Gradio call did not return event_id.");
-  return out.event_id;
 }
 
 export async function handleMediaRoutes(
@@ -822,7 +827,7 @@ export async function handleMediaRoutes(
     const result = await generateStudioImage(env, body);
     if (typeof result.image_data === "string" && result.image_data) {
       const mime = String(result.mime_type || "image/png");
-      const ext = mime.includes("jpeg") ? "jpg" : "png";
+      const ext = mime.includes("jpeg") ? "jpg" : mime.includes("webp") ? "webp" : "png";
       scheduleDriveBase64Upload(ctx, env, {
         b64Data: result.image_data,
         fileName: timestampedMediaFilename("Project", `${project.title}_Scene${String(sceneNumber).padStart(2, "0")}`, ext, `Scene${sceneNumber}`),
@@ -843,7 +848,7 @@ export async function handleMediaRoutes(
     const result = await generateStudioImage(env, body);
     if (typeof result.image_data === "string" && result.image_data) {
       const mime = String(result.mime_type || "image/png");
-      const ext = mime.includes("jpeg") ? "jpg" : "png";
+      const ext = mime.includes("jpeg") ? "jpg" : mime.includes("webp") ? "webp" : "png";
       scheduleDriveBase64Upload(ctx, env, {
         b64Data: result.image_data,
         fileName: timestampedMediaFilename("SanatanArt", String(body.prompt || "").slice(0, 48), ext, "artwork"),
@@ -865,55 +870,43 @@ export async function handleMediaRoutes(
     const body = (await request.json()) as { image_data?: string; scale?: number };
     const { bytes, mimeType } = decodeBase64ImageDataUrl(String(body.image_data || ""), 16_000_000);
     const scale = body.scale === 4 ? 4 : 2;
-    const hfToken = splitKeyList(env.HF_TOKENS, env.HF_TOKEN)[0];
+    const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
     const spaces = ["ai-forever/Real-ESRGAN", "doevent/Face-Real-ESRGAN"];
+
     for (const sp of spaces) {
       try {
         const base = spaceUrl(sp);
-        const uploadedPath = await uploadImageToGradioSpace(base, bytes, mimeType, hfToken);
-        const eventId = await submitGradioCall(
-          base,
-          "predict",
-          [{ path: uploadedPath }, scale === 4 ? "4x" : "2x"],
-          hfToken,
+        const { result: outBytes } = await callWithHfTokenRotation(
+          env,
+          async (token) => {
+            const uploadedPath = await uploadBytesToGradio(base, bytes, mimeType, `upscale.${ext}`, token);
+            const eventId = await submitGradioCall(base, "predict", [{ path: uploadedPath }, scale === 4 ? "4x" : "2x"], token);
+            const out = await waitGradioCallResult(base, "predict", eventId, token, 24_000);
+            const outUrl = extractGradioFileUrl(base, out?.[0]);
+            if (!outUrl) throw new HfCallError("Real-ESRGAN returned no output URL.", 502, false);
+            const imgResp = await fetch(outUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+            if (!imgResp.ok) throw new HfCallError(`Real-ESRGAN download HTTP ${imgResp.status}`, imgResp.status, isQuotaOrRateLimitError(imgResp.status));
+            return new Uint8Array(await imgResp.arrayBuffer());
+          },
+          true,
         );
-        const sseResp = await fetch(`${base}/gradio_api/call/predict/${eventId}`, {
-          headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
-        });
-        if (sseResp.ok) {
-          const text = await sseResp.text();
-          const m = text.match(/event:\s*complete\s*\ndata:\s*(.+)/);
-          if (m) {
-            const parsed = JSON.parse(m[1]) as Array<{ url?: string; path?: string }>;
-            const outUrl = parsed?.[0]?.url || (parsed?.[0]?.path ? `${base}/gradio_api/file=${parsed[0].path}` : "");
-            if (outUrl) {
-              const imgResp = await fetch(outUrl, { headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {} });
-              if (imgResp.ok) {
-                const outBytes = new Uint8Array(await imgResp.arrayBuffer());
-                return jsonResponse(
-                  {
-                    image_data: arrayBufferToBase64(outBytes),
-                    mime_type: detectImageMime(outBytes, "image/png"),
-                    scale,
-                    provider: `Hugging Face Real-ESRGAN (${sp})`,
-                    fallback_used: false,
-                  },
-                  200,
-                  request,
-                  env,
-                );
-              }
-            }
-          }
-        }
+        return jsonResponse(
+          {
+            image_data: arrayBufferToBase64(outBytes),
+            mime_type: detectImageMime(outBytes, "image/png"),
+            scale,
+            provider: `Hugging Face Real-ESRGAN (${sp})`,
+            fallback_used: false,
+          },
+          200,
+          request,
+          env,
+        );
       } catch {
         // try next space
       }
     }
-    throw new HttpError(
-      502,
-      "Cloud upscaler (Hugging Face Real-ESRGAN ZeroGPU) is temporarily busy. Try again shortly.",
-    );
+    throw new HttpError(502, "Cloud upscaler (Hugging Face Real-ESRGAN ZeroGPU) is temporarily busy across all tokens.");
   }
 
   const sceneAnimMatch = path.match(/^\/api\/projects\/([^/]+)\/scenes\/(\d+)\/animate$/);
@@ -936,9 +929,12 @@ export async function handleMediaRoutes(
     const motionStrength = Number(body.motion_strength || 0.65);
     const seed = Number(body.seed ?? 42);
 
-    const spaceId = videoEngine === "wan_2_2_realism" ? "zerogpu-aoti/wan2-2-fp8da-aoti-faster" : "Lightricks/LTX-2";
+    const spaces =
+      videoEngine === "wan_2_2_realism"
+        ? ["zerogpu-aoti/wan2-2-fp8da-aoti-faster", "Lightricks/LTX-2"]
+        : ["Lightricks/LTX-2", "zerogpu-aoti/wan2-2-fp8da-aoti-faster"];
     const jobId = `anim-${crypto.randomUUID().replace(/-/g, "")}`;
-    const hfToken = splitKeyList(env.HF_TOKENS, env.HF_TOKEN)[0];
+    const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
     const now = Date.now() / 1000;
 
     const job: StudioAnimJob = {
@@ -950,9 +946,9 @@ export async function handleMediaRoutes(
       progress_message: "Queued for ZeroGPU image-to-video animation...",
       error: "",
       provider: "Hugging Face ZeroGPU",
-      model: spaceId.split("/")[1] || spaceId,
+      model: spaces[0].split("/")[1] || spaces[0],
       video_engine: videoEngine,
-      space_id: spaceId,
+      space_id: spaces[0],
       camera_motion: cameraMotion,
       duration_seconds: durationSeconds,
       fps,
@@ -964,22 +960,42 @@ export async function handleMediaRoutes(
       updated_at: now,
     };
 
-    try {
+    const fullMotion = `${motionPrompt}. ${CAMERA_MOTION_PROMPTS[cameraMotion] || ""}`.trim();
+    let lastErr = "";
+    let submitted = false;
+
+    for (const spaceId of spaces) {
       const base = spaceUrl(spaceId);
-      const uploadedPath = await uploadImageToGradioSpace(base, bytes, mimeType, hfToken);
-      const fullMotion = `${motionPrompt}. ${CAMERA_MOTION_PROMPTS[cameraMotion] || ""}`.trim();
       const apiName = spaceId.includes("wan") ? "generate_video" : "image_to_video";
-      const args = spaceId.includes("wan")
-        ? [{ path: uploadedPath }, fullMotion, Math.round(durationSeconds), seed]
-        : [{ path: uploadedPath }, fullMotion, durationSeconds, seed];
-      const eventId = await submitGradioCall(base, apiName, args, hfToken);
-      job.gradio_event_id = eventId;
-      job.gradio_api_name = apiName;
-      job.status = "running";
-      job.progress_message = `Generating video on ${spaceId}...`;
-    } catch (err) {
+      try {
+        const { result: eventId, tokenIndex } = await callWithHfTokenRotation(
+          env,
+          async (token) => {
+            const uploadedPath = await uploadBytesToGradio(base, bytes, mimeType, `frame.${ext}`, token);
+            const args = spaceId.includes("wan")
+              ? [{ path: uploadedPath }, fullMotion, Math.round(durationSeconds), seed]
+              : [{ path: uploadedPath }, fullMotion, durationSeconds, seed];
+            return await submitGradioCall(base, apiName, args, token);
+          },
+          true,
+        );
+        job.space_id = spaceId;
+        job.model = spaceId.split("/")[1] || spaceId;
+        job.token_index = tokenIndex;
+        job.gradio_event_id = eventId;
+        job.gradio_api_name = apiName;
+        job.status = "running";
+        job.progress_message = `Generating video on ${spaceId} (HF slot #${tokenIndex >= 0 ? tokenIndex + 1 : 0})...`;
+        submitted = true;
+        break;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    if (!submitted) {
       job.status = "failed";
-      job.error = err instanceof Error ? err.message : String(err);
+      job.error = lastErr || "ZeroGPU animation submission failed across all HF tokens.";
       job.progress_message = "ZeroGPU animation submission failed.";
     }
 
@@ -1015,41 +1031,27 @@ export async function handleMediaRoutes(
 
     if ((job.status === "running" || job.status === "queued") && job.gradio_event_id && job.gradio_api_name) {
       const base = spaceUrl(job.space_id);
-      const hfToken = splitKeyList(env.HF_TOKENS, env.HF_TOKEN)[0];
+      const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+      const hfToken = job.token_index !== undefined && job.token_index >= 0 ? hfTokens[job.token_index] : hfTokens[0];
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 4000);
-        const sseResp = await fetch(`${base}/gradio_api/call/${job.gradio_api_name}/${job.gradio_event_id}`, {
-          headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
-          signal: controller.signal,
-        });
-        clearTimeout(timer);
-        if (sseResp.ok) {
-          const text = await sseResp.text();
-          const errMatch = text.match(/event:\s*error\s*\ndata:\s*(.+)/);
-          const okMatch = text.match(/event:\s*complete\s*\ndata:\s*(.+)/);
-          if (errMatch) {
-            job.status = "failed";
-            job.error = errMatch[1].slice(0, 300);
-          } else if (okMatch) {
-            const parsed = JSON.parse(okMatch[1]) as Array<{ video?: { url?: string; path?: string }; url?: string; path?: string }>;
-            const first = parsed?.[0];
-            const videoObj = first?.video || first;
-            const remoteUrl =
-              videoObj?.url || (videoObj?.path ? `${base}/gradio_api/file=${videoObj.path}` : "");
-            if (remoteUrl) {
-              job.status = "succeeded";
-              job.mime_type = "video/mp4";
-              job.remote_video_url = remoteUrl;
-              job.video_url = `/api/studio/jobs/${jobId}/video`;
-              job.progress_message = "Video ready";
-            }
-          }
+        const out = await waitGradioCallResult(base, job.gradio_api_name, job.gradio_event_id, hfToken, 4000);
+        const remoteUrl = extractGradioFileUrl(base, out?.[0]);
+        if (remoteUrl) {
+          job.status = "succeeded";
+          job.mime_type = "video/mp4";
+          job.remote_video_url = remoteUrl;
+          job.video_url = `/api/studio/jobs/${jobId}/video`;
+          job.progress_message = "Video ready";
           job.updated_at = Date.now() / 1000;
           await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, 1800);
         }
-      } catch {
-        // Still running on HF ZeroGPU; return current status
+      } catch (err) {
+        if (err instanceof HfCallError && err.status === 429) {
+          job.status = "failed";
+          job.error = err.message;
+          job.updated_at = Date.now() / 1000;
+          await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, 1800);
+        }
       }
     }
 
@@ -1095,7 +1097,8 @@ export async function handleMediaRoutes(
     if (!job || !job.remote_video_url) {
       throw new HttpError(404, "Animated video clip was not found or expired.");
     }
-    const hfToken = splitKeyList(env.HF_TOKENS, env.HF_TOKEN)[0];
+    const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+    const hfToken = job.token_index !== undefined && job.token_index >= 0 ? hfTokens[job.token_index] : hfTokens[0];
     const resp = await fetch(job.remote_video_url, { headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {} });
     if (!resp.ok) throw new HttpError(502, `Could not fetch generated video (HTTP ${resp.status}).`);
     return new Response(resp.body, {
