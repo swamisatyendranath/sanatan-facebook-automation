@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - premium-upgrade
-      - main
     paths:
       - "studio/frontend/**"
       - ".github/workflows/studio-deploy.yml"
