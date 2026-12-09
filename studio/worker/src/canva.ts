@@ -22,6 +22,15 @@ const CANVA_REVOKE_URL = `${CANVA_API_BASE}/oauth/revoke`;
 const DEFAULT_CANVA_REDIRECT_URI = "https://sanatan-studio-backend.swamisatyendranath.workers.dev/api/canva/auth/callback";
 const DEFAULT_FRONTEND_URL = "https://swamisatyendranath.github.io/sanatan-facebook-automation/";
 
+export const CANVA_CORE_SCOPES = [
+  "asset:read",
+  "asset:write",
+  "design:content:read",
+  "design:content:write",
+  "design:meta:read",
+  "profile:read",
+].join(" ");
+
 export const CANVA_SCOPES = [
   "asset:read",
   "asset:write",
@@ -69,8 +78,8 @@ function utf8ToBase64(str: string): string {
 }
 
 function getCanvaCredentials(env: Env): { clientId: string; clientSecret: string } {
-  const clientId = (env.CANVA_CLIENT_ID || "").trim();
-  const clientSecret = (env.CANVA_CLIENT_SECRET || "").trim();
+  const clientId = (env.CANVA_CLIENT_ID || "").replace(/[\r\n\s]+/g, "").trim();
+  const clientSecret = (env.CANVA_CLIENT_SECRET || "").replace(/[\r\n\s]+/g, "").trim();
   return { clientId, clientSecret };
 }
 
@@ -283,8 +292,14 @@ function sleep(ms: number): Promise<void> {
 async function parseErrorDetail(resp: Response, fallback: string): Promise<string> {
   const txt = await resp.text().catch(() => "");
   try {
-    const parsed = JSON.parse(txt) as { message?: string; error?: string; code?: string };
-    return parsed.message || parsed.error || txt.slice(0, 240) || fallback;
+    const parsed = JSON.parse(txt) as {
+      message?: string;
+      error?: string;
+      error_description?: string;
+      code?: string;
+    };
+    const parts = [parsed.code || parsed.error, parsed.error_description || parsed.message].filter(Boolean);
+    return parts.join(": ") || txt.slice(0, 240) || fallback;
   } catch {
     return txt.slice(0, 240) || fallback;
   }
@@ -493,10 +508,13 @@ export async function handleCanvaRoutes(
     };
     await kvPutJson(env.STUDIO_KV, `${KV_CANVA_PKCE_PREFIX}${state}`, pkceState, 600);
 
+    const scopeMode = (url.searchParams.get("scope") || "").trim().toLowerCase();
+    const requestedScopes = scopeMode === "core" ? CANVA_CORE_SCOPES : CANVA_SCOPES;
+
     const authParams = new URLSearchParams({
       code_challenge_method: "S256",
       code_challenge: challenge,
-      scope: CANVA_SCOPES,
+      scope: requestedScopes,
       response_type: "code",
       client_id: clientId,
       state,
@@ -505,15 +523,15 @@ export async function handleCanvaRoutes(
     const authUrl = `${CANVA_AUTH_URL}?${authParams.toString()}`;
 
     if ((url.searchParams.get("format") || "") === "json") {
-      return jsonResponse({ auth_url: authUrl, redirect_uri: redirectUri, scopes: CANVA_SCOPES }, 200, request, env);
+      return jsonResponse({ auth_url: authUrl, redirect_uri: redirectUri, scopes: requestedScopes }, 200, request, env);
     }
     return Response.redirect(authUrl, 302);
   }
 
   // 2. OAuth 2.0 PKCE Callback
   if (path === "/api/canva/auth/callback" && method === "GET") {
-    const errParam = url.searchParams.get("error") || "";
-    const errDesc = url.searchParams.get("error_description") || errParam;
+    const errParam = (url.searchParams.get("error") || "").trim();
+    const errDesc = (url.searchParams.get("error_description") || "").trim();
     const code = (url.searchParams.get("code") || "").trim();
     const state = (url.searchParams.get("state") || "").trim();
 
@@ -525,8 +543,11 @@ export async function handleCanvaRoutes(
 
     const returnUrl = pkceState?.return_url || (pkceState?.return_origin ? `${pkceState.return_origin}/` : DEFAULT_FRONTEND_URL);
 
-    if (errParam) {
-      return Response.redirect(appendQueryParam(returnUrl, "canva_error", errDesc || "Canva authorization cancelled."), 302);
+    if (errParam || errDesc) {
+      const errMsg = errParam && errDesc && errDesc !== errParam
+        ? `${errParam}: ${errDesc}`
+        : (errDesc || errParam || "Canva authorization cancelled.");
+      return Response.redirect(appendQueryParam(returnUrl, "canva_error", errMsg), 302);
     }
 
     if (!code || !state || !pkceState?.code_verifier) {

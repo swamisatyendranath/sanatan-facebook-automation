@@ -8,6 +8,8 @@ import {
   CanvaImportModal,
   CanvaProBar,
   buildCanvaLoginUrl,
+  consumeCanvaCallbackParams,
+  fetchCanvaStatusWithAuth,
   sendAssetToCanvaEditor,
 } from "./CanvaProStudio.jsx";
 import {
@@ -261,6 +263,7 @@ function App() {
   const [canvaStatus, setCanvaStatus] = useState({ configured: true, connected: false, profile_name: "" });
   const [canvaBusy, setCanvaBusy] = useState(false);
   const [canvaError, setCanvaError] = useState("");
+  const [canvaNotice, setCanvaNotice] = useState("");
   const [canvaPreset, setCanvaPreset] = useState("thumbnail");
   const [canvaEditBusyKey, setCanvaEditBusyKey] = useState("");
   const [canvaLastEditUrl, setCanvaLastEditUrl] = useState("");
@@ -335,15 +338,26 @@ function App() {
     }
   }
 
-  async function loadCanvaStatus() {
+  async function loadCanvaStatus({ fromOAuthCallback = false } = {}) {
     try {
-      const res = await studioFetch(`${API}/api/canva/status`);
-      if (!res.ok) return;
-      const cs = await safeParseJson(res);
-      setCanvaStatus(cs);
-      if (cs?.error) setCanvaError(cs.error);
+      const result = await fetchCanvaStatusWithAuth(API);
+      setCanvaStatus(result.data || { configured: true, connected: false, profile_name: "" });
+      if (result.authRequired && fromOAuthCallback) {
+        setCanvaError("Canva OAuth callback finished — enter your Private Studio Access Key in Settings so Studio can verify and show your Canva Pro connection.");
+        setAuthNeeded(true);
+        setSettingsOpen(true);
+        return result.data;
+      }
+      if (result.error) {
+        setCanvaError(result.error);
+      } else if (fromOAuthCallback && !result.data?.connected) {
+        setCanvaError("Canva redirected back, but no active Canva session was saved. Verify CANVA_CLIENT_SECRET and Canva Developer Portal scopes.");
+      } else if (result.data?.connected) {
+        setCanvaError("");
+      }
+      return result.data;
     } catch {
-      // Optional Canva check silently skipped when offline.
+      return null;
     }
   }
 
@@ -460,7 +474,7 @@ function App() {
     }
   }
 
-  async function loadProjects() {
+  async function loadProjects({ fromCanvaCallback = false } = {}) {
     setApiState("checking");
     setHealthBanner("Checking Studio server health (Render cold start takes ~15–35s if asleep)...");
     const wakeTimer = window.setTimeout(() => {
@@ -479,6 +493,7 @@ function App() {
         setApiState("online");
         setAuthNeeded(true);
         setHealthBanner("Backend awake! Enter your Private Studio Access Key in Settings to unlock workspace data.");
+        await loadCanvaStatus({ fromOAuthCallback: fromCanvaCallback });
         return;
       }
       if (!response.ok) throw new Error("API unavailable");
@@ -497,7 +512,12 @@ function App() {
         }
       } catch { setImageServiceConfigured(false); }
       await loadDriveStatusAndAssets();
-      await loadCanvaStatus();
+      const cs = await loadCanvaStatus({ fromOAuthCallback: fromCanvaCallback });
+      if (fromCanvaCallback && cs?.connected) {
+        setCanvaNotice(`Connected to Canva Pro${cs.profile_name ? ` as ${cs.profile_name}` : ""}!`);
+      } else if (fromCanvaCallback) {
+        setCanvaNotice("");
+      }
     } catch {
       window.clearTimeout(wakeTimer);
       setApiState("offline");
@@ -506,20 +526,16 @@ function App() {
   }
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("canva_connected") === "true") {
+    const { canvaConnectedParam, canvaErrorParam } = consumeCanvaCallbackParams();
+    if (canvaConnectedParam) {
+      setCanvaNotice("Canva Pro authorized! Verifying session…");
       setNotice("Canva Pro connected successfully!");
       setCanvaError("");
-      params.delete("canva_connected");
-      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
-      window.history.replaceState({}, "", nextUrl);
-    } else if (params.get("canva_error")) {
-      setCanvaError(params.get("canva_error") || "Canva connection failed.");
-      params.delete("canva_error");
-      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
-      window.history.replaceState({}, "", nextUrl);
+    } else if (canvaErrorParam) {
+      setCanvaNotice("");
+      setCanvaError(`Canva connection error: ${canvaErrorParam}`);
     }
-    loadProjects();
+    loadProjects({ fromCanvaCallback: canvaConnectedParam });
     function onAuthRequired() {
       setAuthNeeded(true);
       setSettingsOpen(true);
@@ -1670,8 +1686,32 @@ function App() {
               <span>{healthBanner || "Workspace access key required."}</span>
             </div>
             <div className="health-banner-actions">
-              <button type="button" className="text-copy-btn" onClick={loadProjects}><RefreshCw size={12}/> Retry</button>
+              <button type="button" className="text-copy-btn" onClick={() => loadProjects()}><RefreshCw size={12}/> Retry</button>
               <button type="button" className="text-copy-btn" onClick={() => setSettingsOpen(true)}><Settings2 size={12}/> Settings</button>
+            </div>
+          </div>
+        )}
+
+        {(canvaError || canvaNotice) && (
+          <div className={`health-banner ${canvaError ? "warn" : ""}`} role="status" aria-live="polite">
+            <div className="health-banner-copy">
+              {canvaError ? <AlertCircle size={14}/> : <CheckCircle2 size={14}/>}
+              <span>{canvaError || canvaNotice}</span>
+            </div>
+            <div className="health-banner-actions">
+              {canvaError && /scope/i.test(canvaError) && (
+                <a className="text-copy-btn" href={buildCanvaLoginUrl(API, "core")}>Retry Core Scopes</a>
+              )}
+              {canvaError && (
+                <a className="text-copy-btn" href={buildCanvaLoginUrl(API)}>Retry Connect</a>
+              )}
+              <button
+                type="button"
+                className="text-copy-btn"
+                onClick={() => { setCanvaError(""); setCanvaNotice(""); }}
+              >
+                <X size={12}/> Dismiss
+              </button>
             </div>
           </div>
         )}
