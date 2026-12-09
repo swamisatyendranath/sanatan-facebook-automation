@@ -20,6 +20,8 @@ const DEFAULT_ENGINES = [
 const DURATION_OPTIONS = [
   { value: "auto", label: "Auto (Fit Lyrics Length)" },
   { value: 30, label: "0:30 minutes" },
+  { value: 35, label: "0:35 (Quick Test)" },
+  { value: 40, label: "0:40 (Quick Test)" },
   { value: 45, label: "0:45 minutes" },
   { value: 60, label: "1:00 minute" },
   { value: 90, label: "1:30 minutes" },
@@ -109,6 +111,61 @@ const SANATAN_PRESETS = [
 
 const PRESET_TITLES_SET = new Set(SANATAN_PRESETS.map(item => item.title.trim()));
 
+const QUICK_SONG_TEST_PRESETS = [
+  {
+    id: "hindi-bhajan-yaman",
+    label: "1. Hindi Bhajan (Melodic Raaga Yaman — Male/Female Sur Test)",
+    title: "Man Mandir Mein Jyoti Jagao",
+    language: "hi",
+    duration_seconds: 35,
+    vocal_style: "male",
+    music_style: "Indian classical devotional bhajan",
+    caption:
+      "melodic Hindustani classical bhajan singing, Raaga Yaman, soulful harmonium, soft tabla, tanpura drone, expressive Hindi devotional vocals, sustained sur, clear pronunciation",
+    lyrics:
+      "[chorus]\nमन मंदिर में ज्योति जगाओ\nप्रेम भाव से प्रभु गुण गाओ\n\n[verse]\nनिर्मल धारा बहती जाए\nहर धड़कन में नाम समाए\nशांति सुधा बरसाने वाले\nभव सागर से पार लगाओ",
+  },
+  {
+    id: "sanskrit-stotram-visarga",
+    label: "2. Sanskrit Stotram (Visarga & Conjunct Diction Test)",
+    title: "Namo Devadevaya Stotram",
+    language: "sa",
+    duration_seconds: 35,
+    vocal_style: "male",
+    music_style: "Chanting with devotional chorus",
+    caption:
+      "traditional Sanskrit stotram chanting in melodic Indian classical raga, deep resonant temple bells, tanpura, bansuri, clear Sanskrit pronunciation, sustained sur, no spoken narration",
+    lyrics:
+      "[chorus]\nनमो देवदेवाय शान्ताय नित्यम्\nप्रसन्नस्वरूपाय दिव्याय सत्यम्\n\n[verse]\nज्ञानप्रकाशं हृदि संनिधत्ते\nसदा भक्तचित्तं शिवं संतनोति",
+  },
+  {
+    id: "energetic-aarti-kirtan",
+    label: "3. Energetic Aarti / Kirtan (Chorus & Rhythm Test)",
+    title: "Jai Jai Mangalkari Deva Aarti",
+    language: "hi",
+    duration_seconds: 40,
+    vocal_style: "Group devotional chorus",
+    music_style: "Folk devotional with dholak and manjira",
+    caption:
+      "uplifting traditional Indian temple aarti, rhythmic dholak, manjire, harmonium, energetic devotional group chorus singing, bright festive melody, clear Hindi vocals",
+    lyrics:
+      "[chorus]\nजय जय मंगलकारी देवा\nकरते हैं हम निशदिन सेवा\n\n[verse]\nदीप जले मन आँगन सारे\nमिट जाएँ सब तिमिर हमारे\nभक्ति भाव से शीश झुकाएँ\nकृपा दृष्टि सदा बरसाएँ",
+  },
+  {
+    id: "peaceful-flute-alap",
+    label: "4. Peaceful Flute & Alap Meditation (Soft Vocal & Bansuri Test)",
+    title: "Bhor Bhayi Morning Meditation",
+    language: "hi",
+    duration_seconds: 30,
+    vocal_style: "female",
+    music_style: "Soft meditation with bansuri and tanpura",
+    caption:
+      "serene Indian classical morning bhajan, Raaga Bhairavi, expressive bansuri flute, soft tanpura, gentle tabla, meditative soulful singing, clear Hindi diction",
+    lyrics:
+      "[intro]\nओम शान्ति शान्ति शान्ति\n\n[verse]\nभोर भई जब अंबर जागे\nनव प्रकाश किरणें अनुरागे\nअंतरमन में अमृत बरसे\nप्रभु चरणों में प्रीति लागे",
+  },
+];
+
 function formatFromMime(mimeType, fallback = "mp3") {
   if (mimeType === "audio/wav" || mimeType === "audio/x-wav") return "wav";
   if (mimeType === "audio/flac" || mimeType === "audio/x-flac") return "flac";
@@ -151,6 +208,7 @@ const initial = {
 export default function SongsStudio() {
   const [form, setForm] = useState(initial);
   const [activePresetId, setActivePresetId] = useState("");
+  const [quickTestPresetId, setQuickTestPresetId] = useState("");
   const [builtinVoices, setBuiltinVoices] = useState(BUILTIN_REF_PRESETS);
   const [savedVoices, setSavedVoices] = useState([]);
   const [saveVoiceName, setSaveVoiceName] = useState("");
@@ -180,6 +238,7 @@ export default function SongsStudio() {
 
   function resetSongFields() {
     setActivePresetId("");
+    setQuickTestPresetId("");
     setForm(current => ({
       ...initial,
       engine: provider?.default_model || initial.engine,
@@ -287,7 +346,27 @@ export default function SongsStudio() {
     };
   }, [form.ref_audio_preset, savedVoices]);
 
+  function applyQuickTestPreset(presetId) {
+    setQuickTestPresetId(presetId);
+    const chosen = QUICK_SONG_TEST_PRESETS.find(item => item.id === presetId);
+    if (!chosen) return;
+    setActivePresetId("");
+    setUndoClear(null);
+    setForm(current => ({
+      ...current,
+      title: chosen.title,
+      caption: chosen.caption,
+      lyrics: chosen.lyrics,
+      language: chosen.language,
+      duration_seconds: chosen.duration_seconds,
+      vocal_style: chosen.vocal_style,
+      music_style: chosen.music_style,
+    }));
+    setError("");
+  }
+
   function applyPreset(preset) {
+    setQuickTestPresetId("");
     setActivePresetId(preset.id);
     setForm(current => {
       const currentTitleTrimmed = current.title.trim();
@@ -556,6 +635,29 @@ export default function SongsStudio() {
     </div>
 
     <form className="form-panel" onSubmit={generate}>
+      <div style={{ marginBottom: "14px", padding: "12px", borderRadius: "10px", background: "rgba(255, 255, 255, 0.03)", border: "1px solid rgba(255, 215, 130, 0.18)" }}>
+        <div className="song-label-row" style={{ marginBottom: "6px" }}>
+          <label htmlFor="quick-test-sample" style={{ fontWeight: 600 }}>Quick Test Sample (Auto-Fill Lyrics &amp; Style)</label>
+          {quickTestPresetId && (
+            <span style={{ fontSize: "12px", padding: "2px 8px", borderRadius: "999px", background: "rgba(46, 204, 113, 0.16)", color: "#8ff0b3", border: "1px solid rgba(46, 204, 113, 0.35)" }}>
+              Loaded Test Preset — Click Generate to Test Sur &amp; Diction
+            </span>
+          )}
+        </div>
+        <select
+          id="quick-test-sample"
+          value={quickTestPresetId}
+          onChange={e => applyQuickTestPreset(e.target.value)}
+          disabled={busy}
+          style={{ width: "100%" }}
+        >
+          <option value="">-- Select a 1-Click Hindi / Sanskrit Singing Test Preset --</option>
+          {QUICK_SONG_TEST_PRESETS.map(item => (
+            <option key={item.id} value={item.id}>{item.label}</option>
+          ))}
+        </select>
+      </div>
+
       <div className="voice-section-title"><Sparkles size={18} /><strong>Sanatan style presets</strong></div>
       <div className="song-presets">
         {SANATAN_PRESETS.map(preset => (
