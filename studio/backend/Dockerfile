@@ -5,7 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/tmp \
     TMPDIR=/tmp \
     SANATAN_STUDIO_DB=/app/data/studio.db \
-    PORT=7860
+    PORT=8000
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -23,6 +23,6 @@ COPY . .
 RUN mkdir -p /app/voices /app/temp /app/data /tmp/sanatan_dl_temp /tmp/sanatan_extract_audio \
     && chmod -R 777 /app /tmp
 
-EXPOSE 7860
+EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
