@@ -194,6 +194,8 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     ai_video_provider: "Hugging Face ZeroGPU",
     ai_video_model: DEFAULT_HF_VIDEO_SPACES[0],
     ai_video_spaces: DEFAULT_HF_VIDEO_SPACES,
+    ai_lipsync_integrated: true,
+    lipsync_spaces: ["fffiloni/EchoMimic", "gyrus2/lip-sync-generator", "akin23/SadTalker-API"],
     voiceover_generation_configured: true,
     prompt_enhancer_configured: true,
     voiceover_provider: "Gemini TTS -> NVIDIA Magpie -> HF Indic -> Edge Neural Hindi",
@@ -799,6 +801,35 @@ interface StudioAnimJob {
 }
 
 const ANIMATION_MAX_IMAGE_BYTES = 7 * 1024 * 1024; // 7 MB
+const LIPSYNC_MAX_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB
+const DEFAULT_HF_LIPSYNC_SPACES = ["fffiloni/EchoMimic", "gyrus2/lip-sync-generator", "akin23/SadTalker-API"];
+
+async function resolveAudioBytes(audioInput: unknown): Promise<{ bytes: Uint8Array; mimeType: string; ext: string }> {
+  const raw = String(audioInput || "").trim();
+  if (!raw) {
+    throw new HttpError(422, "Audio payload (audio_data) is required for lip-sync.");
+  }
+  let bytes: Uint8Array;
+  let mimeType = "audio/wav";
+  if (/^https?:\/\//i.test(raw)) {
+    const resp = await fetch(raw);
+    if (!resp.ok) throw new HttpError(422, `Could not fetch lip-sync audio URL (HTTP ${resp.status}).`);
+    bytes = new Uint8Array(await resp.arrayBuffer());
+    mimeType = (resp.headers.get("content-type") || "audio/wav").split(";")[0].trim().toLowerCase();
+  } else {
+    if (!raw.startsWith("data:audio/") || !raw.includes(";base64,")) {
+      throw new HttpError(422, "audio_data must be a valid base64 data:audio/... URI or http(s) URL.");
+    }
+    const [head, b64] = raw.split(";base64,", 2);
+    mimeType = head.slice(5).trim().toLowerCase() || "audio/wav";
+    bytes = base64ToUint8Array(b64);
+  }
+  if (!bytes.byteLength || bytes.byteLength > LIPSYNC_MAX_AUDIO_BYTES) {
+    throw new HttpError(413, "Audio payload must be between 1 byte and 15 MB.");
+  }
+  const ext = mimeType.includes("mpeg") || mimeType.includes("mp3") ? "mp3" : mimeType.includes("ogg") ? "ogg" : "wav";
+  return { bytes, mimeType, ext };
+}
 
 async function resolveAnimationImageBytes(imageInput: unknown): Promise<{ bytes: Uint8Array; mimeType: string }> {
   const raw = String(imageInput || "").trim();
@@ -1050,6 +1081,100 @@ export async function handleMediaRoutes(
         fps,
         motion_strength: motionStrength,
         seed,
+        ...(job.error ? { error: job.error } : {}),
+      },
+      202,
+      request,
+      env,
+    );
+  }
+
+  if (path === "/api/studio/lipsync" && method === "POST") {
+    const body = (await request.json()) as Record<string, unknown>;
+    const projectId = body.project_id ? String(body.project_id).trim() : null;
+    const sceneNumber = body.scene_number !== undefined && body.scene_number !== null ? Number(body.scene_number) : null;
+    const { bytes: imgBytes, mimeType: imgMime } = await resolveAnimationImageBytes(body.image_data);
+    const { bytes: audBytes, mimeType: audMime, ext: audExt } = await resolveAudioBytes(body.audio_data);
+    const seed = Number(body.seed ?? 420);
+    const imgExt = imgMime.includes("png") ? "png" : imgMime.includes("webp") ? "webp" : "jpg";
+    const jobId = `lip-${crypto.randomUUID().replace(/-/g, "")}`;
+    const now = Date.now() / 1000;
+
+    const job: StudioAnimJob = {
+      job_id: jobId,
+      kind: "animation",
+      project_id: projectId,
+      scene_number: sceneNumber,
+      status: "queued",
+      progress_message: "Queued for ZeroGPU AI Lip-Sync...",
+      error: "",
+      provider: "Hugging Face ZeroGPU Lip-Sync",
+      model: DEFAULT_HF_LIPSYNC_SPACES[0],
+      video_engine: "lipsync_echomimic",
+      space_id: DEFAULT_HF_LIPSYNC_SPACES[0],
+      camera_motion: "lipsync_talking_portrait",
+      duration_seconds: 5,
+      fps: 24,
+      motion_strength: 0.7,
+      seed,
+      mime_type: null,
+      video_url: null,
+      created_at: now,
+      updated_at: now,
+    };
+
+    let submitted = false;
+    let lastErr = "";
+
+    for (const spaceId of DEFAULT_HF_LIPSYNC_SPACES) {
+      const base = spaceUrl(spaceId);
+      const apiName = spaceId.includes("SadTalker") ? "predict" : "generate_video";
+      try {
+        const { result: eventId, tokenIndex } = await callWithHfTokenRotation(
+          env,
+          async (token) => {
+            const upImg = await uploadBytesToGradio(base, imgBytes, imgMime, `portrait.${imgExt}`, token);
+            const upAud = await uploadBytesToGradio(base, audBytes, audMime, `speech.${audExt}`, token);
+            const imgFile = { path: upImg, meta: { _type: "gradio.FileData" } };
+            const audFile = { path: upAud, meta: { _type: "gradio.FileData" } };
+            const args = spaceId.includes("EchoMimic")
+              ? [imgFile, audFile, 512, 512, 1200, seed, 0.1, 0.5, 12, 3, 2.5, 30, 16000, 24, "cuda"]
+              : [imgFile, audFile];
+            return await submitGradioCall(base, apiName, args, token);
+          },
+          true,
+        );
+        job.space_id = spaceId;
+        job.model = spaceId.split("/")[1] || spaceId;
+        job.token_index = tokenIndex;
+        job.gradio_event_id = eventId;
+        job.gradio_api_name = apiName;
+        job.status = "running";
+        job.progress_message = `Generating lip-synced video on ${spaceId} (HF slot #${tokenIndex >= 0 ? tokenIndex + 1 : 0})...`;
+        submitted = true;
+        break;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    if (!submitted) {
+      job.status = "failed";
+      job.error = lastErr || "Lip-Sync ZeroGPU Spaces are temporarily busy across all HF tokens.";
+      job.progress_message = "Lip-Sync submission failed.";
+    }
+
+    await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, 1800);
+    return jsonResponse(
+      {
+        ...(projectId ? { project_id: projectId, scene_number: sceneNumber } : {}),
+        job_id: jobId,
+        status: job.status,
+        poll_url: `/api/studio/jobs/${jobId}`,
+        provider: job.provider,
+        model: job.model,
+        space_id: job.space_id,
+        has_lip_sync: true,
         ...(job.error ? { error: job.error } : {}),
       },
       202,

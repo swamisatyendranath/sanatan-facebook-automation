@@ -502,3 +502,7 @@
 .drive-asset-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
 .song-clear-btn:disabled{opacity:.38;cursor:not-allowed}
 .undo-toast{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;margin:4px 0 8px;border-radius:7px;background:#1d1912;border:1px solid #594423;color:#e7cfa0;font-size:10px}
+.one-prompt-story-box{margin-bottom:14px;padding:12px 14px;border-radius:10px;background:linear-gradient(135deg,#18140d 0%,#12100b 100%);border:1px solid #49381d;display:flex;flex-direction:column;gap:10px}
+.one-prompt-story-box textarea{width:100%;min-height:66px;resize:vertical;border-radius:8px;border:1px solid #352b1a;background:#0e0c08;color:#f3ead9;padding:8px 10px;font-size:12px;line-height:1.45}
+.one-prompt-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;align-items:end}
+@media (max-width:640px){.one-prompt-story-box{padding:10px}.one-prompt-controls{grid-template-columns:1fr}}

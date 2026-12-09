@@ -14,6 +14,7 @@ import { handleDriveRoutes } from "./drive.js";
 import { handleMediaRoutes } from "./media.js";
 import { handleVoiceRoutes } from "./voice.js";
 import { handleSongsRoutes } from "./songs.js";
+import { handleStoryboardRoutes } from "./storyboard.js";
 
 const KV_PROJECTS_INDEX = "projects:index";
 
@@ -235,7 +236,9 @@ async function handleProjectRoutes(request: Request, env: Env, url: URL): Promis
       const project = projects[projectIdx];
 
       const configuredModel = (env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
-      const models = Array.from(new Set([configuredModel, "gemini-2.5-flash", "gemini-2.5-flash-lite"]));
+      const models = Array.from(
+        new Set([configuredModel, "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.8-flash"]),
+      );
       const promptText = buildGeminiPrompt(project);
 
       let lastErr = "Gemini script generation failed.";
@@ -328,6 +331,7 @@ export default {
       }
 
       const routeHandlers = [
+        () => handleStoryboardRoutes(request, env, url),
         () => handleProjectRoutes(request, env, url),
         () => handleMediaRoutes(request, env, ctx, url),
         () => handleVoiceRoutes(request, env, ctx, url),
