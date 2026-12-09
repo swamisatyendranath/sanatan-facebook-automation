@@ -649,10 +649,16 @@ export default function VisualAnimationStudio({ mediaStatus }) {
               <div key={token.index} style={{padding:"8px 10px",border:"1px solid var(--border, #444)",borderRadius:10}}>
                 <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
                   <strong>HF {token.index}</strong>
-                  <small>{token.status === "cooldown" || token.status === "quota_limited" ? "Quota / cooldown" : token.status === "active" ? "Last success" : "Ready / untested"}</small>
+                  <small>{token.status === "resting" || token.status === "cooldown" || token.status === "quota_limited" ? "Resting (24h ZeroGPU)" : token.status === "active" ? "Last success" : "Ready"}</small>
                 </div>
                 <small>{token.masked}</small>
-                {token.cooldown_remaining_seconds > 0 && <small> · Retry in {Math.ceil(token.cooldown_remaining_seconds / 60)} min</small>}
+                {token.cooldown_remaining_seconds > 0 && (
+                  <small>
+                    {" "}· Resting {token.cooldown_remaining_seconds >= 3600
+                      ? `${Math.ceil(token.cooldown_remaining_seconds / 3600)}h`
+                      : `${Math.ceil(token.cooldown_remaining_seconds / 60)}m`}
+                  </small>
+                )}
                 {token.last_error && <small style={{display:"block",opacity:.75,marginTop:3}}>{token.last_error.slice(0,110)}</small>}
               </div>
             ))}
@@ -676,7 +682,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
                 {mediaStatus.gemini_image_configured && mediaStatus.nvidia_configured ? " · Google Imagen 3 / Gemini Priority" : ""}
               </strong>
               <span>
-                Chain: NVIDIA FLUX.1-dev (28 steps) -&gt; Google Imagen 3 / Gemini Image -&gt; Cloudflare -&gt; Pollinations · Animation: {mediaStatus.ai_video_model || "LTX-2.5 / Wan 2.2"}
+                Chain: Qwen-Image (5x HF Tokens, 3s spacing, 24h resting) -&gt; NVIDIA FLUX.1-dev -&gt; Google Imagen 3 / Gemini Image · Animation: {mediaStatus.ai_video_model || "LTX-2.5 / Wan 2.2"}
               </span>
             </div>
           </div>

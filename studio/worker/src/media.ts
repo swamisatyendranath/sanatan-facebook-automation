@@ -82,13 +82,13 @@ export const IMAGE_STYLE_PRESETS: Record<string, { label: string; suffix: string
 };
 
 export const IMAGE_MODEL_CHOICES: Record<string, string> = {
-  auto: "Qwen-Image (Auto Fallback)",
+  auto: "Auto High-Quality (Qwen-Image -> NVIDIA FLUX -> Imagen 3)",
   qwen_image: "Qwen-Image • Hugging Face (ZeroGPU)",
   qwen_image_2512: "Qwen Image 2512 • Hugging Face (High Detail)",
   nvidia: "NVIDIA NIM • FLUX.1-dev -> FLUX.1-schnell",
   gemini_imagen: "Google Imagen 3 / Gemini Image",
-  cloudflare: "Cloudflare • FLUX.2-dev",
-  pollinations: "Pollinations AI • GPTImage / FLUX",
+  cloudflare: "Cloudflare • FLUX.2-dev (Manual Only)",
+  pollinations: "Pollinations AI • GPTImage / FLUX (Manual Only)",
 };
 
 export const VIDEO_ENGINE_CHOICES: Record<string, string> = {
@@ -183,7 +183,7 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     provider: primaryProvider,
     model: primaryModel,
     image_model_quality:
-      "Qwen-Image (HF ZeroGPU 3x Tokens) -> NVIDIA NIM (3x Keys) -> Google Gemini / Imagen (3x Keys) -> Cloudflare Workers AI -> Pollinations",
+      "Qwen-Image (HF ZeroGPU 5x Tokens, 3s spacing, 24h resting) -> NVIDIA NIM FLUX.1-dev -> Google Imagen 3 / Gemini Image (Manual-only: Cloudflare / Pollinations)",
     style_presets: Object.entries(IMAGE_STYLE_PRESETS).map(([id, cfg]) => ({ id, label: cfg.label })),
     aspect_ratios: Object.keys(ASPECT_RATIO_DIMENSIONS),
     upscale_scales: [2, 4],
@@ -661,27 +661,35 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   const addPol = () =>
     runners.push(["Pollinations AI", (fb) => tryPollinationsImage(env, { fullPrompt, width, height, seed, fallbackUsed: fb })]);
 
-  if (choice === "nvidia") {
-    addNvidia(); addQwen(); addGemini(); addCf(); addPol();
-  } else if (choice === "gemini_imagen") {
-    addGemini(); addQwen(); addNvidia(); addCf(); addPol();
-  } else if (choice === "cloudflare") {
-    addCf(); addQwen(); addNvidia(); addGemini(); addPol();
+  if (choice === "cloudflare") {
+    addCf();
   } else if (choice === "pollinations") {
-    addPol(); addQwen(); addNvidia(); addGemini(); addCf();
+    addPol();
+  } else if (choice === "nvidia") {
+    addNvidia();
+    addGemini();
+    if (hfReady) addQwen();
+  } else if (choice === "gemini_imagen") {
+    addGemini();
+    addNvidia();
+    if (hfReady) addQwen();
   } else if (choice === "qwen_image_2512") {
     addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
-    addNvidia(); addGemini(); addCf(); addPol();
+    addNvidia();
+    addGemini();
   } else if (choice === "qwen_image") {
     addQwen(DEFAULT_QWEN_IMAGE_SPACES);
-    addNvidia(); addGemini(); addCf(); addPol();
+    addNvidia();
+    addGemini();
   } else {
-    // Auto Priority #1: Qwen-Image (all HF_TOKENS round-robin + ZeroGPU fallback) -> NVIDIA NIM (3 keys) -> Gemini (3 keys) -> Cloudflare AI -> Pollinations
+    // Strict High-Quality Auto Chain (No Pollinations / Cloudflare Workers AI degradation):
+    // 1) Qwen-Image (5x HF Tokens, 3s spacing, 24h KV resting) -> 2) NVIDIA NIM FLUX.1-dev -> 3) Google Imagen 3 / Gemini Image
     if (referenceImages.length) {
-      addGemini(); addCf(); addPol();
+      addGemini();
     } else {
-      if (hfReady || true) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
-      addNvidia(); addGemini(); addCf(); addPol();
+      if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      addNvidia();
+      addGemini();
     }
   }
 
@@ -878,7 +886,7 @@ export async function handleMediaRoutes(
   }
 
   if (path === "/api/media/tokens-status" && method === "GET") {
-    return jsonResponse(getHfTokensStatus(env), 200, request, env);
+    return jsonResponse(await getHfTokensStatus(env), 200, request, env);
   }
 
   const sceneImgMatch = path.match(/^\/api\/projects\/([^/]+)\/scenes\/(\d+)\/image$/);

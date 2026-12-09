@@ -305,6 +305,156 @@ async function parseErrorDetail(resp: Response, fallback: string): Promise<strin
   }
 }
 
+async function resolveSourceToBytes(source: string): Promise<Uint8Array> {
+  if (source.startsWith("data:") && source.includes(";base64,")) {
+    return base64ToUint8Array(source.split(";base64,", 2)[1]);
+  }
+  if (/^https?:\/\//i.test(source)) {
+    const fetched = await fetch(source);
+    if (!fetched.ok) throw new HttpError(422, `Could not download asset image (HTTP ${fetched.status}).`);
+    return new Uint8Array(await fetched.arrayBuffer());
+  }
+  throw new HttpError(422, "Invalid image_data / image_url for Canva design creation.");
+}
+
+async function createCanvaDesignFromAsset(
+  env: Env,
+  opts: {
+    width: number;
+    height: number;
+    title: string;
+    assetId?: string;
+  },
+): Promise<ReturnType<typeof normalizeDesignItem>> {
+  const createPayload: Record<string, unknown> = {
+    design_type: {
+      type: "custom",
+      width: opts.width,
+      height: opts.height,
+    },
+    title: opts.title,
+  };
+  if (opts.assetId) {
+    createPayload.asset_id = opts.assetId;
+  }
+  const { response } = await canvaApiFetch(env, "/designs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(createPayload),
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(response, `Canva design creation failed (HTTP ${response.status}).`);
+    throw new HttpError(response.status >= 400 && response.status < 500 ? response.status : 502, detail);
+  }
+  const data = (await response.json()) as { design?: Record<string, unknown> };
+  return normalizeDesignItem(data.design || {});
+}
+
+async function exportCanvaDesignAndPoll(
+  env: Env,
+  designId: string,
+  body: Record<string, unknown>,
+): Promise<{
+  export_id: string;
+  design_id: string;
+  status: "success";
+  format: "png" | "jpg" | "mp4";
+  urls: string[];
+  download_url: string;
+  proxy_download_path: string;
+}> {
+  const rawFormat = String(body.format || "png").trim().toLowerCase();
+  const formatType: "png" | "jpg" | "mp4" =
+    rawFormat === "jpg" || rawFormat === "jpeg" ? "jpg" : rawFormat === "mp4" ? "mp4" : "png";
+
+  let formatObj: Record<string, unknown>;
+  if (formatType === "jpg") {
+    formatObj = {
+      type: "jpg",
+      quality: Math.max(1, Math.min(100, Math.round(Number(body.quality || 95)))),
+    };
+  } else if (formatType === "mp4") {
+    const orientation = String(body.orientation || "horizontal").toLowerCase();
+    const quality =
+      typeof body.quality === "string" && body.quality.trim()
+        ? body.quality.trim()
+        : orientation === "vertical"
+          ? "vertical_1080p"
+          : "horizontal_1080p";
+    formatObj = { type: "mp4", quality };
+  } else {
+    formatObj = { type: "png" };
+    if (Number.isFinite(Number(body.width)) && Number(body.width) >= 40) {
+      formatObj.width = Math.min(25000, Math.round(Number(body.width)));
+    }
+    if (Number.isFinite(Number(body.height)) && Number(body.height) >= 40) {
+      formatObj.height = Math.min(25000, Math.round(Number(body.height)));
+    }
+  }
+
+  const { response: startResp } = await canvaApiFetch(env, "/exports", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      design_id: designId,
+      format: formatObj,
+    }),
+  });
+
+  if (!startResp.ok) {
+    const detail = await parseErrorDetail(startResp, `Canva export request failed (HTTP ${startResp.status}).`);
+    throw new HttpError(startResp.status >= 400 && startResp.status < 500 ? startResp.status : 502, detail);
+  }
+
+  const startData = (await startResp.json()) as {
+    job?: {
+      id?: string;
+      status?: string;
+      urls?: string[];
+      error?: { message?: string; code?: string };
+    };
+  };
+
+  let job = startData.job;
+  const exportId = String(job?.id || "");
+  if (!exportId) {
+    throw new HttpError(502, "Canva export response missing job id.");
+  }
+
+  for (let attempt = 0; attempt < 30 && job?.status === "in_progress"; attempt += 1) {
+    await sleep(1400);
+    const { response: pollResp } = await canvaApiFetch(env, `/exports/${encodeURIComponent(exportId)}`, {
+      method: "GET",
+    });
+    if (!pollResp.ok) {
+      const detail = await parseErrorDetail(pollResp, `Canva export status poll failed (HTTP ${pollResp.status}).`);
+      throw new HttpError(502, detail);
+    }
+    const pollData = (await pollResp.json()) as typeof startData;
+    job = pollData.job;
+  }
+
+  if (job?.status === "failed") {
+    throw new HttpError(502, job.error?.message || "Canva design export failed.");
+  }
+  const urls = Array.isArray(job?.urls) ? job.urls : [];
+  if (job?.status !== "success" || !urls.length) {
+    throw new HttpError(504, "Timed out waiting for Canva export download URL.");
+  }
+
+  const downloadUrl = String(urls[0]);
+  const proxyDownloadPath = `/api/canva/exports/proxy?url=${encodeURIComponent(downloadUrl)}&ext=${encodeURIComponent(formatType)}`;
+  return {
+    export_id: exportId,
+    design_id: designId,
+    status: "success",
+    format: formatType,
+    urls,
+    download_url: downloadUrl,
+    proxy_download_path: proxyDownloadPath,
+  };
+}
+
 async function resolveAssetUploadPayload(request: Request): Promise<{ bytes: Uint8Array; name: string }> {
   const ct = (request.headers.get("content-type") || "").toLowerCase();
   if (ct.includes("multipart/form-data")) {
@@ -364,6 +514,21 @@ async function resolveAssetUploadPayload(request: Request): Promise<{ bytes: Uin
   throw new HttpError(422, "Unsupported asset format. Pass a base64 data URI, HTTPS URL, or multipart file.");
 }
 
+function safeCanvaAssetName(rawName: string): string {
+  const cleaned = String(rawName || "").trim() || "sanatan-asset.png";
+  const dotIdx = cleaned.lastIndexOf(".");
+  const ext = dotIdx > 0 ? cleaned.slice(dotIdx).replace(/[^A-Za-z0-9.]/g, "").slice(0, 6) || ".png" : ".png";
+  const rawStem = dotIdx > 0 ? cleaned.slice(0, dotIdx) : cleaned;
+  // Canva Asset-Upload-Metadata name_base64 strictly enforces <= 50 UTF-8 bytes
+  const asciiStem = rawStem
+    .replace(/[^\x20-\x7E]+/g, "-")
+    .replace(/[^A-Za-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const maxStemBytes = Math.max(8, 44 - ext.length);
+  const stem = (asciiStem || "sanatan-asset").slice(0, maxStemBytes).replace(/-+$/g, "") || "sanatan-asset";
+  return `${stem}${ext}`;
+}
+
 async function uploadAssetAndPoll(
   env: Env,
   bytes: Uint8Array,
@@ -374,7 +539,7 @@ async function uploadAssetAndPoll(
   job_id: string;
   thumbnail_url: string | null;
 }> {
-  const safeName = name.slice(0, 120) || "sanatan-asset.png";
+  const safeName = safeCanvaAssetName(name);
   const metadataHeader = JSON.stringify({ name_base64: utf8ToBase64(safeName) });
 
   const { response: startResp } = await canvaApiFetch(env, "/asset-uploads", {
@@ -728,46 +893,18 @@ export async function handleCanvaRoutes(
     let assetId = String(body.asset_id || "").trim();
     if (!assetId && (body.image_data || body.asset_data || body.image_url)) {
       const source = String(body.image_data || body.asset_data || body.image_url || "").trim();
-      let bytes: Uint8Array;
-      if (source.startsWith("data:") && source.includes(";base64,")) {
-        bytes = base64ToUint8Array(source.split(";base64,", 2)[1]);
-      } else if (/^https?:\/\//i.test(source)) {
-        const fetched = await fetch(source);
-        if (!fetched.ok) throw new HttpError(422, `Could not download asset image (HTTP ${fetched.status}).`);
-        bytes = new Uint8Array(await fetched.arrayBuffer());
-      } else {
-        throw new HttpError(422, "Invalid image_data / image_url for Canva design creation.");
-      }
+      const bytes = await resolveSourceToBytes(source);
       const uploadName = String(body.asset_name || title || "sanatan-frame").trim() + ".png";
       const uploaded = await uploadAssetAndPoll(env, bytes, uploadName);
       assetId = uploaded.asset_id;
     }
 
-    const createPayload: Record<string, unknown> = {
-      design_type: {
-        type: "custom",
-        width: dims.width,
-        height: dims.height,
-      },
+    const normalized = await createCanvaDesignFromAsset(env, {
+      width: dims.width,
+      height: dims.height,
       title,
-    };
-    if (assetId) {
-      createPayload.asset_id = assetId;
-    }
-
-    const { response } = await canvaApiFetch(env, "/designs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(createPayload),
+      assetId: assetId || undefined,
     });
-
-    if (!response.ok) {
-      const detail = await parseErrorDetail(response, `Canva design creation failed (HTTP ${response.status}).`);
-      throw new HttpError(response.status >= 400 && response.status < 500 ? response.status : 502, detail);
-    }
-
-    const data = (await response.json()) as { design?: Record<string, unknown> };
-    const normalized = normalizeDesignItem(data.design || {});
     return jsonResponse(
       {
         design: normalized,
@@ -779,6 +916,126 @@ export async function handleCanvaRoutes(
         width: dims.width,
         height: dims.height,
         preset: dims.preset,
+      },
+      200,
+      request,
+      env,
+    );
+  }
+
+  // 6b. 1-Click Automatic Canva Pro Thumbnail (Upload -> Create/Autofill -> Export PNG/JPG)
+  if (path === "/api/canva/auto-thumbnail" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const rawTitle = String(body.title || body.hindi_title || body.project_title || "Sanatan Studio Thumbnail").trim();
+    const title = rawTitle.slice(0, 255) || "Sanatan Studio Thumbnail";
+    const dims = resolveDesignDimensions({ ...body, preset: body.preset || "thumbnail" });
+    const rawFmt = String(body.format || "png").trim().toLowerCase();
+    const formatType = rawFmt === "jpg" || rawFmt === "jpeg" ? "jpg" : "png";
+
+    let assetId = String(body.asset_id || "").trim();
+    if (!assetId) {
+      const source = String(body.image_data || body.asset_data || body.image_url || "").trim();
+      if (!source) {
+        throw new HttpError(422, "Thumbnail image (image_data, asset_data, image_url, or asset_id) is required.");
+      }
+      const bytes = await resolveSourceToBytes(source);
+      const uploadName = timestampedMediaFilename("CanvaThumb", title, "png");
+      const uploaded = await uploadAssetAndPoll(env, bytes, uploadName);
+      assetId = uploaded.asset_id;
+    }
+
+    let design: ReturnType<typeof normalizeDesignItem> | null = null;
+    const brandTemplateId = String(body.brand_template_id || "").trim();
+    if (brandTemplateId) {
+      const autofillBody = {
+        brand_template_id: brandTemplateId,
+        title,
+        data: {
+          title: { type: "text", text: title },
+          headline: { type: "text", text: title },
+          image: { type: "image", asset_id: assetId },
+          background: { type: "image", asset_id: assetId },
+        },
+      };
+      const { response: autoResp } = await canvaApiFetch(env, "/autofills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(autofillBody),
+      });
+      if (autoResp.ok) {
+        const autoData = (await autoResp.json()) as {
+          job?: { id?: string; status?: string; result?: { design?: Record<string, unknown> } };
+        };
+        let autoJob = autoData.job;
+        const autoJobId = String(autoJob?.id || "");
+        for (let attempt = 0; attempt < 20 && autoJob?.status === "in_progress" && autoJobId; attempt += 1) {
+          await sleep(1200);
+          const { response: pollAuto } = await canvaApiFetch(env, `/autofills/${encodeURIComponent(autoJobId)}`, {
+            method: "GET",
+          });
+          if (!pollAuto.ok) break;
+          autoJob = ((await pollAuto.json()) as typeof autoData).job;
+        }
+        if (autoJob?.status === "success" && autoJob.result?.design) {
+          design = normalizeDesignItem(autoJob.result.design);
+        }
+      }
+    }
+
+    if (!design || !design.id) {
+      design = await createCanvaDesignFromAsset(env, {
+        width: dims.width,
+        height: dims.height,
+        title,
+        assetId,
+      });
+    }
+
+    await sleep(600);
+    const exported = await exportCanvaDesignAndPoll(env, design.id, {
+      format: formatType,
+      quality: body.quality || 95,
+      width: dims.width,
+      height: dims.height,
+    });
+
+    let imageData = "";
+    let mimeType = formatType === "jpg" ? "image/jpeg" : "image/png";
+    try {
+      const cdnResp = await fetch(exported.download_url);
+      if (cdnResp.ok) {
+        const outBytes = new Uint8Array(await cdnResp.arrayBuffer());
+        if (outBytes.byteLength > 0 && outBytes.byteLength <= 10 * 1024 * 1024) {
+          mimeType = cdnResp.headers.get("content-type")?.split(";")[0]?.trim() || detectImageMime(outBytes, mimeType);
+          imageData = arrayBufferToBase64(outBytes);
+        }
+      }
+    } catch {
+      // Proxy download URL still returned for frontend fetch
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        asset_id: assetId,
+        design_id: design.id,
+        title,
+        edit_url: design.edit_url,
+        view_url: design.view_url,
+        width: dims.width,
+        height: dims.height,
+        preset: dims.preset,
+        format: formatType,
+        mime_type: mimeType,
+        ...(imageData
+          ? {
+              image_data: imageData,
+              data_url: `data:${mimeType};base64,${imageData}`,
+            }
+          : {}),
+        export_id: exported.export_id,
+        download_url: exported.download_url,
+        proxy_download_path: exported.proxy_download_path,
       },
       200,
       request,
@@ -824,100 +1081,8 @@ export async function handleCanvaRoutes(
   if (exportMatch && method === "POST") {
     const designId = decodeURIComponent(exportMatch[1]);
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    const rawFormat = String(body.format || "png").trim().toLowerCase();
-    const formatType = rawFormat === "jpg" || rawFormat === "jpeg" ? "jpg" : rawFormat === "mp4" ? "mp4" : "png";
-
-    let formatObj: Record<string, unknown>;
-    if (formatType === "jpg") {
-      formatObj = {
-        type: "jpg",
-        quality: Math.max(1, Math.min(100, Math.round(Number(body.quality || 95)))),
-      };
-    } else if (formatType === "mp4") {
-      const orientation = String(body.orientation || "horizontal").toLowerCase();
-      const quality =
-        typeof body.quality === "string" && body.quality.trim()
-          ? body.quality.trim()
-          : orientation === "vertical"
-            ? "vertical_1080p"
-            : "horizontal_1080p";
-      formatObj = { type: "mp4", quality };
-    } else {
-      formatObj = { type: "png" };
-      if (Number.isFinite(Number(body.width)) && Number(body.width) >= 40) {
-        formatObj.width = Math.min(25000, Math.round(Number(body.width)));
-      }
-      if (Number.isFinite(Number(body.height)) && Number(body.height) >= 40) {
-        formatObj.height = Math.min(25000, Math.round(Number(body.height)));
-      }
-    }
-
-    const { response: startResp } = await canvaApiFetch(env, "/exports", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        design_id: designId,
-        format: formatObj,
-      }),
-    });
-
-    if (!startResp.ok) {
-      const detail = await parseErrorDetail(startResp, `Canva export request failed (HTTP ${startResp.status}).`);
-      throw new HttpError(startResp.status >= 400 && startResp.status < 500 ? startResp.status : 502, detail);
-    }
-
-    const startData = (await startResp.json()) as {
-      job?: {
-        id?: string;
-        status?: string;
-        urls?: string[];
-        error?: { message?: string; code?: string };
-      };
-    };
-
-    let job = startData.job;
-    const exportId = String(job?.id || "");
-    if (!exportId) {
-      throw new HttpError(502, "Canva export response missing job id.");
-    }
-
-    for (let attempt = 0; attempt < 30 && job?.status === "in_progress"; attempt += 1) {
-      await sleep(1400);
-      const { response: pollResp } = await canvaApiFetch(env, `/exports/${encodeURIComponent(exportId)}`, {
-        method: "GET",
-      });
-      if (!pollResp.ok) {
-        const detail = await parseErrorDetail(pollResp, `Canva export status poll failed (HTTP ${pollResp.status}).`);
-        throw new HttpError(502, detail);
-      }
-      const pollData = (await pollResp.json()) as typeof startData;
-      job = pollData.job;
-    }
-
-    if (job?.status === "failed") {
-      throw new HttpError(502, job.error?.message || "Canva design export failed.");
-    }
-    const urls = Array.isArray(job?.urls) ? job.urls : [];
-    if (job?.status !== "success" || !urls.length) {
-      throw new HttpError(504, "Timed out waiting for Canva export download URL.");
-    }
-
-    const downloadUrl = String(urls[0]);
-    const proxyDownloadPath = `/api/canva/exports/proxy?url=${encodeURIComponent(downloadUrl)}&ext=${encodeURIComponent(formatType)}`;
-    return jsonResponse(
-      {
-        export_id: exportId,
-        design_id: designId,
-        status: "success",
-        format: formatType,
-        urls,
-        download_url: downloadUrl,
-        proxy_download_path: proxyDownloadPath,
-      },
-      200,
-      request,
-      env,
-    );
+    const exported = await exportCanvaDesignAndPoll(env, designId, body);
+    return jsonResponse(exported, 200, request, env);
   }
 
   // 9. Safe Canva Export CDN Proxy (avoids browser CORS issues when importing PNG/JPG/MP4 into Studio)

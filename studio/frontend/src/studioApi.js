@@ -331,13 +331,13 @@ export const CAMERA_MOTION_OPTIONS = [
 ];
 
 export const IMAGE_MODEL_CHOICES = [
-  { id: "auto", label: "Qwen-Image (Auto Fallback)" },
+  { id: "auto", label: "Auto High-Quality (Qwen -> NVIDIA FLUX -> Imagen 3)" },
   { id: "qwen_image", label: "Qwen-Image • Hugging Face (ZeroGPU)" },
   { id: "qwen_image_2512", label: "Qwen Image 2512 • Hugging Face (High Detail)" },
   { id: "nvidia", label: "NVIDIA NIM • FLUX.1-dev -> FLUX.1-schnell" },
   { id: "gemini_imagen", label: "Google Imagen 3 / Gemini Image" },
-  { id: "cloudflare", label: "Cloudflare • FLUX.2-dev" },
-  { id: "pollinations", label: "Pollinations AI • GPTImage / FLUX" },
+  { id: "cloudflare", label: "Cloudflare • FLUX.2-dev (Manual Only)" },
+  { id: "pollinations", label: "Pollinations AI • GPTImage / FLUX (Manual Only)" },
 ];
 
 export const VIDEO_ENGINE_CHOICES = [

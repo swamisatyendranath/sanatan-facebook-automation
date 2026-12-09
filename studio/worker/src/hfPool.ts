@@ -1,4 +1,4 @@
-import { Env, splitKeyList } from "./types.js";
+import { Env, kvGetJson, kvPutJson, splitKeyList } from "./types.js";
 
 interface TokenHealth {
   cooldownUntil: number;
@@ -7,7 +7,19 @@ interface TokenHealth {
 }
 
 const TOKEN_HEALTH = new Map<string, TokenHealth>();
+const KV_HF_COOLDOWN_KEY = "hf:tokens:resting:v1";
+const RESTING_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours persistent resting cooldown
+const TOKEN_SWITCH_SPACING_MS = 3_000; // 3 seconds spacing between HF token switches
+
 let roundRobinCursor = 0;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function tokenKeyId(token: string): string {
+  return token.length > 6 ? token.slice(-6) : token;
+}
 
 export function spaceUrl(spaceId: string): string {
   const [owner, name] = spaceId.split("/", 2);
@@ -22,79 +34,143 @@ export function maskToken(token: string): string {
 
 export function isQuotaOrRateLimitError(statusOrMsg: number | string, bodyText = ""): boolean {
   if (typeof statusOrMsg === "number") {
-    if (statusOrMsg === 429 || statusOrMsg === 402) return true;
+    if (statusOrMsg === 429 || statusOrMsg === 402 || statusOrMsg === 503) return true;
   }
   const combined = `${statusOrMsg} ${bodyText}`.toLowerCase();
   return (
     combined.includes("429") ||
+    combined.includes("503") ||
     combined.includes("quota") ||
     combined.includes("zerogpu") ||
     combined.includes("rate limit") ||
     combined.includes("too many requests") ||
     combined.includes("exceeded") ||
-    combined.includes("gpu duration")
+    combined.includes("gpu duration") ||
+    combined.includes("service unavailable") ||
+    combined.includes("temporarily unavailable")
   );
 }
 
-export function getOrderedHfTokens(env: Env): Array<{ token: string; index: number; coolingDown: boolean }> {
+async function loadMergedHealth(env: Env): Promise<Record<string, TokenHealth>> {
+  const now = Date.now();
+  const persisted = await kvGetJson<Record<string, TokenHealth>>(env.STUDIO_KV, KV_HF_COOLDOWN_KEY, {});
+  const merged: Record<string, TokenHealth> = {};
+
+  for (const [id, st] of Object.entries(persisted || {})) {
+    if (st && Number(st.cooldownUntil || 0) > now) {
+      merged[id] = st;
+    }
+  }
+  for (const [tok, st] of TOKEN_HEALTH.entries()) {
+    const id = tokenKeyId(tok);
+    if (st.cooldownUntil > (merged[id]?.cooldownUntil || 0)) {
+      merged[id] = st;
+    }
+  }
+  return merged;
+}
+
+async function persistHealth(env: Env, healthMap: Record<string, TokenHealth>): Promise<void> {
+  const now = Date.now();
+  const pruned: Record<string, TokenHealth> = {};
+  for (const [id, st] of Object.entries(healthMap)) {
+    if (st && st.cooldownUntil > now) {
+      pruned[id] = st;
+    }
+  }
+  await kvPutJson(env.STUDIO_KV, KV_HF_COOLDOWN_KEY, pruned, 86400);
+}
+
+export async function getOrderedHfTokens(
+  env: Env,
+): Promise<Array<{ token: string; index: number; coolingDown: boolean; health?: TokenHealth }>> {
   const tokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
   if (!tokens.length) return [];
 
   const now = Date.now();
+  const healthMap = await loadMergedHealth(env);
   const start = roundRobinCursor % tokens.length;
   roundRobinCursor = (roundRobinCursor + 1) % tokens.length;
 
-  const ready: Array<{ token: string; index: number; coolingDown: boolean }> = [];
-  const cooling: Array<{ token: string; index: number; coolingDown: boolean }> = [];
+  const ready: Array<{ token: string; index: number; coolingDown: boolean; health?: TokenHealth }> = [];
+  const cooling: Array<{ token: string; index: number; coolingDown: boolean; health?: TokenHealth }> = [];
 
   for (let offset = 0; offset < tokens.length; offset += 1) {
     const idx = (start + offset) % tokens.length;
     const tok = tokens[idx];
-    const st = TOKEN_HEALTH.get(tok);
+    const st = healthMap[tokenKeyId(tok)] || TOKEN_HEALTH.get(tok);
     const isCooling = Boolean(st && st.cooldownUntil > now);
-    const entry = { token: tok, index: idx, coolingDown: isCooling };
+    const entry = { token: tok, index: idx, coolingDown: isCooling, health: st };
     if (isCooling) cooling.push(entry);
     else ready.push(entry);
   }
   return [...ready, ...cooling];
 }
 
-export function recordHfTokenSuccess(token: string): void {
+export async function recordHfTokenSuccess(env: Env, token: string): Promise<void> {
+  const id = tokenKeyId(token);
   const prev = TOKEN_HEALTH.get(token);
   TOKEN_HEALTH.set(token, {
     cooldownUntil: 0,
     lastError: "",
     uses: (prev?.uses || 0) + 1,
   });
+  const healthMap = await loadMergedHealth(env);
+  if (healthMap[id]) {
+    delete healthMap[id];
+    await persistHealth(env, healthMap);
+  }
 }
 
-export function recordHfTokenFailure(token: string, errorMsg: string, isQuota: boolean): void {
+export async function recordHfTokenFailure(env: Env, token: string, errorMsg: string, isQuota: boolean): Promise<void> {
+  const id = tokenKeyId(token);
   const prev = TOKEN_HEALTH.get(token);
-  TOKEN_HEALTH.set(token, {
-    cooldownUntil: isQuota ? Date.now() + 90_000 : 0,
+  const cooldownUntil = isQuota ? Date.now() + RESTING_COOLDOWN_MS : 0;
+  const record: TokenHealth = {
+    cooldownUntil,
     lastError: errorMsg.slice(0, 180),
     uses: (prev?.uses || 0) + 1,
-  });
+  };
+  TOKEN_HEALTH.set(token, record);
+  if (isQuota) {
+    const healthMap = await loadMergedHealth(env);
+    healthMap[id] = record;
+    await persistHealth(env, healthMap);
+  }
 }
 
-export function getHfTokensStatus(env: Env): Record<string, unknown> {
+export async function getHfTokensStatus(env: Env): Promise<Record<string, unknown>> {
   const tokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
   const now = Date.now();
+  const healthMap = await loadMergedHealth(env);
+  let restingCount = 0;
+
+  const items = tokens.map((tok, i) => {
+    const st = healthMap[tokenKeyId(tok)] || TOKEN_HEALTH.get(tok);
+    const resting = Boolean(st && st.cooldownUntil > now);
+    if (resting) restingCount += 1;
+    const remainingSec = resting ? Math.max(0, Math.ceil((st!.cooldownUntil - now) / 1000)) : 0;
+    return {
+      slot: i + 1,
+      index: i + 1,
+      masked: maskToken(tok),
+      cooling_down: resting,
+      resting,
+      status: resting ? "resting" : "ready",
+      cooldown_remaining_seconds: remainingSec,
+      resting_hours_remaining: resting ? Number((remainingSec / 3600).toFixed(1)) : 0,
+      uses: st?.uses || 0,
+      ...(resting && st?.lastError ? { last_error: st.lastError } : {}),
+    };
+  });
+
   return {
     configured: tokens.length > 0,
     token_count: tokens.length,
-    tokens: tokens.map((tok, i) => {
-      const st = TOKEN_HEALTH.get(tok);
-      const cooling = Boolean(st && st.cooldownUntil > now);
-      return {
-        slot: i + 1,
-        masked: maskToken(tok),
-        cooling_down: cooling,
-        status: cooling ? "cooldown" : "ready",
-        uses: st?.uses || 0,
-        ...(cooling && st?.lastError ? { last_error: st.lastError } : {}),
-      };
-    }),
+    ready_count: tokens.length - restingCount,
+    resting_count: restingCount,
+    cooldown_policy: "24h KV resting on ZeroGPU quota / 429 / 503 with 3s token spacing",
+    tokens: items,
   };
 }
 
@@ -113,7 +189,7 @@ export async function callWithHfTokenRotation<T>(
   fn: (token: string | undefined, tokenIndex: number) => Promise<T>,
   allowAnonymousFallback = false,
 ): Promise<{ result: T; tokenIndex: number }> {
-  const ordered = getOrderedHfTokens(env);
+  const ordered = await getOrderedHfTokens(env);
   if (!ordered.length) {
     if (allowAnonymousFallback) {
       return { result: await fn(undefined, -1), tokenIndex: -1 };
@@ -121,18 +197,31 @@ export async function callWithHfTokenRotation<T>(
     throw new Error("HF_TOKENS / HF_TOKEN is not configured.");
   }
 
+  const readyOnly = ordered.filter((item) => !item.coolingDown);
+  if (!readyOnly.length) {
+    throw new Error(
+      `All ${ordered.length} HF_TOKENS are currently in 24h ZeroGPU resting cooldown; switching to next studio provider.`,
+    );
+  }
+
   const errors: string[] = [];
-  for (const item of ordered) {
+  for (let attemptIdx = 0; attemptIdx < readyOnly.length; attemptIdx += 1) {
+    if (attemptIdx > 0) {
+      await sleep(TOKEN_SWITCH_SPACING_MS);
+    }
+    const item = readyOnly[attemptIdx];
     try {
       const result = await fn(item.token, item.index);
-      recordHfTokenSuccess(item.token);
+      await recordHfTokenSuccess(env, item.token);
       return { result, tokenIndex: item.index };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const status = err instanceof HfCallError ? err.status : 0;
       const quota = (err instanceof HfCallError && err.quota) || isQuotaOrRateLimitError(status, msg);
-      recordHfTokenFailure(item.token, msg, quota);
-      errors.push(`slot#${item.index + 1}(...${item.token.slice(-4)}): ${msg.slice(0, 140)}`);
+      await recordHfTokenFailure(env, item.token, msg, quota);
+      errors.push(
+        `slot#${item.index + 1}(...${item.token.slice(-4)})${quota ? "[24h-resting]" : ""}: ${msg.slice(0, 140)}`,
+      );
     }
   }
   throw new Error(errors.join(" | "));
