@@ -199,6 +199,50 @@ export async function sendAssetToCanvaEditor({
   };
 }
 
+export async function autoCreateCanvaThumbnail({
+  apiBase,
+  imageData = "",
+  title = "Sanatan Studio Thumbnail",
+  preset = "thumbnail",
+  format = "png",
+}) {
+  const base = String(apiBase || "").replace(/\/+$/, "");
+  if (!String(imageData || "").trim()) {
+    throw new Error("Thumbnail source image is required.");
+  }
+  const res = await studioFetch(`${base}/api/canva/auto-thumbnail`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      image_data: imageData,
+      title: String(title || "Sanatan Studio Thumbnail").slice(0, 200),
+      preset,
+      format,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(formatApiError(data.detail || data.error || `Canva auto-thumbnail failed (HTTP ${res.status}).`));
+  }
+
+  let dataUrl = data.data_url || (data.image_data ? `data:${data.mime_type || "image/png"};base64,${data.image_data}` : "");
+  if (!dataUrl && data.proxy_download_path) {
+    const dlRes = await studioFetch(`${base}${data.proxy_download_path}`);
+    if (!dlRes.ok) {
+      throw new Error(`Could not fetch exported Canva thumbnail (HTTP ${dlRes.status}).`);
+    }
+    const blob = await dlRes.blob();
+    dataUrl = await blobToDataUrl(blob);
+  }
+  if (!dataUrl) {
+    throw new Error("Canva export did not return downloadable image data.");
+  }
+  return {
+    ...data,
+    dataUrl,
+  };
+}
+
 export function CanvaProBar({
   apiBase,
   canvaStatus,

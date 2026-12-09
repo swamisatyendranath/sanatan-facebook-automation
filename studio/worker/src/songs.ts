@@ -102,7 +102,7 @@ export async function handleSongsRoutes(
   const method = request.method.toUpperCase();
 
   if (path === "/api/songs/tokens-status" && method === "GET") {
-    return jsonResponse(getHfTokensStatus(env), 200, request, env);
+    return jsonResponse(await getHfTokensStatus(env), 200, request, env);
   }
 
   if (path === "/api/songs/provider-info" && method === "GET") {

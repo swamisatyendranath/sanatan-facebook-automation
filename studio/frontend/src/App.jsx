@@ -7,6 +7,7 @@ import {
   CANVA_DESIGN_PRESETS,
   CanvaImportModal,
   CanvaProBar,
+  autoCreateCanvaThumbnail,
   buildCanvaLoginUrl,
   consumeCanvaCallbackParams,
   fetchCanvaStatusWithAuth,
@@ -394,6 +395,71 @@ function App() {
       }
     } catch (err) {
       setCanvaError(formatApiError(err?.message || err, "Could not open asset in Canva Pro."));
+    } finally {
+      setCanvaEditBusyKey("");
+    }
+  }
+
+  async function handleAutoCanvaThumbnail() {
+    if (!selectedProject || canvaEditBusyKey) return;
+    setCanvaEditBusyKey("auto-thumbnail");
+    setCanvaError("");
+    setCanvaNotice("");
+    try {
+      let srcImage =
+        sceneImages.thumbnail ||
+        sceneImages["1"] ||
+        Object.values(sceneImages).find(v => typeof v === "string" && v.startsWith("data:image")) ||
+        "";
+
+      if (!srcImage) {
+        const thumbPrompt = String(
+          selectedPlan?.thumbnail_prompt ||
+            selectedPlan?.scenes?.[0]?.visual_prompt ||
+            selectedProject?.topic ||
+            selectedProject?.title ||
+            "Divine Sanatan devotional cinema poster"
+        ).trim();
+        const genRes = await studioFetch(`${API}/api/studio/images/generate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: thumbPrompt,
+            style_preset: defaultSceneStyle || "photorealistic_mythology",
+            aspect_ratio: "16:9",
+            model_choice: projectImageModel || "auto",
+          }),
+        });
+        const genData = await safeParseJson(genRes);
+        if (!genRes.ok || !genData?.image_data) {
+          throw new Error(formatApiError(genData, "Could not generate base thumbnail artwork."));
+        }
+        srcImage = `data:${genData.mime_type || "image/png"};base64,${genData.image_data}`;
+      }
+
+      const thumbTitle = String(
+        selectedPlan?.scenes?.[0]?.on_screen_text ||
+          selectedPlan?.title ||
+          selectedProject?.title ||
+          "Sanatan Thumbnail"
+      ).trim();
+
+      const autoResult = await autoCreateCanvaThumbnail({
+        apiBase: API,
+        imageData: srcImage,
+        title: thumbTitle,
+        preset: "thumbnail",
+        format: "png",
+      });
+
+      await saveSceneImage(selectedProject.id, "thumbnail", autoResult.dataUrl);
+      setSceneImages(curr => ({ ...curr, thumbnail: autoResult.dataUrl }));
+      if (autoResult.edit_url) setCanvaLastEditUrl(autoResult.edit_url);
+      setCanvaNotice(`Canva Pro Thumbnail created, exported & applied to project (${autoResult.title}).`);
+      setNotice("Canva Pro 1-Click Thumbnail applied to Project Thumbnail Slot!");
+      if (driveStatus?.connected) loadDriveStatusAndAssets();
+    } catch (err) {
+      setCanvaError(formatApiError(err?.message || err, "Auto-Create Thumbnail via Canva Pro failed."));
     } finally {
       setCanvaEditBusyKey("");
     }
@@ -1879,7 +1945,7 @@ function App() {
               <div>
                 <strong>Stage 2 · Automatic character sheets, scene artwork &amp; AI motion</strong>
                 <span>
-                  Pipeline: NVIDIA FLUX.1-dev → Google Imagen 3 / Gemini Image → Cloudflare → Pollinations
+                  Pipeline: Qwen-Image (HF ZeroGPU 5x, 3s spacing) → NVIDIA FLUX.1-dev → Google Imagen 3 / Gemini Image
                   {referenceImageServiceConfigured ? " · Character reference locking ON." : "."}
                 </span>
               </div>
@@ -2249,6 +2315,17 @@ function App() {
               <div className="prompt-label-row">
                 <label>THUMBNAIL PROMPT &amp; CANVA PRO DESIGN (1280×720)</label>
                 <div className="song-label-actions">
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    style={{ padding: "5px 10px", fontSize: 12 }}
+                    onClick={handleAutoCanvaThumbnail}
+                    disabled={!!canvaEditBusyKey || !canvaStatus?.connected}
+                    title={canvaStatus?.connected ? "Upload artwork, create Canva 1280×720 design with Hindi title, export PNG & apply automatically" : "Connect Canva Pro first"}
+                  >
+                    {canvaEditBusyKey === "auto-thumbnail" ? <LoaderCircle className="spin" size={12}/> : <Sparkles size={12}/>}
+                    {canvaEditBusyKey === "auto-thumbnail" ? "Creating Canva Thumbnail…" : "Auto-Create Thumbnail via Canva Pro (1-Click)"}
+                  </button>
                   {(sceneImages.thumbnail || sceneImages["1"]) && (
                     <button
                       type="button"
@@ -2325,7 +2402,7 @@ function App() {
                 "02",
                 "Multi-Provider Scene Artwork & 4K Upscaler",
                 mediaStatus
-                  ? `NVIDIA FLUX.1-dev → Google Imagen 3 / Gemini Image → ${mediaStatus.cloudflare_configured ? `Cloudflare ${mediaStatus.model}` : "Cloudflare"} → Pollinations · 6 style presets`
+                  ? `Qwen-Image (HF ZeroGPU 5x) → NVIDIA FLUX.1-dev → Google Imagen 3 / Gemini Image · 6 style presets`
                   : "Checking /api/media/status...",
                 Boolean(mediaStatus?.image_generation_configured),
               ],
