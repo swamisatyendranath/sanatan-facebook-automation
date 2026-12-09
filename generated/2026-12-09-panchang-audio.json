@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-09",
+  "slot": "panchang",
+  "title": "दैनिक पंचांग | 9 दिसम्बर 2026 | सनातन का रहस्य",
+  "model": "gemini-2.5-flash-preview-tts",
+  "voice": "Charon",
+  "audio": "generated/2026-12-09-panchang-voice.wav",
+  "duration_seconds": 43.37
+}

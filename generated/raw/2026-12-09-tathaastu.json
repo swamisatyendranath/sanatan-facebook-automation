@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-08",
+  "date": "2026-12-09",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,64 +17,64 @@
     }
   },
   "vara": {
-    "name_en": "Tuesday",
-    "name_hi": "मंगलवार",
-    "name_sa": "Maṅgalavāra",
-    "name": "Tuesday",
-    "name_local": "मंगलवार"
+    "name_en": "Wednesday",
+    "name_hi": "बुधवार",
+    "name_sa": "Budhavāra",
+    "name": "Wednesday",
+    "name_local": "बुधवार"
   },
   "tithi": {
-    "number": 15,
-    "name": "Amavasya",
-    "paksha": "Krishna",
-    "full_name": "Krishna Amavasya",
+    "number": 1,
+    "name": "Pratipada",
+    "paksha": "Shukla",
+    "full_name": "Shukla Pratipada",
     "period": {
-      "start": "2026-12-08 04:13",
-      "end": "2026-12-09 06:21"
+      "start": "2026-12-09 06:21",
+      "end": "2026-12-10 08:46"
     },
-    "name_local": "अमावस्या",
-    "paksha_local": "कृष्ण",
-    "full_name_local": "कृष्ण अमावस्या"
+    "name_local": "प्रतिपदा",
+    "paksha_local": "शुक्ल",
+    "full_name_local": "शुक्ल प्रतिपदा"
   },
   "nakshatra": {
-    "number": 17,
-    "name": "Anuradha",
-    "deity": "Mitra",
-    "full_name": "Anuradha",
+    "number": 18,
+    "name": "Jyeshtha",
+    "deity": "Indra",
+    "full_name": "Jyeshtha",
     "period": {
-      "start": "2026-12-07 15:48",
-      "end": "2026-12-08 18:16"
+      "start": "2026-12-08 18:16",
+      "end": "2026-12-09 21:00"
     },
-    "name_local": "अनुराधा",
-    "deity_local": "मित्र",
-    "full_name_local": "अनुराधा"
+    "name_local": "ज्येष्ठा",
+    "deity_local": "इन्द्र",
+    "full_name_local": "ज्येष्ठ"
   },
   "yoga": {
-    "number": 7,
-    "name": "Sukarman",
-    "full_name": "Sukarma",
+    "number": 8,
+    "name": "Dhriti",
+    "full_name": "Dhriti",
     "period": {
-      "start": "2026-12-07 07:46",
-      "end": "2026-12-08 08:06"
+      "start": "2026-12-08 08:06",
+      "end": "2026-12-09 08:40"
     },
-    "name_local": "सुकर्मा",
-    "full_name_local": "सुकर्मा"
+    "name_local": "धृति",
+    "full_name_local": "धृति"
   },
   "karana": {
-    "number": 59,
-    "type_num": 9,
-    "name": "Chatushpada",
-    "full_name": "Chatushpada",
+    "number": 1,
+    "type_num": 11,
+    "name": "Kimstughna",
+    "full_name": "Kimstughna",
     "auspicious": true,
     "period": {
-      "start": "2026-12-08 04:13",
-      "end": "2026-12-08 17:15"
+      "start": "2026-12-09 06:21",
+      "end": "2026-12-09 19:32"
     },
-    "name_local": "चतुष्पद",
-    "full_name_local": "चतुष्पद"
+    "name_local": "किंस्तुघ्न",
+    "full_name_local": "किंस्तुघ्न"
   },
   "hindu_calendar": {
-    "amanta": "Kartik",
+    "amanta": "Margashirsha",
     "purnimanta": "Margashirsha",
     "saura_maasa": "Vrischika",
     "year": {
@@ -85,14 +85,14 @@
     "samvatsara": "Vikruti",
     "ayana": "Dakshinayana",
     "ritu": "Hemanta",
-    "amanta_month_key": "Kartik",
-    "amanta_month_num": 8,
+    "amanta_month_key": "Margashirsha",
+    "amanta_month_num": 9,
     "purnimanta_month_key": "Margashirsha",
     "purnimanta_month_num": 9,
     "is_adhika_maas": 0,
     "saura_maasa_key": "Vrischika",
     "saura_maasa_num": 8,
-    "sun_longitude_sidereal": 231.93,
+    "sun_longitude_sidereal": 232.95,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -101,44 +101,43 @@
     "shaka_samvat": 1948,
     "kali_yuga": 5127,
     "ayana_key": "DAKSHINAYANA",
-    "amanta_local": "कार्तिक",
+    "amanta_local": "मार्गशीर्ष",
     "purnimanta_local": "मार्गशीर्ष",
     "saura_maasa_local": "वृश्चिक",
     "samvatsara_local": "विकृति",
     "ritu_local": "हेमंत",
     "ayana_local": "दक्षिणायन",
-    "amanta_month_local": "कार्तिक",
+    "amanta_month_local": "मार्गशीर्ष",
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 30,
-    "illumination": 0.5
+    "phase_index": 1,
+    "illumination": 0.1
   },
   "special_day_flags": {
     "is_ekadashi": false,
     "is_purnima": false,
-    "is_amavasya": true,
+    "is_amavasya": false,
     "is_panchak": false,
     "is_bhadra": false,
-    "observance_level": "MAJOR",
-    "observance_level_local": "प्रमुख"
+    "observance_level": "NORMAL",
+    "observance_level_local": "सामान्य"
   },
   "next_transitions": {
     "tithi": {
-      "current": "Amavasya",
-      "next": "Pratipada",
-      "transition_at": "2026-12-09 06:21",
+      "current": "Pratipada",
+      "next": "Dwitiya",
+      "transition_at": "2026-12-10 08:46",
       "source": "Astronomical",
-      "current_local": "अमावस्या",
-      "next_local": "प्रतिपदा"
+      "current_local": "प्रतिपदा",
+      "next_local": "द्वितीया"
     },
     "nakshatra": {
-      "current": "Anuradha",
-      "next": "Jyeshtha",
-      "transition_at": "2026-12-08 18:16",
+      "current": "Jyeshtha",
+      "next": "Mula",
+      "transition_at": "2026-12-09 21:00",
       "source": "Astronomical",
-      "current_local": "अनुराधा",
-      "next_local": "ज्येष्ठ"
+      "current_local": "ज्येष्ठ"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",

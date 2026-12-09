@@ -798,6 +798,41 @@ interface StudioAnimJob {
   updated_at: number;
 }
 
+const ANIMATION_MAX_IMAGE_BYTES = 7 * 1024 * 1024; // 7 MB
+
+async function resolveAnimationImageBytes(imageInput: unknown): Promise<{ bytes: Uint8Array; mimeType: string }> {
+  const raw = String(imageInput || "").trim();
+  if (!raw) {
+    throw new HttpError(422, "Image payload must be between 1 byte and 7 MB (missing image_data).");
+  }
+  if (/^https?:\/\//i.test(raw)) {
+    let resp: Response;
+    try {
+      resp = await fetch(raw);
+    } catch {
+      throw new HttpError(422, "Could not fetch animation source image URL.");
+    }
+    if (!resp.ok) {
+      throw new HttpError(422, `Could not fetch animation source image URL (HTTP ${resp.status}).`);
+    }
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    if (bytes.byteLength < 1) {
+      throw new HttpError(422, "Image payload must be between 1 byte and 7 MB (fetched 0 bytes).");
+    }
+    if (bytes.byteLength > ANIMATION_MAX_IMAGE_BYTES) {
+      throw new HttpError(413, "Image payload must be between 1 byte and 7 MB.");
+    }
+    const ct = (resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    const mimeType = ct.startsWith("image/") ? ct : detectImageMime(bytes, "image/png");
+    return { bytes, mimeType };
+  }
+  const { bytes, mimeType } = decodeBase64ImageDataUrl(raw, ANIMATION_MAX_IMAGE_BYTES);
+  if (bytes.byteLength < 1) {
+    throw new HttpError(422, "Image payload must be between 1 byte and 7 MB.");
+  }
+  return { bytes, mimeType };
+}
+
 export async function handleMediaRoutes(
   request: Request,
   env: Env,
@@ -920,7 +955,7 @@ export async function handleMediaRoutes(
       if (!projects.some((p) => p.id === projectId)) throw new HttpError(404, "Project not found");
     }
     const body = (await request.json()) as Record<string, unknown>;
-    const { bytes, mimeType } = decodeBase64ImageDataUrl(String(body.image_data || ""), 8_000_000);
+    const { bytes, mimeType } = await resolveAnimationImageBytes(body.image_data);
     const motionPrompt = String(body.motion_prompt || "gentle devotional temple lighting motion").trim();
     const cameraMotion = String(body.camera_motion || "dolly_push_in");
     const videoEngine = String(body.video_engine || "auto_cinematic");

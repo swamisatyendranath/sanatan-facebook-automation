@@ -422,8 +422,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     setAnimError("");
     try {
       const rawUrl = await readFileAsDataUrl(file);
-      const prepped = file.size > 5_000_000 ? await resizeImageDataUrl(rawUrl, 1280, 0.92) : rawUrl;
-      setAnimSourceUrl(prepped);
+      setAnimSourceUrl(rawUrl);
     } catch (err) {
       setAnimError(err.message || "Could not load animation source image.");
     }
