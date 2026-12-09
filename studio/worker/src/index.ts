@@ -11,6 +11,7 @@ import {
   timingSafeEqualStr,
 } from "./types.js";
 import { handleDriveRoutes } from "./drive.js";
+import { handleCanvaRoutes } from "./canva.js";
 import { handleMediaRoutes } from "./media.js";
 import { handleVoiceRoutes } from "./voice.js";
 import { handleSongsRoutes } from "./songs.js";
@@ -27,7 +28,9 @@ function isExemptFromAccessGuard(path: string, method: string): boolean {
     path === "/api/drive/auth/callback" ||
     path === "/api/google-drive/status" ||
     path === "/api/google-drive/connect" ||
-    path === "/api/google-drive/oauth/callback"
+    path === "/api/google-drive/oauth/callback" ||
+    path === "/api/canva/auth/login" ||
+    path === "/api/canva/auth/callback"
   );
 }
 
@@ -337,6 +340,7 @@ export default {
         () => handleVoiceRoutes(request, env, ctx, url),
         () => handleSongsRoutes(request, env, ctx, url),
         () => handleDriveRoutes(request, env, ctx, url),
+        () => handleCanvaRoutes(request, env, url),
       ];
 
       for (const handler of routeHandlers) {

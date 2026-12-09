@@ -4,6 +4,13 @@ import SoundEffectsPanel from "./SoundEffectsPanel.jsx";
 import SongsStudio from "./SongsStudio.jsx";
 import VisualAnimationStudio from "./VisualAnimationStudio.jsx";
 import {
+  CANVA_DESIGN_PRESETS,
+  CanvaImportModal,
+  CanvaProBar,
+  buildCanvaLoginUrl,
+  sendAssetToCanvaEditor,
+} from "./CanvaProStudio.jsx";
+import {
   CAMERA_MOTION_OPTIONS,
   IMAGE_MODEL_CHOICES,
   IMAGE_STYLE_PRESETS,
@@ -25,7 +32,7 @@ import {
 import {
   ArrowLeft, AudioLines, Clapperboard, Cloud, CloudOff, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, RefreshCw, RotateCcw, Save, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
-  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn, ExternalLink
+  CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn, ExternalLink, Palette
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -249,6 +256,14 @@ function App() {
   const [driveAssets, setDriveAssets] = useState([]);
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveError, setDriveError] = useState("");
+  const [canvaStatus, setCanvaStatus] = useState({ configured: true, connected: false, profile_name: "" });
+  const [canvaBusy, setCanvaBusy] = useState(false);
+  const [canvaError, setCanvaError] = useState("");
+  const [canvaPreset, setCanvaPreset] = useState("thumbnail");
+  const [canvaEditBusyKey, setCanvaEditBusyKey] = useState("");
+  const [canvaLastEditUrl, setCanvaLastEditUrl] = useState("");
+  const [canvaImportOpen, setCanvaImportOpen] = useState(false);
+  const [canvaImportDefaultTarget, setCanvaImportDefaultTarget] = useState("thumbnail");
   const [projectVoiceChoice, setProjectVoiceChoice] = useState("Charon");
   const [projectImageModel, setProjectImageModel] = useState("auto");
   const [projectVideoEngine, setProjectVideoEngine] = useState("auto_cinematic");
@@ -318,6 +333,111 @@ function App() {
     }
   }
 
+  async function loadCanvaStatus() {
+    try {
+      const res = await studioFetch(`${API}/api/canva/status`);
+      if (!res.ok) return;
+      const cs = await safeParseJson(res);
+      setCanvaStatus(cs);
+      if (cs?.error) setCanvaError(cs.error);
+    } catch {
+      // Optional Canva check silently skipped when offline.
+    }
+  }
+
+  async function disconnectCanva() {
+    setCanvaBusy(true);
+    setCanvaError("");
+    try {
+      await studioFetch(`${API}/api/canva/disconnect`, { method: "POST" });
+      await loadCanvaStatus();
+    } catch (err) {
+      setCanvaError(err.message || "Could not disconnect Canva Pro.");
+    } finally {
+      setCanvaBusy(false);
+    }
+  }
+
+  async function editAssetInCanvaPro({ key = "scene", imageData = "", videoUrl = "", title = "Sanatan Studio", preset = canvaPreset }) {
+    if (canvaEditBusyKey) return;
+    setCanvaEditBusyKey(key);
+    setCanvaError("");
+    try {
+      const res = await sendAssetToCanvaEditor({
+        apiBase: API,
+        imageData,
+        videoUrl,
+        title,
+        preset,
+      });
+      if (res?.edit_url) {
+        setCanvaLastEditUrl(res.edit_url);
+      }
+      if (res?.popupBlocked) {
+        setCanvaError("Canva design created — click 'Open in Canva Pro Editor' above if your browser blocked the new tab.");
+      }
+    } catch (err) {
+      setCanvaError(formatApiError(err?.message || err, "Could not open asset in Canva Pro."));
+    } finally {
+      setCanvaEditBusyKey("");
+    }
+  }
+
+  async function handleImportCanvaAsset({ design, format, blob, dataUrl, targetSlot }) {
+    if (!selectedProject) return;
+    const isVideo = format === "mp4";
+    const slot = String(targetSlot || (isVideo ? "clip:1" : "thumbnail"));
+
+    if (isVideo || slot.startsWith("clip:")) {
+      const sceneNum = slot.startsWith("clip:")
+        ? slot.slice(5)
+        : String(selectedPlan?.scenes?.[0]?.scene_number || 1);
+      let persistUrl = dataUrl;
+      if (blob && blob.size <= 16_000_000) {
+        try {
+          persistUrl = await new Promise((resolve, reject) => {
+            const r = new FileReader();
+            r.onload = () => resolve(String(r.result || dataUrl));
+            r.onerror = () => reject(new Error("read failed"));
+            r.readAsDataURL(blob);
+          });
+        } catch {
+          persistUrl = dataUrl;
+        }
+      }
+      const meta = {
+        model: "Canva Pro Export",
+        fps: 24,
+        has_lip_sync: false,
+        resolution_note: `Imported from Canva design "${design?.title || "Design"}" (MP4)`,
+      };
+      await saveSceneVideo(selectedProject.id, sceneNum, persistUrl, meta);
+      setAnimatedClips(curr => ({
+        ...curr,
+        [sceneNum]: {
+          projectId: selectedProject.id,
+          sceneNumber: Number(sceneNum),
+          dataUrl: persistUrl,
+          metadata: meta,
+        },
+      }));
+      setNotice(`Imported Canva MP4 "${design?.title || "Design"}" into Scene ${sceneNum} video timeline.`);
+      return;
+    }
+
+    if (slot.startsWith("scene:")) {
+      const sceneNum = slot.slice(6);
+      await saveSceneImage(selectedProject.id, sceneNum, dataUrl);
+      setSceneImages(curr => ({ ...curr, [sceneNum]: dataUrl }));
+      setNotice(`Imported Canva ${format.toUpperCase()} "${design?.title || "Design"}" into Scene ${sceneNum} image.`);
+      return;
+    }
+
+    await saveSceneImage(selectedProject.id, "thumbnail", dataUrl);
+    setSceneImages(curr => ({ ...curr, thumbnail: dataUrl }));
+    setNotice(`Imported Canva ${format.toUpperCase()} "${design?.title || "Design"}" into Project Thumbnail slot.`);
+  }
+
   async function loadDriveStatusAndAssets() {
     try {
       const dsRes = await studioFetch(`${API}/api/drive/status`);
@@ -375,6 +495,7 @@ function App() {
         }
       } catch { setImageServiceConfigured(false); }
       await loadDriveStatusAndAssets();
+      await loadCanvaStatus();
     } catch {
       window.clearTimeout(wakeTimer);
       setApiState("offline");
@@ -383,6 +504,19 @@ function App() {
   }
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("canva_connected") === "true") {
+      setNotice("Canva Pro connected successfully!");
+      setCanvaError("");
+      params.delete("canva_connected");
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+    } else if (params.get("canva_error")) {
+      setCanvaError(params.get("canva_error") || "Canva connection failed.");
+      params.delete("canva_error");
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+    }
     loadProjects();
     function onAuthRequired() {
       setAuthNeeded(true);
@@ -1476,6 +1610,29 @@ function App() {
           <button className="icon-btn menu-btn" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20}/></button>
           <div className="breadcrumb">Workspace <span>/</span> <b>{nav.find(n => n.id === active)?.label}</b></div>
           <div className="topbar-right">
+            {canvaStatus?.connected ? (
+              <button
+                type="button"
+                className="drive-pill connected"
+                onClick={() => {
+                  setCanvaImportDefaultTarget("thumbnail");
+                  setCanvaImportOpen(true);
+                }}
+                title="Open Canva Pro Studio Import & Assets"
+              >
+                <Palette size={13}/>
+                <span>Canva Pro Connected</span>
+              </button>
+            ) : (
+              <a
+                className="drive-pill"
+                href={buildCanvaLoginUrl(API)}
+                title="Connect Canva Pro (OAuth 2.0 PKCE)"
+              >
+                <Palette size={13}/>
+                <span>Connect Canva Pro</span>
+              </a>
+            )}
             <button
               type="button"
               className={`drive-pill ${driveStatus?.connected ? "connected" : ""}`}
@@ -1628,6 +1785,19 @@ function App() {
           {selectedProject && active === "projects" && <button className="icon-btn" onClick={() => setSelectedProject(null)} aria-label="Back to projects"><ArrowLeft size={18}/> Back to projects</button>}
           <div className="page-heading"><div className="eyebrow"><span/> {selectedProject ? "PROJECT STORYBOARD & LIP-SYNC" : "AI STORYBOARD STUDIO"}</div><h1>{selectedProject ? selectedProject.title : "Story & Lip-Sync Studio."}</h1><p>{selectedProject ? "Your saved production brief, scene images, Hindi dialogues, and lip-synced videos." : "Enter a single story prompt to generate scenes, artwork, Hindi voiceovers, and lip-synced videos."}</p></div>
           {renderOnePromptStoryGenerator()}
+          <CanvaProBar
+            apiBase={API}
+            canvaStatus={canvaStatus}
+            canvaBusy={canvaBusy || !!canvaEditBusyKey}
+            canvaError={canvaError}
+            lastEditUrl={canvaLastEditUrl}
+            onDisconnect={disconnectCanva}
+            onRefreshStatus={loadCanvaStatus}
+            onOpenImport={() => {
+              setCanvaImportDefaultTarget("thumbnail");
+              setCanvaImportOpen(true);
+            }}
+          />
           {selectedProject && (
             <>
               <div className="pipeline-list">
@@ -1724,6 +1894,22 @@ function App() {
                   />
                 )}
               </label>
+              <label className="vs-inline-select">
+                <span>Canva Preset</span>
+                <select value={canvaPreset} onChange={e => setCanvaPreset(e.target.value)}>
+                  {CANVA_DESIGN_PRESETS.map(cp => <option key={cp.id} value={cp.id}>{cp.label}</option>)}
+                </select>
+              </label>
+              <button
+                className="secondary-btn"
+                type="button"
+                onClick={() => {
+                  setCanvaImportDefaultTarget("thumbnail");
+                  setCanvaImportOpen(true);
+                }}
+              >
+                <Palette size={15}/> Import from Canva
+              </button>
               <button
                 className={planDirty ? "primary-btn" : "secondary-btn"}
                 type="button"
@@ -1820,6 +2006,21 @@ function App() {
                         <button className="text-copy-btn" type="button" onClick={() => upscaleSceneImage(scene)} disabled={!!sceneUpscaleBusy}>
                           {sceneUpscaleBusy === sceneKey ? <LoaderCircle className="spin" size={13}/> : <ZoomIn size={13}/>} {sceneUpscaleBusy === sceneKey ? "Upscaling…" : "Upscale 2x"}
                         </button>
+                        <button
+                          className="text-copy-btn canva-inline-btn"
+                          type="button"
+                          onClick={() => editAssetInCanvaPro({
+                            key: `scene:${sceneKey}`,
+                            imageData: sceneImg,
+                            title: `${selectedProject?.title || "Sanatan"} · Scene ${scene.scene_number}`,
+                            preset: canvaPreset,
+                          })}
+                          disabled={!!canvaEditBusyKey}
+                          title="Upload to Canva & open in Canva Pro Editor"
+                        >
+                          {canvaEditBusyKey === `scene:${sceneKey}` ? <LoaderCircle className="spin" size={13}/> : <Palette size={13}/>}
+                          {canvaEditBusyKey === `scene:${sceneKey}` ? "Opening Canva…" : "Edit in Canva Pro"}
+                        </button>
                       </div>
                     </>
                   )}
@@ -1828,7 +2029,24 @@ function App() {
                       <video controls controlsList="nodownload" playsInline preload="metadata" src={clip.dataUrl}/>
                       <div className="scene-card-top">
                         <span>{clip.metadata?.has_lip_sync ? "AI LIP-SYNC VIDEO" : "REAL AI VIDEO"} · {clip.metadata?.model || "WAN 2.2"} · {clip.metadata?.fps || 24} FPS</span>
-                        <button className="text-copy-btn" type="button" onClick={() => downloadAnimatedClip(scene.scene_number)}><Download size={13}/> Download MP4</button>
+                        <div className="song-label-actions">
+                          <button
+                            className="text-copy-btn canva-inline-btn"
+                            type="button"
+                            onClick={() => editAssetInCanvaPro({
+                              key: `frame:${sceneKey}`,
+                              imageData: "",
+                              videoUrl: clip.dataUrl,
+                              title: `${selectedProject?.title || "Sanatan"} · Scene ${scene.scene_number} Frame`,
+                              preset: selectedProject?.format === "reel" ? "shorts" : "youtube",
+                            })}
+                            disabled={!!canvaEditBusyKey}
+                          >
+                            {canvaEditBusyKey === `frame:${sceneKey}` ? <LoaderCircle className="spin" size={13}/> : <Palette size={13}/>}
+                            Edit Frame in Canva
+                          </button>
+                          <button className="text-copy-btn" type="button" onClick={() => downloadAnimatedClip(scene.scene_number)}><Download size={13}/> Download MP4</button>
+                        </div>
                       </div>
                       <small>{clip.metadata?.resolution_note || "Included automatically in Render cinematic draft"}</small>
                     </div>
@@ -1985,7 +2203,43 @@ function App() {
               </div>
               <SoundEffectsPanel effects={soundEffects} onChange={updateSoundEffects} />
             </div>
-            <div className="plan-block"><label>THUMBNAIL PROMPT</label><p>{selectedPlan.thumbnail_prompt}</p></div>
+            <div className="plan-block">
+              <div className="prompt-label-row">
+                <label>THUMBNAIL PROMPT &amp; CANVA PRO DESIGN (1280×720)</label>
+                <div className="song-label-actions">
+                  {(sceneImages.thumbnail || sceneImages["1"]) && (
+                    <button
+                      type="button"
+                      className="text-copy-btn canva-inline-btn"
+                      onClick={() => editAssetInCanvaPro({
+                        key: "thumbnail",
+                        imageData: sceneImages.thumbnail || sceneImages["1"],
+                        title: `${selectedProject?.title || "Sanatan"} · YouTube Thumbnail`,
+                        preset: "thumbnail",
+                      })}
+                      disabled={!!canvaEditBusyKey}
+                    >
+                      {canvaEditBusyKey === "thumbnail" ? <LoaderCircle className="spin" size={12}/> : <Palette size={12}/>}
+                      {canvaEditBusyKey === "thumbnail" ? "Opening Canva…" : "Edit Thumbnail in Canva Pro"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="text-copy-btn"
+                    onClick={() => {
+                      setCanvaImportDefaultTarget("thumbnail");
+                      setCanvaImportOpen(true);
+                    }}
+                  >
+                    <Download size={12}/> Import from Canva
+                  </button>
+                </div>
+              </div>
+              <p>{selectedPlan.thumbnail_prompt}</p>
+              {sceneImages.thumbnail && (
+                <img className="scene-image-preview" style={{ marginTop: 10, maxWidth: 420 }} src={sceneImages.thumbnail} alt="Imported Canva Project Thumbnail" loading="lazy"/>
+              )}
+            </div>
             <div className="plan-block"><label>DESCRIPTION</label><p>{selectedPlan.description}</p></div>
             <div className="plan-block"><label>HASHTAGS</label><p>{(selectedPlan.hashtags || []).join(" ")}</p></div>
             <div className="plan-block"><label>YOUTUBE TAGS</label><p>{(selectedPlan.youtube_tags || []).join(", ")}</p></div>
@@ -2199,9 +2453,82 @@ function App() {
                 </div>
               )}
             </div>
+
+            <div className="settings-card">
+              <div className="settings-drive-head">
+                <div>
+                  <label className="field-label">CANVA PRO STUDIO (OAUTH 2.0 PKCE)</label>
+                  <p className="settings-help">
+                    {canvaStatus?.connected
+                      ? `Connected to Canva Pro${canvaStatus.profile_name ? ` as ${canvaStatus.profile_name}` : ""}. Edit generated frames/thumbnails directly in Canva & re-import PNG/JPG/MP4.`
+                      : "Authorize Canva Connect API to upload deity frames, open custom 1280×720 or 1920×1080 templates in Canva Pro, and import finished exports."}
+                  </p>
+                </div>
+                <span className={`drive-pill ${canvaStatus?.connected ? "connected" : ""}`}>
+                  <Palette size={13}/>
+                  <span>{canvaStatus?.connected ? "Connected to Canva Pro" : "Not Connected"}</span>
+                </span>
+              </div>
+
+              <div className="settings-uri-box">
+                <small>Authorized Canva OAuth Redirect URI:</small>
+                <div className="settings-uri-row">
+                  <code>{`${API.replace(/\/$/, "")}/api/canva/auth/callback`}</code>
+                  <button
+                    type="button"
+                    className="text-copy-btn"
+                    onClick={() => copyPrompt(`${API.replace(/\/$/, "")}/api/canva/auth/callback`, "canva-redirect-uri")}
+                  >
+                    {copiedPrompt === "canva-redirect-uri" ? <Check size={12}/> : <Copy size={12}/>} Copy
+                  </button>
+                </div>
+              </div>
+
+              {canvaError && <div className="notice"><AlertCircle size={15}/>{canvaError}</div>}
+
+              <div className="settings-actions">
+                {canvaStatus?.connected ? (
+                  <>
+                    <button type="button" className="primary-btn" onClick={() => { setSettingsOpen(false); setCanvaImportDefaultTarget("thumbnail"); setCanvaImportOpen(true); }}>
+                      <Download size={14}/> Import from Canva
+                    </button>
+                    <button type="button" className="secondary-btn" onClick={loadCanvaStatus} disabled={canvaBusy}>
+                      <RefreshCw size={14}/> Refresh Canva
+                    </button>
+                    <button type="button" className="secondary-btn" onClick={disconnectCanva} disabled={canvaBusy}>
+                      <Palette size={14}/> Disconnect Canva
+                    </button>
+                  </>
+                ) : (
+                  <a className="primary-btn canva-connect-link" href={buildCanvaLoginUrl(API)}>
+                    <Palette size={14}/> Connect Canva Pro
+                  </a>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}
+
+      <CanvaImportModal
+        open={canvaImportOpen}
+        onClose={() => setCanvaImportOpen(false)}
+        apiBase={API}
+        canvaConnected={Boolean(canvaStatus?.connected)}
+        defaultTarget={canvaImportDefaultTarget}
+        targetOptions={[
+          { id: "thumbnail", label: "Project Thumbnail Slot (PNG/JPG)" },
+          ...((selectedPlan?.scenes || []).map(sc => ({
+            id: `scene:${sc.scene_number}`,
+            label: `Scene ${sc.scene_number} Image${sc.title ? ` · ${sc.title}` : ""}`,
+          }))),
+          ...((selectedPlan?.scenes || []).map(sc => ({
+            id: `clip:${sc.scene_number}`,
+            label: `Scene ${sc.scene_number} Timeline Clip (MP4)`,
+          }))),
+        ]}
+        onImportAsset={handleImportCanvaAsset}
+      />
     </div>
   );
 }

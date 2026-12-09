@@ -19,6 +19,7 @@ import {
   Film,
   Image,
   LoaderCircle,
+  Palette,
   RotateCcw,
   Sparkles,
   Trash2,
@@ -27,6 +28,12 @@ import {
   X,
   ZoomIn,
 } from "lucide-react";
+import {
+  CANVA_DESIGN_PRESETS,
+  CanvaImportModal,
+  CanvaProBar,
+  sendAssetToCanvaEditor,
+} from "./CanvaProStudio.jsx";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 const GALLERY_DB = "sanatan-studio-visuals";
@@ -162,6 +169,92 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   const [animError, setAnimError] = useState("");
   const [animResult, setAnimResult] = useState(null);
   const [undoClear, setUndoClear] = useState(null);
+  const [canvaStatus, setCanvaStatus] = useState({ configured: true, connected: false, profile_name: "" });
+  const [canvaBusy, setCanvaBusy] = useState(false);
+  const [canvaError, setCanvaError] = useState("");
+  const [canvaPreset, setCanvaPreset] = useState("thumbnail");
+  const [canvaLastEditUrl, setCanvaLastEditUrl] = useState("");
+  const [canvaImportOpen, setCanvaImportOpen] = useState(false);
+
+  async function loadCanvaStatus() {
+    try {
+      const res = await studioFetch(`${API}/api/canva/status`);
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      setCanvaStatus(data);
+    } catch { /* ignore */ }
+  }
+
+  async function disconnectCanva() {
+    setCanvaBusy(true);
+    setCanvaError("");
+    try {
+      await studioFetch(`${API}/api/canva/disconnect`, { method: "POST" });
+      await loadCanvaStatus();
+    } catch (err) {
+      setCanvaError(err?.message || "Could not disconnect Canva.");
+    } finally {
+      setCanvaBusy(false);
+    }
+  }
+
+  async function openInCanvaPro({ imageData = "", videoUrl = "", title = "Sanatan Studio Visual" }) {
+    if (canvaBusy) return;
+    setCanvaBusy(true);
+    setCanvaError("");
+    try {
+      const res = await sendAssetToCanvaEditor({
+        apiBase: API,
+        imageData,
+        videoUrl,
+        title,
+        preset: canvaPreset,
+      });
+      if (res?.edit_url) setCanvaLastEditUrl(res.edit_url);
+      if (res?.popupBlocked) {
+        setCanvaError("Canva design created — click 'Open in Canva Pro Editor' above to launch.");
+      }
+    } catch (err) {
+      setCanvaError(formatApiError(err?.message || err, "Failed to send artwork to Canva Pro."));
+    } finally {
+      setCanvaBusy(false);
+    }
+  }
+
+  async function handleImportFromCanva({ design, format, dataUrl, targetSlot }) {
+    if (format === "mp4" || targetSlot === "anim-result") {
+      setAnimResult(prev => {
+        if (prev?.videoBlobUrl && prev.videoBlobUrl.startsWith("blob:")) {
+          try { URL.revokeObjectURL(prev.videoBlobUrl); } catch {}
+        }
+        return {
+          videoUrl: dataUrl,
+          model: "Canva Pro Export",
+          fps: 24,
+          duration_seconds: "Custom",
+          resolution_note: `Imported from Canva design "${design?.title || "Design"}" (MP4)`,
+        };
+      });
+      return;
+    }
+    const item = {
+      id: `canva-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      dataUrl,
+      provider: "Canva Pro",
+      model: format.toUpperCase(),
+      stylePreset: "Canva Import",
+      imageSize: design?.width && design?.height ? `${design.width}×${design.height}` : "High-Res",
+      aspectRatio,
+      seed: 0,
+      createdAt: Date.now(),
+    };
+    await persistGalleryItem(item);
+    setGallery(curr => [item, ...curr].slice(0, 24));
+    setActiveImage(item);
+    if (targetSlot === "anim-source") {
+      setAnimSourceUrl(dataUrl);
+    }
+  }
 
   function resetImageWorkspace() {
     setPrompt("");
@@ -190,6 +283,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   }
 
   useEffect(() => {
+    loadCanvaStatus();
     loadGalleryItems().then(items => {
       setGallery(items);
       if (items.length && !activeImage) {
@@ -536,6 +630,17 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         </p>
       </div>
 
+      <CanvaProBar
+        apiBase={API}
+        canvaStatus={canvaStatus}
+        canvaBusy={canvaBusy}
+        canvaError={canvaError}
+        lastEditUrl={canvaLastEditUrl}
+        onDisconnect={disconnectCanva}
+        onRefreshStatus={loadCanvaStatus}
+        onOpenImport={() => setCanvaImportOpen(true)}
+      />
+
       {hfTokenStatus?.configured && (
         <div className="notice" style={{display:"grid",gap:8,marginBottom:12}}>
           <strong>Hugging Face account rotation · {hfTokenStatus.token_count} accounts</strong>
@@ -861,6 +966,23 @@ export default function VisualAnimationStudio({ mediaStatus }) {
                   <Download size={14} />
                   Download PNG
                 </button>
+                <label className="vs-inline-select" style={{ marginLeft: 4 }}>
+                  <select value={canvaPreset} onChange={e => setCanvaPreset(e.target.value)} aria-label="Canva design size preset">
+                    {CANVA_DESIGN_PRESETS.map(cp => <option key={cp.id} value={cp.id}>{cp.label}</option>)}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="secondary-btn canva-inline-btn"
+                  onClick={() => openInCanvaPro({
+                    imageData: activeImage.dataUrl,
+                    title: `Sanatan Artwork · ${activeImage.stylePreset || "Visual"}`,
+                  })}
+                  disabled={canvaBusy}
+                >
+                  {canvaBusy ? <LoaderCircle className="spin" size={14} /> : <Palette size={14} />}
+                  {canvaBusy ? "Opening Canva…" : "Edit in Canva Pro"}
+                </button>
               </div>
             </>
           ) : (
@@ -1087,9 +1209,23 @@ export default function VisualAnimationStudio({ mediaStatus }) {
                 <video controls controlsList="nodownload" playsInline loop preload="metadata" src={animResult.videoUrl} />
                 <div className="scene-card-top">
                   <span>{animResult.model || "WAN 2.2"} · {animResult.fps} FPS · {animResult.duration_seconds}s</span>
-                  <button type="button" className="text-copy-btn" onClick={downloadAnimMp4}>
-                    <Download size={13} /> Download MP4
-                  </button>
+                  <div className="song-label-actions">
+                    <button
+                      type="button"
+                      className="text-copy-btn canva-inline-btn"
+                      onClick={() => openInCanvaPro({
+                        videoUrl: animResult.videoUrl,
+                        title: `Sanatan Motion Frame · ${animResult.model || "Clip"}`,
+                      })}
+                      disabled={canvaBusy}
+                    >
+                      {canvaBusy ? <LoaderCircle className="spin" size={13} /> : <Palette size={13} />}
+                      Edit Frame in Canva Pro
+                    </button>
+                    <button type="button" className="text-copy-btn" onClick={downloadAnimMp4}>
+                      <Download size={13} /> Download MP4
+                    </button>
+                  </div>
                 </div>
                 <small>{animResult.resolution_note}</small>
               </div>
@@ -1097,6 +1233,20 @@ export default function VisualAnimationStudio({ mediaStatus }) {
           </div>
         </div>
       </form>
+
+      <CanvaImportModal
+        open={canvaImportOpen}
+        onClose={() => setCanvaImportOpen(false)}
+        apiBase={API}
+        canvaConnected={Boolean(canvaStatus?.connected)}
+        defaultTarget="gallery"
+        targetOptions={[
+          { id: "gallery", label: "Studio Gallery & Active Preview (PNG/JPG)" },
+          { id: "anim-source", label: "Animation Source Frame (PNG/JPG)" },
+          { id: "anim-result", label: "Animation Video Result Slot (MP4)" },
+        ]}
+        onImportAsset={handleImportFromCanva}
+      />
     </section>
   );
 }

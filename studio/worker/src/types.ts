@@ -11,6 +11,9 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   GOOGLE_REDIRECT_URI?: string;
   GOOGLE_DRIVE_TOKEN_SECRET?: string;
+  CANVA_CLIENT_ID?: string;
+  CANVA_CLIENT_SECRET?: string;
+  CANVA_REDIRECT_URI?: string;
   HF_TOKEN?: string;
   HF_TOKENS?: string;
   NVIDIA_API_KEY?: string;
@@ -68,8 +71,8 @@ const STATIC_ORIGINS = new Set([
   "ionic://localhost",
 ]);
 
-export function resolveCorsOrigin(request: Request, env: Env): string | null {
-  const origin = (request.headers.get("Origin") || "").trim().replace(/\/+$/, "");
+export function isAllowedOriginValue(rawOrigin: string, env: Env): string | null {
+  const origin = (rawOrigin || "").trim().replace(/\/+$/, "");
   if (!origin) return null;
   if (STATIC_ORIGINS.has(origin) || ORIGIN_REGEX.test(origin)) {
     return origin;
@@ -82,6 +85,10 @@ export function resolveCorsOrigin(request: Request, env: Env): string | null {
     return origin;
   }
   return null;
+}
+
+export function resolveCorsOrigin(request: Request, env: Env): string | null {
+  return isAllowedOriginValue(request.headers.get("Origin") || "", env);
 }
 
 export function corsHeaders(request: Request, env: Env): Record<string, string> {
