@@ -107,6 +107,7 @@ export const CAMERA_MOTION_PROMPTS: Record<string, string> = {
 };
 
 const DEFAULT_QWEN_IMAGE_SPACES = ["Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast", "Qwen/Qwen-Image-2512"];
+const DEFAULT_HF_FLUX_SPACES = ["black-forest-labs/FLUX.1-dev", "multimodalart/FLUX.1-merged"];
 const DEFAULT_NVIDIA_IMAGE_MODELS = ["black-forest-labs/flux.1-dev", "black-forest-labs/flux.1-schnell"];
 const DEFAULT_IMAGEN3_MODELS = [
   "imagen-3.0-generate-002",
@@ -340,6 +341,7 @@ async function tryNvidiaImage(
         });
         if (!resp.ok) {
           errors.push(`${model} HTTP ${resp.status}`);
+          if (resp.status === 404 || resp.status === 401) break;
           continue;
         }
         const data = (await resp.json()) as {
@@ -366,6 +368,66 @@ async function tryNvidiaImage(
     }
   }
   throw new Error(errors.join("; ") || "NVIDIA NIM image generation failed.");
+}
+
+async function tryHfFluxImage(
+  env: Env,
+  opts: {
+    fullPrompt: string;
+    aspectRatio: string;
+    guidance: number;
+    seed: number | null;
+    fallbackUsed: boolean;
+  },
+): Promise<Record<string, unknown>> {
+  const dims: Record<string, [number, number]> = {
+    "1:1": [1024, 1024],
+    "9:16": [768, 1344],
+    "4:5": [896, 1120],
+    "16:9": [1344, 768],
+  };
+  const [w, h] = dims[opts.aspectRatio] || [768, 1344];
+  const errors: string[] = [];
+
+  for (const sp of DEFAULT_HF_FLUX_SPACES) {
+    const base = spaceUrl(sp);
+    const isMergedFast = sp.toLowerCase().includes("merged");
+    const steps = isMergedFast ? 8 : 28;
+    const gScale = Math.max(1, Math.min(15, opts.guidance || 3.5));
+    const args = [opts.fullPrompt, opts.seed ?? 0, opts.seed == null, w, h, gScale, steps];
+    try {
+      const { result, tokenIndex } = await callWithHfTokenRotation(
+        env,
+        async (token) => {
+          const eventId = await submitGradioCall(base, "infer", args, token);
+          const out = await waitGradioCallResult(base, "infer", eventId, token, 35_000);
+          const imgUrl = extractGradioFileUrl(base, out?.[0]);
+          if (!imgUrl) throw new HfCallError(`${sp}: empty Gradio image output`, 502, false);
+          const imgResp = await fetch(imgUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+          if (!imgResp.ok) {
+            throw new HfCallError(`${sp} image download HTTP ${imgResp.status}`, imgResp.status, isQuotaOrRateLimitError(imgResp.status));
+          }
+          const bytes = new Uint8Array(await imgResp.arrayBuffer());
+          if (bytes.byteLength < 512) throw new HfCallError(`${sp}: image too small`, 502, false);
+          return bytes;
+        },
+        true,
+      );
+      return {
+        mime_type: detectImageMime(result, "image/webp"),
+        image_data: arrayBufferToBase64(result),
+        provider: "Hugging Face FLUX.1-dev",
+        model: sp,
+        token_slot: tokenIndex >= 0 ? tokenIndex + 1 : 0,
+        fallback_used: opts.fallbackUsed,
+        reference_images_used: false,
+        image_size: `${w}x${h}`,
+      };
+    } catch (err) {
+      errors.push(`${sp}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  throw new Error(errors.join("; ") || "HF ZeroGPU FLUX.1-dev generation failed.");
 }
 
 async function tryGeminiImage(
@@ -671,6 +733,9 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   const addNvidia = () =>
     nvidiaReady &&
     runners.push(["NVIDIA NIM", (fb) => tryNvidiaImage(env, { fullPrompt, mergedNegative, aspectRatio, seed, fallbackUsed: fb })]);
+  const addHfFlux = () =>
+    !referenceImages.length &&
+    runners.push(["FLUX.1-dev (HF ZeroGPU)", (fb) => tryHfFluxImage(env, { fullPrompt, aspectRatio, guidance, seed, fallbackUsed: fb })]);
   const addImagen3 = () =>
     geminiReady &&
     !referenceImages.length &&
@@ -696,6 +761,7 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addPol();
   } else if (choice === "nvidia") {
     addNvidia();
+    if (hfReady) addHfFlux();
     addImagen3();
     if (hfReady) addQwen();
     addGeminiSafety();
@@ -703,24 +769,28 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addImagen3();
     addGeminiSafety();
     addNvidia();
+    if (hfReady) addHfFlux();
     if (hfReady) addQwen();
   } else if (choice === "qwen_image_2512") {
     addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
     addNvidia();
+    if (hfReady) addHfFlux();
     addImagen3();
     addGeminiSafety();
   } else if (choice === "qwen_image") {
     addQwen(DEFAULT_QWEN_IMAGE_SPACES);
     addNvidia();
+    if (hfReady) addHfFlux();
     addImagen3();
     addGeminiSafety();
   } else {
     // Strict High-Quality Auto Chain:
-    // 1) NVIDIA NIM FLUX.1-dev -> 2) Google Imagen 3 -> 3) Qwen-Image (5x HF Tokens, 3s spacing, 24h KV resting) -> Gemini Image safety fallback
+    // 1) NVIDIA NIM FLUX.1-dev / HF ZeroGPU FLUX.1-dev -> 2) Google Imagen 3 -> 3) Qwen-Image (5x HF Tokens, 3s spacing, 24h KV resting) -> Gemini Image safety fallback
     if (referenceImages.length) {
       addGeminiSafety();
     } else {
       addNvidia();
+      if (hfReady) addHfFlux();
       addImagen3();
       if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
       addGeminiSafety();
