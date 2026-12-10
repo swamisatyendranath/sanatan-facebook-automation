@@ -29,19 +29,27 @@ const TTS_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 const SONEX_MISSING_KEY_GUIDANCE =
   "Sonex API key is not configured yet. Add Worker secret `SONEX_API_KEY` via `npx wrangler secret put SONEX_API_KEY` (or Cloudflare Dashboard -> Workers & Pages -> sanatan-studio-backend -> Settings -> Variables and Secrets), or save your Sonex key in the Voice Cloning Sonex API Key box above.";
 
+function normalizeSonexApiKey(raw?: string): string {
+  return String(raw || "")
+    .trim()
+    .replace(/^['"]|['"]$/g, "")
+    .replace(/^Bearer\s+/i, "")
+    .trim();
+}
+
 async function resolveSonexKey(
   request: Request,
   env: Env,
 ): Promise<{ key: string; source: "header_override" | "kv_saved" | "worker_secret" | "none" }> {
-  const headerKey = (request.headers.get("X-Sonex-Api-Key") || "").trim();
+  const headerKey = normalizeSonexApiKey(request.headers.get("X-Sonex-Api-Key") || "");
   if (headerKey) return { key: headerKey, source: "header_override" };
   try {
-    const kvKey = (await env.STUDIO_KV?.get(KV_SONEX_API_KEY))?.trim() || "";
+    const kvKey = normalizeSonexApiKey((await env.STUDIO_KV?.get(KV_SONEX_API_KEY)) || "");
     if (kvKey) return { key: kvKey, source: "kv_saved" };
   } catch {
     // ignore KV read failure
   }
-  const secretKey = (env.SONEX_API_KEY || "").trim();
+  const secretKey = normalizeSonexApiKey(env.SONEX_API_KEY || env.SONEX_KEY || env.SONEX_LABS_API_KEY || "");
   if (secretKey) return { key: secretKey, source: "worker_secret" };
   return { key: "", source: "none" };
 }
@@ -856,7 +864,7 @@ export async function handleVoiceRoutes(
 
   if (path === "/api/voiceclone/sonex-key" && method === "POST") {
     const body = (await request.json()) as { sonex_api_key?: string };
-    const cleanKey = String(body.sonex_api_key || "").trim();
+    const cleanKey = normalizeSonexApiKey(String(body.sonex_api_key || ""));
     if (cleanKey) {
       await env.STUDIO_KV.put(KV_SONEX_API_KEY, cleanKey);
     } else {
