@@ -35,9 +35,9 @@ const TERTIARY_ACESTEP_V1_SPACE = "Sukhjitraja/ACE-Step";
 const DIFFRHYTHM_SPACE = "ASLP-lab/DiffRhythm2";
 
 const DEFAULT_ACESTEP_SPACES = [
-  SECONDARY_KIKU_SPACE,
-  PRIMARY_ACESTEP_V15_SPACE,
   TERTIARY_ACESTEP_V1_SPACE,
+  PRIMARY_ACESTEP_V15_SPACE,
+  SECONDARY_KIKU_SPACE,
 ];
 
 const CHUNK_MAX_SECONDS = 180;
@@ -137,7 +137,7 @@ function getCandidateSpaces(env: Env, engine: string, preferCoverCapability = fa
   );
   const eng = engine.toLowerCase().trim();
   const coverAwareOrder = preferCoverCapability
-    ? [PRIMARY_ACESTEP_V15_SPACE, TERTIARY_ACESTEP_V1_SPACE, SECONDARY_KIKU_SPACE]
+    ? [TERTIARY_ACESTEP_V1_SPACE, PRIMARY_ACESTEP_V15_SPACE, SECONDARY_KIKU_SPACE]
     : DEFAULT_ACESTEP_SPACES;
   const baseOrder =
     eng === "diffrhythm"
@@ -230,7 +230,184 @@ function normalizeSectionHeader(line: string, vocalDirection?: string): string |
   return `[${tag}]`;
 }
 
-export function prepareDevotionalLyrics(rawLyrics: string, vocalDirection?: string): string {
+const DEVANAGARI_CONSONANTS: Record<string, string> = {
+  क: "k", ख: "kh", ग: "g", घ: "gh", ङ: "ng",
+  च: "ch", छ: "chh", ज: "j", झ: "jh", ञ: "ny",
+  ट: "t", ठ: "th", ड: "d", ढ: "dh", ण: "n",
+  त: "t", थ: "th", द: "d", ध: "dh", न: "n",
+  प: "p", फ: "ph", ब: "b", भ: "bh", म: "m",
+  य: "y", र: "r", ल: "l", व: "v", श: "sh", ष: "sh", स: "s", ह: "h",
+  क़: "q", ख़: "kh", ग़: "gh", ज़: "z", ड़: "r", ढ़: "rh", फ़: "f",
+};
+
+const DEVANAGARI_VOWELS: Record<string, string> = {
+  अ: "a", आ: "aa", इ: "i", ई: "ee", उ: "u", ऊ: "oo",
+  ऋ: "ri", ए: "e", ऐ: "ai", ओ: "o", औ: "au", ॐ: "om",
+};
+
+const DEVANAGARI_MATRAS: Record<string, string> = {
+  "\u093e": "aa", // ा
+  "\u093f": "i",  // ि
+  "\u0940": "ee", // ी
+  "\u0941": "u",  // ु
+  "\u0942": "oo", // ू
+  "\u0943": "ri", // ृ
+  "\u0947": "e",  // े
+  "\u0948": "ai", // ै
+  "\u094b": "o",  // ो
+  "\u094c": "au", // ौ
+  "\u0945": "e",  // ॅ
+  "\u0949": "o",  // ॉ
+};
+
+const COMMON_PHONETIC_WORDS: Record<string, string> = {
+  में: "mein",
+  मैं: "main",
+  हैं: "hain",
+  है: "hai",
+  नहीं: "naheen",
+  ओम: "om",
+  ॐ: "om",
+  आँगन: "aangan",
+  जाएँ: "jaayein",
+  झुकाएँ: "jhukaayein",
+  बरसाएँ: "barsaayein",
+};
+
+function resolveAnusvaraRoman(nextConsonant: string | undefined): string {
+  if (!nextConsonant) return "m";
+  if ("पफबभम".includes(nextConsonant)) return "m";
+  return "n";
+}
+
+function transliterateDevanagariWord(word: string, languageCode = "hi"): string {
+  if (!/[\u0900-\u097f]/.test(word)) return word;
+  const direct = COMMON_PHONETIC_WORDS[word];
+  if (direct) return direct;
+
+  const chars = Array.from(word);
+  let out = "";
+  let i = 0;
+  let syllableCount = 0;
+
+  while (i < chars.length) {
+    const ch = chars[i];
+    const next = chars[i + 1];
+
+    // Nukta composition (e.g. ड़, ज़, फ़)
+    let consKey = ch;
+    let step = 1;
+    if (next === "\u093c" && DEVANAGARI_CONSONANTS[ch + next]) {
+      consKey = ch + next;
+      step = 2;
+    }
+
+    if (DEVANAGARI_VOWELS[ch]) {
+      let v = DEVANAGARI_VOWELS[ch];
+      i += 1;
+      if (chars[i] === "\u0902" || chars[i] === "\u0901") {
+        const afterNasal = chars[i + 1];
+        v += !afterNasal ? (languageCode === "sa" ? "m" : "n") : resolveAnusvaraRoman(afterNasal);
+        i += 1;
+      }
+      out += v;
+      syllableCount += 1;
+      continue;
+    }
+
+    const cons = DEVANAGARI_CONSONANTS[consKey];
+    if (cons) {
+      i += step;
+      const afterCons = chars[i];
+
+      if (afterCons === "\u094d") {
+        // Virama / halant: suppress vowel
+        out += cons;
+        i += 1;
+        continue;
+      }
+
+      if (afterCons && DEVANAGARI_MATRAS[afterCons]) {
+        let v = DEVANAGARI_MATRAS[afterCons];
+        i += 1;
+        if (chars[i] === "\u0902" || chars[i] === "\u0901") {
+          const afterNasal = chars[i + 1];
+          v += resolveAnusvaraRoman(afterNasal);
+          i += 1;
+        }
+        out += cons + v;
+        syllableCount += 1;
+        continue;
+      }
+
+      // Inherent 'a' (schwa) handling
+      const hasNasal = afterCons === "\u0902" || afterCons === "\u0901";
+      let nasalSuffix = "";
+      if (hasNasal) {
+        nasalSuffix = resolveAnusvaraRoman(chars[i + 1]);
+        i += 1;
+      }
+
+      const remainingNext = chars[i];
+      const nextAfterNext = chars[i + 1];
+      const isWordEnd = remainingNext === undefined;
+      const precededByHalant = i >= step + 1 && chars[i - step - (hasNasal ? 2 : 1)] === "\u094d";
+
+      let keepSchwa = true;
+      if (hasNasal) {
+        keepSchwa = true;
+      } else if (isWordEnd) {
+        // Keep trailing schwa in Sanskrit or after consonant conjuncts (e.g. nitya, satya), drop on Hindi bare endings (e.g. man, bhav, paar)
+        keepSchwa = precededByHalant || languageCode === "sa";
+      } else if (
+        syllableCount > 0 &&
+        DEVANAGARI_CONSONANTS[remainingNext] &&
+        nextAfterNext &&
+        Boolean(DEVANAGARI_MATRAS[nextAfterNext]) &&
+        chars[i + 2] !== "\u094d"
+      ) {
+        // Medial schwa syncope before CV syllable with full matra (e.g. karte, barsaayein), preserving C before final bare C (e.g. saagar, mandir)
+        keepSchwa = false;
+      }
+
+      out += cons + (keepSchwa ? "a" : "") + nasalSuffix;
+      syllableCount += 1;
+      continue;
+    }
+
+    if (ch === "\u0902" || ch === "\u0901") {
+      out += resolveAnusvaraRoman(chars[i + 1]);
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+export function transliterateDevanagariToPhoneticRoman(lyrics: string, languageCode = "hi"): string {
+  return String(lyrics || "")
+    .split("\n")
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || /^\[[^\]]+\]$/.test(trimmed)) return trimmed;
+      const romanLine = trimmed
+        .split(/(\s+|[,;:.!?()-]+)/)
+        .map((token) => transliterateDevanagariWord(token, languageCode))
+        .join("");
+      return romanLine.replace(/^[a-z]/, (c) => c.toUpperCase());
+    })
+    .join("\n");
+}
+
+export function prepareDevotionalLyrics(
+  rawLyrics: string,
+  vocalDirection?: string,
+  opts?: { transliterateRoman?: boolean; languageCode?: string },
+): string {
   const lines = String(rawLyrics || "").replace(/\r\n/g, "\n").split("\n");
   const normalizedLines: string[] = [];
 
@@ -286,6 +463,10 @@ export function prepareDevotionalLyrics(rawLyrics: string, vocalDirection?: stri
     result = `${result}\n[outro]\n`;
   } else if (!result.endsWith("\n")) {
     result = `${result}\n`;
+  }
+  if (opts?.transliterateRoman) {
+    result = transliterateDevanagariToPhoneticRoman(result, opts.languageCode || "hi");
+    if (!result.endsWith("\n")) result = `${result}\n`;
   }
   return result;
 }
@@ -622,14 +803,17 @@ function buildSpacePayload(opts: {
     };
   }
 
-  // Tertiary / ACE-Step v1: Sukhjitraja/ACE-Step (/__call__, 22 positional params)
+  // Primary / Hindustani Classical Singing + Cover: Sukhjitraja/ACE-Step (/__call__, 22 positional params)
+  // Always convert Devanagari to clear Phonetic Roman syllables for authentic Hindi/Sanskrit diction
+  const phoneticLyrics = transliterateDevanagariToPhoneticRoman(opts.lyrics, opts.languageCode);
+  const romanLyricsWithOutro = phoneticLyrics.endsWith("\n") ? phoneticLyrics : `${phoneticLyrics}\n`;
   const hasRef = Boolean(opts.refFileData);
   return {
     apiName: "__call__",
     data: [
       opts.durationSeconds, // [0] audio_duration
       opts.stylePrompt, // [1] prompt
-      opts.lyrics, // [2] lyrics
+      romanLyricsWithOutro, // [2] lyrics
       32, // [3] infer_step (32-45 range)
       5.5, // [4] guidance_scale
       "euler", // [5] scheduler_type
@@ -1153,7 +1337,7 @@ export async function handleSongsRoutes(
             space_id: cand,
             models: ["acestep-v15-xl-turbo", "acestep-v15-turbo"],
             engines: [
-              { id: "acestep-v15", label: `ACE-Step 1.5 Melodic Bhajan (${cand})`, reachable: true, supports_vocals: true },
+              { id: "acestep-v15", label: `ACE-Step Melodic Bhajan (${cand})`, reachable: true, supports_vocals: true },
               { id: "acestep-v1", label: "ACE-Step v1 (Classical Singing + Cover)", reachable: true, supports_vocals: true },
               { id: "diffrhythm", label: "DiffRhythm 2 (Full-Arrangement Vocals)", reachable: true, supports_vocals: true },
             ],
@@ -1319,6 +1503,7 @@ export async function handleSongsRoutes(
         progress_message: job.progress_message,
         duration_seconds: durationSeconds,
         normalized_lyrics: normalizedLyrics,
+        roman_lyrics: transliterateDevanagariToPhoneticRoman(normalizedLyrics, languageCode),
         ...(job.error ? { error: job.error } : {}),
       },
       202,
