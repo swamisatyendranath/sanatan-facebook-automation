@@ -82,11 +82,11 @@ export const IMAGE_STYLE_PRESETS: Record<string, { label: string; suffix: string
 };
 
 export const IMAGE_MODEL_CHOICES: Record<string, string> = {
-  auto: "Auto High-Quality (Qwen-Image -> NVIDIA FLUX -> Imagen 3)",
-  qwen_image: "Qwen-Image • Hugging Face (ZeroGPU)",
-  qwen_image_2512: "Qwen Image 2512 • Hugging Face (High Detail)",
+  auto: "Auto High-Quality (FLUX.1-dev -> Imagen 3 -> Qwen-Image)",
   nvidia: "NVIDIA NIM • FLUX.1-dev -> FLUX.1-schnell",
   gemini_imagen: "Google Imagen 3 / Gemini Image",
+  qwen_image: "Qwen-Image • Hugging Face (ZeroGPU)",
+  qwen_image_2512: "Qwen Image 2512 • Hugging Face (High Detail)",
   cloudflare: "Cloudflare • FLUX.2-dev (Manual Only)",
   pollinations: "Pollinations AI • GPTImage / FLUX (Manual Only)",
 };
@@ -108,12 +108,18 @@ export const CAMERA_MOTION_PROMPTS: Record<string, string> = {
 
 const DEFAULT_QWEN_IMAGE_SPACES = ["Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast", "Qwen/Qwen-Image-2512"];
 const DEFAULT_NVIDIA_IMAGE_MODELS = ["black-forest-labs/flux.1-dev", "black-forest-labs/flux.1-schnell"];
-const DEFAULT_GEMINI_IMAGE_MODELS = [
-  "gemini-2.5-flash-image",
+const DEFAULT_IMAGEN3_MODELS = [
   "imagen-3.0-generate-002",
   "imagen-4.0-generate-001",
   "imagen-4.0-fast-generate-001",
+];
+const DEFAULT_GEMINI_SAFETY_IMAGE_MODELS = [
+  "gemini-2.5-flash-image",
   "gemini-2.0-flash-exp-image-generation",
+];
+const DEFAULT_GEMINI_IMAGE_MODELS = [
+  ...DEFAULT_IMAGEN3_MODELS,
+  ...DEFAULT_GEMINI_SAFETY_IMAGE_MODELS,
 ];
 const DEFAULT_GEMINI_ENHANCE_MODELS = ["gemini-3.5-flash", "gemini-2.5-flash"];
 const DEFAULT_CLOUDFLARE_IMAGE_MODELS = [
@@ -137,22 +143,22 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
   const geminiReady = geminiKeys.length > 0;
   const hfReady = hfTokens.length > 0;
 
-  const primaryProvider = hfReady
-    ? "Hugging Face Qwen-Image"
-    : nvidiaReady
-      ? "NVIDIA NIM"
-      : geminiReady
-        ? "Google Gemini / Imagen"
+  const primaryProvider = nvidiaReady
+    ? "NVIDIA NIM"
+    : geminiReady
+      ? "Google Imagen 3 / Gemini"
+      : hfReady
+        ? "Hugging Face Qwen-Image"
         : cfAiReady
           ? "Cloudflare Workers AI"
           : "Pollinations AI";
 
-  const primaryModel = hfReady
-    ? "Qwen/Qwen-Image"
-    : nvidiaReady
-      ? DEFAULT_NVIDIA_IMAGE_MODELS[0]
-      : geminiReady
-        ? DEFAULT_GEMINI_IMAGE_MODELS[0]
+  const primaryModel = nvidiaReady
+    ? DEFAULT_NVIDIA_IMAGE_MODELS[0]
+    : geminiReady
+      ? DEFAULT_IMAGEN3_MODELS[0]
+      : hfReady
+        ? "Qwen/Qwen-Image"
         : cfAiReady
           ? DEFAULT_CLOUDFLARE_IMAGE_MODELS[0]
           : "pollinations/gptimage";
@@ -183,7 +189,7 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     provider: primaryProvider,
     model: primaryModel,
     image_model_quality:
-      "Qwen-Image (HF ZeroGPU 5x Tokens, 3s spacing, 24h resting) -> NVIDIA NIM FLUX.1-dev -> Google Imagen 3 / Gemini Image (Manual-only: Cloudflare / Pollinations)",
+      "NVIDIA NIM FLUX.1-dev -> Google Imagen 3 -> Qwen-Image (HF ZeroGPU 5x Tokens, 3s spacing, 24h resting) -> Gemini Image safety fallback (Manual-only: Cloudflare / Pollinations)",
     style_presets: Object.entries(IMAGE_STYLE_PRESETS).map(([id, cfg]) => ({ id, label: cfg.label })),
     aspect_ratios: Object.keys(ASPECT_RATIO_DIMENSIONS),
     upscale_scales: [2, 4],
@@ -201,6 +207,12 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     voiceover_provider: "Gemini TTS -> NVIDIA Magpie -> HF Indic -> Edge Neural Hindi",
   };
 }
+
+const DEVOTIONAL_TEXTURE_ANATOMY_SUFFIX =
+  "cinematic depth of field, ultra-sharp natural textures on woven silk vastram and filigree antique gold temple jewelry, carved sacred stone temple architecture in atmospheric background, warm volumetric brass diya glow and soft golden sunlight shafts, anatomically accurate body proportions, symmetrical eyes, well-formed natural hands and five-fingered mudras";
+
+const DEVOTIONAL_ANATOMY_NEGATIVE =
+  "malformed hands, fused fingers, extra fingers, missing fingers, mutated anatomy, extra limbs, distorted face";
 
 function composeStyledPrompt(opts: {
   prompt: string;
@@ -223,8 +235,11 @@ function composeStyledPrompt(opts: {
     opts.referenceLabels && opts.referenceLabels.length > 0
       ? `Maintain exact character/subject likeness from reference (${opts.referenceLabels.join(", ")}, weight ${(opts.referenceWeight ?? 0.75).toFixed(2)}). `
       : "";
-  const fullPrompt = `${refPrefix}${opts.prompt.trim()}, ${framing}, ${preset.suffix}`;
-  const mergedNegative = [preset.negative, (opts.negativePrompt || "").trim()].filter(Boolean).join(", ");
+  const userSubject = opts.prompt.trim();
+  const fullPrompt = `${refPrefix}${userSubject}, ${framing}, ${preset.suffix}, ${DEVOTIONAL_TEXTURE_ANATOMY_SUFFIX}`;
+  const mergedNegative = [preset.negative, DEVOTIONAL_ANATOMY_NEGATIVE, (opts.negativePrompt || "").trim()]
+    .filter(Boolean)
+    .join(", ");
   return { fullPrompt, mergedNegative };
 }
 
@@ -362,6 +377,7 @@ async function tryGeminiImage(
     height: number;
     aspectRatio: string;
     referenceImages: string[];
+    modelsOverride?: string[];
     fallbackUsed: boolean;
   },
 ) {
@@ -373,9 +389,12 @@ async function tryGeminiImage(
     const parsed = decodeBase64ImageDataUrl(ref);
     return { inlineData: { mimeType: parsed.mimeType, data: parsed.b64 } };
   });
-  const models = splitKeyList(env.GEMINI_IMAGE_MODELS).length
-    ? splitKeyList(env.GEMINI_IMAGE_MODELS)
-    : DEFAULT_GEMINI_IMAGE_MODELS;
+  const envModels = splitKeyList(env.GEMINI_IMAGE_MODELS);
+  const models = opts.modelsOverride?.length
+    ? opts.modelsOverride
+    : envModels.length
+      ? envModels
+      : DEFAULT_GEMINI_IMAGE_MODELS;
   const errors: string[] = [];
 
   for (const model of models) {
@@ -652,9 +671,19 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   const addNvidia = () =>
     nvidiaReady &&
     runners.push(["NVIDIA NIM", (fb) => tryNvidiaImage(env, { fullPrompt, mergedNegative, aspectRatio, seed, fallbackUsed: fb })]);
-  const addGemini = () =>
+  const addImagen3 = () =>
     geminiReady &&
-    runners.push(["Google Gemini / Imagen", (fb) => tryGeminiImage(env, { fullPrompt, mergedNegative, width, height, aspectRatio, referenceImages, fallbackUsed: fb })]);
+    !referenceImages.length &&
+    runners.push([
+      "Google Imagen 3",
+      (fb) => tryGeminiImage(env, { fullPrompt, mergedNegative, width, height, aspectRatio, referenceImages, modelsOverride: DEFAULT_IMAGEN3_MODELS, fallbackUsed: fb }),
+    ]);
+  const addGeminiSafety = () =>
+    geminiReady &&
+    runners.push([
+      "Google Gemini Image",
+      (fb) => tryGeminiImage(env, { fullPrompt, mergedNegative, width, height, aspectRatio, referenceImages, modelsOverride: DEFAULT_GEMINI_SAFETY_IMAGE_MODELS, fallbackUsed: fb }),
+    ]);
   const addCf = () =>
     cfReady &&
     runners.push(["Cloudflare Workers AI", (fb) => tryCloudflareWorkersAiImage(env, { fullPrompt, width, height, fallbackUsed: fb })]);
@@ -667,29 +696,34 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addPol();
   } else if (choice === "nvidia") {
     addNvidia();
-    addGemini();
+    addImagen3();
     if (hfReady) addQwen();
+    addGeminiSafety();
   } else if (choice === "gemini_imagen") {
-    addGemini();
+    addImagen3();
+    addGeminiSafety();
     addNvidia();
     if (hfReady) addQwen();
   } else if (choice === "qwen_image_2512") {
     addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
     addNvidia();
-    addGemini();
+    addImagen3();
+    addGeminiSafety();
   } else if (choice === "qwen_image") {
     addQwen(DEFAULT_QWEN_IMAGE_SPACES);
     addNvidia();
-    addGemini();
+    addImagen3();
+    addGeminiSafety();
   } else {
-    // Strict High-Quality Auto Chain (No Pollinations / Cloudflare Workers AI degradation):
-    // 1) Qwen-Image (5x HF Tokens, 3s spacing, 24h KV resting) -> 2) NVIDIA NIM FLUX.1-dev -> 3) Google Imagen 3 / Gemini Image
+    // Strict High-Quality Auto Chain:
+    // 1) NVIDIA NIM FLUX.1-dev -> 2) Google Imagen 3 -> 3) Qwen-Image (5x HF Tokens, 3s spacing, 24h KV resting) -> Gemini Image safety fallback
     if (referenceImages.length) {
-      addGemini();
+      addGeminiSafety();
     } else {
-      if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
       addNvidia();
-      addGemini();
+      addImagen3();
+      if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      addGeminiSafety();
     }
   }
 
@@ -723,9 +757,10 @@ async function enhanceVisualPrompt(env: Env, body: Record<string, unknown>) {
 
   if (keys.length) {
     const systemPrompt =
-      `Expand the user's short sacred/cinematic scene idea (${language}) into a vivid English image generation prompt while preserving core subject, deity/character, setting, and mood. ` +
+      `Expand the user's short sacred/cinematic scene idea (${language}) into a vivid English image generation prompt while strictly preserving every subject, deity/character detail, setting, and mood specified by the user. ` +
       `Style: ${preset.label} (${preset.suffix}). Aspect ratio: ${aspectRatio}. ` +
-      `Return strict JSON only with keys: enhanced_prompt (65-160 words), negative_prompt, camera_hint, lighting_notes.`;
+      `Include rich cinematic depth, sharp natural textures on silk vastram and filigree antique gold temple jewelry, carved sacred stone temple architecture backdrop, warm volumetric diya glow and soft sunlight beams, and strict anatomical precision with well-formed natural hands and five-fingered mudras. ` +
+      `Return strict JSON only with keys: enhanced_prompt (75-165 words), negative_prompt (must exclude malformed hands, extra fingers, distorted anatomy), camera_hint, lighting_notes.`;
 
     for (const model of DEFAULT_GEMINI_ENHANCE_MODELS) {
       for (const apiKey of keys) {
@@ -770,8 +805,8 @@ async function enhanceVisualPrompt(env: Env, body: Record<string, unknown>) {
   const ratioDesc = aspectRatio === "9:16" || aspectRatio === "4:5" ? "vertical 9:16 portrait framing" : "wide 16:9 cinema composition";
   return {
     original_prompt: cleaned,
-    enhanced_prompt: `${cleaned}, captured in ${ratioDesc} in ${preset.label} style: ${preset.suffix}, illuminated by warm flickering brass diya glow and soft golden-hour volumetric temple rays.`,
-    negative_prompt: preset.negative,
+    enhanced_prompt: `${cleaned}, captured in ${ratioDesc} in ${preset.label} style: ${preset.suffix}, ${DEVOTIONAL_TEXTURE_ANATOMY_SUFFIX}.`,
+    negative_prompt: `${preset.negative}, ${DEVOTIONAL_ANATOMY_NEGATIVE}`,
     camera_hint: ratioDesc,
     lighting_notes: "Warm golden brass diya key light with gentle atmospheric backlight",
     style_preset: stylePreset,

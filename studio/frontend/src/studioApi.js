@@ -331,11 +331,11 @@ export const CAMERA_MOTION_OPTIONS = [
 ];
 
 export const IMAGE_MODEL_CHOICES = [
-  { id: "auto", label: "Auto High-Quality (Qwen -> NVIDIA FLUX -> Imagen 3)" },
-  { id: "qwen_image", label: "Qwen-Image • Hugging Face (ZeroGPU)" },
-  { id: "qwen_image_2512", label: "Qwen Image 2512 • Hugging Face (High Detail)" },
+  { id: "auto", label: "Auto High-Quality (FLUX.1-dev -> Imagen 3 -> Qwen-Image)" },
   { id: "nvidia", label: "NVIDIA NIM • FLUX.1-dev -> FLUX.1-schnell" },
   { id: "gemini_imagen", label: "Google Imagen 3 / Gemini Image" },
+  { id: "qwen_image", label: "Qwen-Image • Hugging Face (ZeroGPU)" },
+  { id: "qwen_image_2512", label: "Qwen Image 2512 • Hugging Face (High Detail)" },
   { id: "cloudflare", label: "Cloudflare • FLUX.2-dev (Manual Only)" },
   { id: "pollinations", label: "Pollinations AI • GPTImage / FLUX (Manual Only)" },
 ];
@@ -571,4 +571,249 @@ export async function submitAndPollAnimationJob(endpointUrl, payload, apiBaseUrl
     }
   }
   throw new Error("AI animation timed out while waiting for the ZeroGPU queue.");
+}
+
+export async function extractLastFrameFromVideoUrl(videoUrl) {
+  if (!videoUrl) throw new Error("Clip 1 video URL is missing for last-frame capture.");
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.crossOrigin = "anonymous";
+  video.preload = "auto";
+  video.src = videoUrl;
+
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("Timed out reading Clip 1 metadata.")), 15_000);
+      video.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("Could not decode Clip 1 video for last-frame extraction."));
+      };
+    });
+
+    const targetTime = Number.isFinite(video.duration) && video.duration > 0.08
+      ? Math.max(0, video.duration - 0.04)
+      : 10;
+
+    await new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("Timed out seeking to final frame of Clip 1.")), 15_000);
+      video.onseeked = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("Failed to seek Clip 1 to its final frame."));
+      };
+      video.currentTime = targetTime;
+    });
+
+    const width = Math.max(2, video.videoWidth || 720);
+    const height = Math.max(2, video.videoHeight || 1280);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(video, 0, 0, width, height);
+    return canvas.toDataURL("image/png");
+  } finally {
+    video.removeAttribute("src");
+    try { video.load(); } catch {}
+  }
+}
+
+function loadReadyVideoElement(videoUrl) {
+  return new Promise((resolve, reject) => {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.crossOrigin = "anonymous";
+    video.preload = "auto";
+    const timer = window.setTimeout(() => reject(new Error("Timed out buffering animated clip for stitching.")), 20_000);
+    video.onloadeddata = () => {
+      window.clearTimeout(timer);
+      resolve(video);
+    };
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      reject(new Error("Could not decode animated video clip during 10s stitch."));
+    };
+    video.src = videoUrl;
+  });
+}
+
+function pickSupportedRecorderMimeType() {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return "";
+  }
+  const candidates = [
+    "video/mp4;codecs=avc1",
+    "video/mp4",
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8",
+    "video/webm",
+  ];
+  return candidates.find(type => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+export async function stitchTwoVideoClipsSeamless(clip1Url, clip2Url, targetFps = 24) {
+  if (typeof MediaRecorder === "undefined") {
+    throw new Error("This browser does not support in-browser video stitching (MediaRecorder unavailable).");
+  }
+  const [v1, v2] = await Promise.all([loadReadyVideoElement(clip1Url), loadReadyVideoElement(clip2Url)]);
+  const rawW = v1.videoWidth || v2.videoWidth || 720;
+  const rawH = v1.videoHeight || v2.videoHeight || 1280;
+  const width = Math.max(2, rawW - (rawW % 2));
+  const height = Math.max(2, rawH - (rawH % 2));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  if (typeof canvas.captureStream !== "function") {
+    throw new Error("Canvas stream capture is not supported in this browser.");
+  }
+
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(v1, 0, 0, width, height);
+
+  const mimeType = pickSupportedRecorderMimeType();
+  const stream = canvas.captureStream(targetFps);
+  const recorder = mimeType
+    ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_500_000 })
+    : new MediaRecorder(stream, { videoBitsPerSecond: 4_500_000 });
+  const chunks = [];
+  recorder.ondataavailable = ev => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  let rafId = 0;
+  try {
+    const donePromise = new Promise((resolve, reject) => {
+      recorder.onstop = resolve;
+      recorder.onerror = () => reject(new Error("In-browser video stitching failed."));
+    });
+
+    recorder.start(250);
+    let stage = 1;
+    await v1.play();
+
+    await new Promise((resolve, reject) => {
+      const tick = () => {
+        if (stage === 1) {
+          ctx.drawImage(v1, 0, 0, width, height);
+          const nearEnd = Number.isFinite(v1.duration) && v1.duration > 0.1 && v1.currentTime >= v1.duration - 0.03;
+          if (v1.ended || nearEnd) {
+            v1.pause();
+            stage = 2;
+            ctx.drawImage(v2, 0, 0, width, height);
+            v2.play().catch(reject);
+          }
+          rafId = window.requestAnimationFrame(tick);
+          return;
+        }
+        ctx.drawImage(v2, 0, 0, width, height);
+        const nearEnd2 = Number.isFinite(v2.duration) && v2.duration > 0.1 && v2.currentTime >= v2.duration - 0.03;
+        if (v2.ended || nearEnd2) {
+          v2.pause();
+          window.setTimeout(resolve, 60);
+          return;
+        }
+        rafId = window.requestAnimationFrame(tick);
+      };
+      rafId = window.requestAnimationFrame(tick);
+    });
+
+    recorder.stop();
+    await donePromise;
+
+    const finalMime = (recorder.mimeType || mimeType || "video/mp4").split(";")[0].trim();
+    const blob = new Blob(chunks, { type: finalMime });
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Could not encode stitched 10s video clip."));
+      reader.readAsDataURL(blob);
+    });
+    return {
+      blob,
+      blobUrl: URL.createObjectURL(blob),
+      dataUrl,
+      mimeType: finalMime,
+    };
+  } finally {
+    if (rafId) window.cancelAnimationFrame(rafId);
+    stream.getTracks().forEach(track => track.stop());
+    for (const v of [v1, v2]) {
+      try { v.pause(); } catch {}
+      v.removeAttribute("src");
+      try { v.load(); } catch {}
+    }
+  }
+}
+
+export async function submitAndPollSeamless10sAnimationJob(endpointUrl, payload, apiBaseUrl, onStatus) {
+  if (onStatus) {
+    onStatus({ status: "running", progress_message: "Part 1/2 (5s): Submitting Clip 1 from source image..." });
+  }
+  const clip1 = await submitAndPollAnimationJob(
+    endpointUrl,
+    { ...payload, duration_seconds: 5 },
+    apiBaseUrl,
+    st => onStatus && onStatus({ ...st, progress_message: `Part 1/2 (5s): ${st.progress_message || "Generating Clip 1..."}` }),
+  );
+
+  const clip1Src = clip1.videoBlobUrl || clip1.videoDataUrl || (clip1.video_data ? `data:${clip1.mime_type || "video/mp4"};base64,${clip1.video_data}` : "");
+  if (!clip1Src) {
+    throw new Error("Clip 1 completed without playable video data.");
+  }
+
+  if (onStatus) {
+    onStatus({ status: "running", space_id: clip1.space_id, progress_message: "Capturing exact final frame of Clip 1 for seamless motion bridge..." });
+  }
+  const lastFrameDataUrl = await extractLastFrameFromVideoUrl(clip1Src);
+
+  if (onStatus) {
+    onStatus({ status: "running", space_id: clip1.space_id, progress_message: "Part 2/2 (5s): Submitting Clip 2 from Clip 1 last frame..." });
+  }
+  const clip2 = await submitAndPollAnimationJob(
+    endpointUrl,
+    {
+      ...payload,
+      image_data: lastFrameDataUrl,
+      duration_seconds: 5,
+    },
+    apiBaseUrl,
+    st => onStatus && onStatus({ ...st, progress_message: `Part 2/2 (5s): ${st.progress_message || "Generating Clip 2..."}` }),
+  );
+
+  const clip2Src = clip2.videoBlobUrl || clip2.videoDataUrl || (clip2.video_data ? `data:${clip2.mime_type || "video/mp4"};base64,${clip2.video_data}` : "");
+  if (!clip2Src) {
+    throw new Error("Clip 2 completed without playable video data.");
+  }
+
+  if (onStatus) {
+    onStatus({ status: "running", space_id: clip2.space_id || clip1.space_id, progress_message: "Stitching Clip 1 (5s) + Clip 2 (5s) seamlessly in browser..." });
+  }
+  try {
+    const stitched = await stitchTwoVideoClipsSeamless(clip1Src, clip2Src, Number(payload?.fps) || 24);
+    return {
+      ...clip2,
+      duration_seconds: 10,
+      seamless_10s: true,
+      videoBlobUrl: stitched.blobUrl,
+      videoDataUrl: stitched.dataUrl,
+      mime_type: stitched.mimeType,
+      resolution_note: "10s seamless clip (Clip 1 5s -> exact last-frame bridge -> Clip 2 5s stitched cleanly)",
+    };
+  } finally {
+    if (clip1.videoBlobUrl?.startsWith("blob:")) {
+      try { URL.revokeObjectURL(clip1.videoBlobUrl); } catch {}
+    }
+    if (clip2.videoBlobUrl?.startsWith("blob:")) {
+      try { URL.revokeObjectURL(clip2.videoBlobUrl); } catch {}
+    }
+  }
 }
