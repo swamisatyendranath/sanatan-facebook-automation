@@ -341,9 +341,9 @@ export const IMAGE_MODEL_CHOICES = [
 ];
 
 export const VIDEO_ENGINE_CHOICES = [
-  { id: "auto_cinematic", label: "Auto Cinematic (LTX-2.5 -> Wan 2.2)" },
-  { id: "ltx_2_5_motion", label: "LTX-2.5 / LTX-2 (Kling-Class Motion)" },
-  { id: "wan_2_2_realism", label: "Wan 2.2 14B (Photoreal Realism)" },
+  { id: "auto_cinematic", label: "Auto Cinematic (LTX-2.5 / LTX-2.3 -> Wan 2.2)" },
+  { id: "ltx_2_5_motion", label: "LTX-2.5 / LTX-2 (Fast LTX Priority)" },
+  { id: "wan_2_2_realism", label: "Wan 2.2 14B Lightning (Photoreal Realism)" },
 ];
 
 export const PROJECT_VOICE_OPTIONS = [
@@ -535,12 +535,12 @@ export async function submitAndPollAnimationJob(endpointUrl, payload, apiBaseUrl
 
   const deadline = Date.now() + 900_000;
   let transientFailures = 0;
-  const MAX_POLL_RETRIES = 4;
+  const MAX_POLL_RETRIES = 6;
   while (Date.now() < deadline) {
-    await new Promise(resolve => window.setTimeout(resolve, 1800));
+    await new Promise(resolve => window.setTimeout(resolve, 2000));
     let pollRes;
     try {
-      pollRes = await studioFetch(pollUrl);
+      pollRes = await studioFetch(pollUrl, { signal: createRequestTimeoutSignal(30_000) });
     } catch (networkErr) {
       transientFailures += 1;
       if (transientFailures > MAX_POLL_RETRIES) {

@@ -14,7 +14,7 @@ const TOKEN_SWITCH_SPACING_MS = 3_000; // 3 seconds spacing between HF token swi
 
 let roundRobinCursor = 0;
 
-function sleep(ms: number): Promise<void> {
+export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
@@ -383,6 +383,12 @@ const FN_INDEX_CACHE = new Map<string, number>([
   ["https://multimodalart-qwen-image-fast.hf.space::infer", 1],
   ["https://qwen-qwen-image-edit.hf.space::infer", 2],
   ["https://black-forest-labs-flux-1-dev.hf.space::infer", 2],
+  ["https://munavirkk-ltx-2-5-video-studio.hf.space::generate_i2v", 12],
+  ["https://lightricks-ltx-2-3.hf.space::generate_video", 2],
+  ["https://lightricks-ltx-video-distilled.hf.space::image_to_video", 5],
+  ["https://zerogpu-aoti-wan2-2-fp8da-aoti-faster.hf.space::generate_video", 0],
+  ["https://saravutw-wan2-2-i2v-lightning-4-8step-custom.hf.space::generate_video", 0],
+  ["https://ast-1320-wan-2-2-14b-image-to-video-lightning.hf.space::generate_video", 1],
 ]);
 
 async function resolveGradioFnIndex(baseUrl: string, apiName: string, hfToken?: string): Promise<number | null> {
@@ -402,17 +408,16 @@ async function resolveGradioFnIndex(baseUrl: string, apiName: string, hfToken?: 
   return dep.id;
 }
 
-export async function runGradioQueueCall(
+export async function joinGradioQueue(
   baseUrl: string,
   apiName: string,
   data: unknown[],
   hfToken?: string,
-  timeoutMs = 35_000,
-): Promise<unknown[]> {
+): Promise<{ sessionHash: string; queueMode: "queue" | "call" }> {
   const fnIndex = await resolveGradioFnIndex(baseUrl, apiName, hfToken);
   if (fnIndex === null) {
     const eid = await submitGradioCall(baseUrl, apiName, data, hfToken);
-    return await waitGradioCallResult(baseUrl, apiName, eid, hfToken, timeoutMs);
+    return { sessionHash: eid, queueMode: "call" };
   }
 
   const sessionHash = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
@@ -426,9 +431,21 @@ export async function runGradioQueueCall(
   });
   if (!joinResp.ok) {
     const txt = await joinResp.text().catch(() => "");
-    throw new HfCallError(`Gradio queue/join HTTP ${joinResp.status}: ${txt.slice(0, 140)}`, joinResp.status, isQuotaOrRateLimitError(joinResp.status, txt));
+    throw new HfCallError(
+      `Gradio queue/join HTTP ${joinResp.status}: ${txt.slice(0, 140)}`,
+      joinResp.status,
+      isQuotaOrRateLimitError(joinResp.status, txt),
+    );
   }
+  return { sessionHash, queueMode: "queue" };
+}
 
+export async function waitGradioQueueResult(
+  baseUrl: string,
+  sessionHash: string,
+  hfToken?: string,
+  timeoutMs = 35_000,
+): Promise<unknown[]> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -438,7 +455,11 @@ export async function runGradioQueueCall(
     });
     if (!sseResp.ok || !sseResp.body) {
       const txt = await sseResp.text().catch(() => "");
-      throw new HfCallError(`Gradio queue/data HTTP ${sseResp.status}: ${txt.slice(0, 140)}`, sseResp.status, isQuotaOrRateLimitError(sseResp.status, txt));
+      throw new HfCallError(
+        `Gradio queue/data HTTP ${sseResp.status}: ${txt.slice(0, 140)}`,
+        sseResp.status,
+        isQuotaOrRateLimitError(sseResp.status, txt),
+      );
     }
 
     const reader = sseResp.body.getReader();
@@ -479,6 +500,20 @@ export async function runGradioQueueCall(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function runGradioQueueCall(
+  baseUrl: string,
+  apiName: string,
+  data: unknown[],
+  hfToken?: string,
+  timeoutMs = 35_000,
+): Promise<unknown[]> {
+  const { sessionHash, queueMode } = await joinGradioQueue(baseUrl, apiName, data, hfToken);
+  if (queueMode === "call") {
+    return await waitGradioCallResult(baseUrl, apiName, sessionHash, hfToken, timeoutMs);
+  }
+  return await waitGradioQueueResult(baseUrl, sessionHash, hfToken, timeoutMs);
 }
 
 export function extractGradioFileUrl(baseUrl: string, item: unknown): string {

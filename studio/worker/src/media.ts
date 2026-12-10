@@ -22,12 +22,17 @@ import {
   createHfRotationSession,
   extractGradioFileUrl,
   getHfTokensStatus,
+  isExplicitZeroGpuQuotaExhausted,
   isQuotaOrRateLimitError,
+  joinGradioQueue,
+  recordHfTokenFailure,
   runGradioQueueCall,
+  sleep,
   spaceUrl,
   submitGradioCall,
   uploadBytesToGradio,
   waitGradioCallResult,
+  waitGradioQueueResult,
 } from "./hfPool.js";
 
 export { getHfTokensStatus };
@@ -95,9 +100,9 @@ export const IMAGE_MODEL_CHOICES: Record<string, string> = {
 };
 
 export const VIDEO_ENGINE_CHOICES: Record<string, string> = {
-  auto_cinematic: "Auto Cinematic (LTX-2.5 -> Wan 2.2)",
-  ltx_2_5_motion: "LTX-2.5 / LTX-2 Motion",
-  wan_2_2_realism: "Wan 2.2 I2V 14B Realism",
+  auto_cinematic: "Auto Cinematic (LTX-2.5 / LTX-2.3 -> LTX-Distilled -> Wan 2.2)",
+  ltx_2_5_motion: "LTX-2.5 / LTX-2 Motion (Fast LTX Priority)",
+  wan_2_2_realism: "Wan 2.2 I2V 14B Lightning Realism",
 };
 
 export const CAMERA_MOTION_PROMPTS: Record<string, string> = {
@@ -139,12 +144,17 @@ const DEFAULT_CLOUDFLARE_IMAGE_MODELS = [
   "@cf/leonardo/lucid-origin",
   "@cf/black-forest-labs/flux-1-schnell",
 ];
-const DEFAULT_HF_VIDEO_SPACES = [
-  "Lightricks/LTX-2",
+const DEFAULT_LTX_VIDEO_SPACES = [
+  "munavirkk/ltx-2-5-video-studio",
+  "Lightricks/LTX-2-3",
   "Lightricks/ltx-video-distilled",
-  "zerogpu-aoti/wan2-2-fp8da-aoti-faster",
-  "Wan-AI/Wan2.2-I2V-A14B",
 ];
+const DEFAULT_WAN_VIDEO_SPACES = [
+  "Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom",
+  "zerogpu-aoti/wan2-2-fp8da-aoti-faster",
+  "AST-1320/Wan-2.2-14B-Image-to-Video-Lightning",
+];
+const DEFAULT_HF_VIDEO_SPACES = [...DEFAULT_LTX_VIDEO_SPACES, ...DEFAULT_WAN_VIDEO_SPACES];
 
 export function getStudioMediaStatus(env: Env): Record<string, unknown> {
   const cfAiReady = Boolean(env.AI || (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN));
@@ -1186,6 +1196,13 @@ interface StudioAnimJob {
   model: string;
   video_engine: string;
   space_id: string;
+  candidate_spaces?: string[];
+  candidate_index?: number;
+  space_failed_slots?: number[];
+  needs_resume?: boolean;
+  full_motion?: string;
+  source_kv_key?: string;
+  queue_mode?: "queue" | "call";
   token_index?: number;
   gradio_event_id?: string;
   gradio_api_name?: string;
@@ -1200,6 +1217,334 @@ interface StudioAnimJob {
   drive_autosaved?: boolean;
   created_at: number;
   updated_at: number;
+}
+
+const ANIM_JOB_TTL_SECONDS = 1800;
+const ANIM_POLL_TIMEOUT_MS = 45_000;
+
+function buildVideoSpaceArgs(
+  spaceId: string,
+  fileData: { path: string; url: string; mime_type: string; orig_name: string; is_stream: false; meta: { _type: "gradio.FileData" } },
+  opts: { fullMotion: string; durationSeconds: number; seed: number },
+): { apiName: string; data: unknown[] } {
+  const sp = spaceId.toLowerCase();
+  const clampedDur = Math.max(2, Math.min(6, Number(opts.durationSeconds) || 5));
+
+  // munavirkk/ltx-2-5-video-studio (/generate_i2v, 8 params)
+  if (sp.includes("ltx-2-5-video-studio")) {
+    return {
+      apiName: "generate_i2v",
+      data: [opts.fullMotion, fileData, 768, 512, clampedDur, false, opts.seed, "conv"],
+    };
+  }
+
+  // Lightricks/LTX-2-3 (/generate_video, 8 params)
+  if (sp.includes("ltx-2-3")) {
+    return {
+      apiName: "generate_video",
+      data: [fileData, opts.fullMotion, clampedDur, false, opts.seed, false, 512, 768],
+    };
+  }
+
+  // Lightricks/ltx-video-distilled (/image_to_video, 13 params)
+  if (sp.includes("ltx-video-distilled")) {
+    return {
+      apiName: "image_to_video",
+      data: [
+        opts.fullMotion,
+        "worst quality, inconsistent motion, blurry, static, watermark",
+        fileData,
+        null,
+        512,
+        704,
+        "image-to-video",
+        clampedDur,
+        9,
+        opts.seed,
+        false,
+        1.0,
+        true,
+      ],
+    };
+  }
+
+  // Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom (/generate_video, 16 params)
+  if (sp.includes("saravutw/wan2.2")) {
+    return {
+      apiName: "generate_video",
+      data: [
+        fileData,
+        null,
+        opts.fullMotion,
+        4,
+        "blurry, low quality, static, deformed, watermark",
+        clampedDur,
+        1.0,
+        1.0,
+        opts.seed,
+        false,
+        5,
+        "UniPCMultistep",
+        3.0,
+        16,
+        false,
+        true,
+      ],
+    };
+  }
+
+  // AST-1320/Wan-2.2-14B-Image-to-Video-Lightning (/generate_video, 18 params)
+  if (sp.includes("ast-1320/wan-2.2")) {
+    return {
+      apiName: "generate_video",
+      data: [
+        fileData,
+        null,
+        opts.fullMotion,
+        6,
+        "Bright tones, overexposed, static, blurry, watermark",
+        clampedDur,
+        1.0,
+        1.0,
+        opts.seed,
+        false,
+        6,
+        "UniPCMultistep",
+        3.0,
+        16,
+        true,
+        true,
+        true,
+        true,
+      ],
+    };
+  }
+
+  // zerogpu-aoti/wan2-2-fp8da-aoti-faster (/generate_video, 9 params)
+  return {
+    apiName: "generate_video",
+    data: [
+      fileData,
+      opts.fullMotion,
+      6,
+      "static, blurry, deformed face, text, watermark",
+      clampedDur,
+      1.0,
+      1.0,
+      opts.seed,
+      false,
+    ],
+  };
+}
+
+async function submitAnimAttempt(opts: {
+  env: Env;
+  job: StudioAnimJob;
+  bytes: Uint8Array;
+  mimeType: string;
+  startCandIdx: number;
+  session: HfRotationSession;
+}): Promise<boolean> {
+  const candidates = opts.job.candidate_spaces || DEFAULT_HF_VIDEO_SPACES;
+  const ext = opts.mimeType.includes("png") ? "png" : opts.mimeType.includes("webp") ? "webp" : "jpg";
+  let lastErr = opts.job.error || "";
+
+  for (let idx = opts.startCandIdx; idx < candidates.length; idx += 1) {
+    const spaceId = candidates[idx];
+    const base = spaceUrl(spaceId);
+    try {
+      const { result, tokenIndex } = await callWithHfTokenRotation(
+        opts.env,
+        async (token) => {
+          const uploadedPath = await uploadBytesToGradio(base, opts.bytes, opts.mimeType, `frame.${ext}`, token);
+          const fileData = {
+            path: uploadedPath,
+            url: `${base}/gradio_api/file=${uploadedPath}`,
+            mime_type: opts.mimeType,
+            orig_name: `frame.${ext}`,
+            is_stream: false as const,
+            meta: { _type: "gradio.FileData" as const },
+          };
+          const built = buildVideoSpaceArgs(spaceId, fileData, {
+            fullMotion: opts.job.full_motion || "gentle devotional motion",
+            durationSeconds: opts.job.duration_seconds,
+            seed: opts.job.seed,
+          });
+          const joined = await joinGradioQueue(base, built.apiName, built.data, token);
+          return { ...joined, apiName: built.apiName };
+        },
+        true,
+        opts.session,
+        2,
+        46,
+      );
+
+      opts.job.space_id = spaceId;
+      opts.job.model = spaceId.split("/")[1] || spaceId;
+      opts.job.candidate_index = idx;
+      opts.job.token_index = tokenIndex;
+      opts.job.gradio_event_id = result.sessionHash;
+      opts.job.gradio_api_name = result.apiName;
+      opts.job.queue_mode = result.queueMode;
+      opts.job.status = "running";
+      opts.job.updated_at = Date.now() / 1000;
+      opts.job.progress_message = `Rendering ${opts.job.model} on ${spaceId} (HF slot #${tokenIndex >= 0 ? tokenIndex + 1 : 0})...`;
+      return true;
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  opts.job.status = "failed";
+  opts.job.error = lastErr || "ZeroGPU video generation failed across all HF tokens and fallback Spaces.";
+  opts.job.progress_message = "ZeroGPU animation failed.";
+  opts.job.updated_at = Date.now() / 1000;
+  return false;
+}
+
+async function driveAnimJob(env: Env, _ctx: ExecutionContext, jobId: string, jobOverride?: StudioAnimJob): Promise<void> {
+  const job = jobOverride ?? (await kvGetJson<StudioAnimJob | null>(env.STUDIO_KV, `job:${jobId}`, null));
+  if (!job || (job.status !== "running" && job.status !== "queued")) return;
+
+  const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+  const hfSession = createHfRotationSession();
+  const spaceFailedTokens = new Set<string>();
+  for (const sIdx of job.space_failed_slots || []) {
+    if (hfTokens[sIdx]) {
+      spaceFailedTokens.add(hfTokens[sIdx]);
+      hfSession.exhaustedInSession.add(hfTokens[sIdx]);
+    }
+  }
+
+  // Cap hops per invocation cleanly under Cloudflare's 50-subrequest limit;
+  // GET /api/studio/jobs/:id resumes the next batch automatically if needed.
+  const MAX_HOPS_PER_RUN = 5;
+  if (!job.gradio_event_id && job.needs_resume) {
+    const srcObj = job.source_kv_key
+      ? await kvGetJson<{ b64: string; mimeType: string } | null>(env.STUDIO_KV, job.source_kv_key, null)
+      : null;
+    if (!srcObj?.b64) {
+      job.status = "failed";
+      job.progress_message = "ZeroGPU animation source image expired.";
+      job.updated_at = Date.now() / 1000;
+      await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+      return;
+    }
+    const resumed = await submitAnimAttempt({
+      env,
+      job,
+      bytes: base64ToUint8Array(srcObj.b64),
+      mimeType: srcObj.mimeType,
+      startCandIdx: job.candidate_index ?? 0,
+      session: hfSession,
+    });
+    job.needs_resume = false;
+    await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+    if (!resumed) return;
+  }
+
+  for (let hop = 0; hop < MAX_HOPS_PER_RUN; hop += 1) {
+    if (!job.gradio_event_id || !job.gradio_api_name) break;
+    const base = spaceUrl(job.space_id);
+    const hfToken = job.token_index !== undefined && job.token_index >= 0 ? hfTokens[job.token_index] : hfTokens[0];
+
+    try {
+      job.needs_resume = false;
+      job.updated_at = Date.now() / 1000;
+      await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+
+      const out =
+        job.queue_mode === "call"
+          ? await waitGradioCallResult(base, job.gradio_api_name, job.gradio_event_id, hfToken, ANIM_POLL_TIMEOUT_MS)
+          : await waitGradioQueueResult(base, job.gradio_event_id, hfToken, ANIM_POLL_TIMEOUT_MS);
+
+      const remoteUrl = extractGradioFileUrl(base, out?.[0]);
+      if (!remoteUrl) {
+        throw new HfCallError(`${job.space_id} returned no playable video output.`, 502, false);
+      }
+
+      job.status = "succeeded";
+      job.mime_type = "video/mp4";
+      job.remote_video_url = remoteUrl;
+      job.video_url = `/api/studio/jobs/${jobId}/video`;
+      job.progress_message = "Video ready";
+      job.error = "";
+      job.needs_resume = false;
+      job.updated_at = Date.now() / 1000;
+      await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (job.token_index !== undefined && job.token_index >= 0) {
+        const failedSlots = new Set<number>(job.space_failed_slots || []);
+        failedSlots.add(job.token_index);
+        job.space_failed_slots = Array.from(failedSlots);
+      }
+      if (hfToken) {
+        spaceFailedTokens.add(hfToken);
+        hfSession.exhaustedInSession.add(hfToken);
+        await recordHfTokenFailure(env, hfToken, msg, isExplicitZeroGpuQuotaExhausted(msg));
+      }
+
+      const srcObj = job.source_kv_key
+        ? await kvGetJson<{ b64: string; mimeType: string } | null>(env.STUDIO_KV, job.source_kv_key, null)
+        : null;
+      if (!srcObj?.b64) {
+        job.status = "failed";
+        job.error = `${job.space_id}: ${msg}`;
+        job.progress_message = "ZeroGPU animation failed.";
+        job.needs_resume = false;
+        job.updated_at = Date.now() / 1000;
+        await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+        return;
+      }
+
+      const untriedTokensLeft = hfTokens.some((t) => !spaceFailedTokens.has(t));
+      const nextCandIdx = untriedTokensLeft ? (job.candidate_index ?? 0) : (job.candidate_index ?? 0) + 1;
+      if (!untriedTokensLeft) {
+        spaceFailedTokens.clear();
+        job.space_failed_slots = [];
+        hfSession.exhaustedInSession.clear();
+        hfSession.orderedTokens = undefined;
+      }
+
+      job.error = `${job.space_id} (slot #${(job.token_index ?? 0) + 1}): ${msg.slice(0, 160)}`;
+      job.progress_message = untriedTokensLeft
+        ? `Retrying ${job.space_id} on next HF token (3s cooldown)...`
+        : `Switching to fallback video Space...`;
+
+      if (hop + 1 >= MAX_HOPS_PER_RUN || hfSession.subrequestsUsed >= 36) {
+        // Yield cleanly so the next poll continues in a fresh Worker invocation
+        if (nextCandIdx < (job.candidate_spaces || DEFAULT_HF_VIDEO_SPACES).length) {
+          job.candidate_index = nextCandIdx;
+          job.needs_resume = true;
+          job.gradio_event_id = undefined;
+          job.updated_at = Date.now() / 1000;
+          await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+          return;
+        }
+      }
+
+      await sleep(3_000);
+      const switched = await submitAnimAttempt({
+        env,
+        job,
+        bytes: base64ToUint8Array(srcObj.b64),
+        mimeType: srcObj.mimeType,
+        startCandIdx: nextCandIdx,
+        session: hfSession,
+      });
+      await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+      if (!switched) return;
+    }
+  }
+  if (job.status === "running" && !job.needs_resume) {
+    job.status = "failed";
+    job.error = job.error || "ZeroGPU video queue did not complete within allowed hops.";
+    job.progress_message = "ZeroGPU animation failed.";
+    job.updated_at = Date.now() / 1000;
+    await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+  }
 }
 
 const ANIMATION_MAX_IMAGE_BYTES = 7 * 1024 * 1024; // 7 MB
@@ -1378,7 +1723,7 @@ export async function handleMediaRoutes(
   }
 
   const sceneAnimMatch = path.match(/^\/api\/projects\/([^/]+)\/scenes\/(\d+)\/animate$/);
-  if ((sceneAnimMatch || path === "/api/studio/animate") && method === "POST") {
+  if ((sceneAnimMatch || path === "/api/studio/animate" || path === "/api/studio/videos/animate") && method === "POST") {
     let projectId: string | null = null;
     let sceneNumber: number | null = null;
     if (sceneAnimMatch) {
@@ -1392,18 +1737,21 @@ export async function handleMediaRoutes(
     const motionPrompt = String(body.motion_prompt || "gentle devotional temple lighting motion").trim();
     const cameraMotion = String(body.camera_motion || "dolly_push_in");
     const videoEngine = String(body.video_engine || "auto_cinematic");
-    const durationSeconds = Number(body.duration_seconds || 3.5);
+    const durationSeconds = Number(body.duration_seconds || 5.0);
     const fps = body.fps === 24 ? 24 : 16;
     const motionStrength = Number(body.motion_strength || 0.65);
     const seed = Number(body.seed ?? 42);
 
-    const spaces =
+    const candidateSpaces =
       videoEngine === "wan_2_2_realism"
-        ? ["zerogpu-aoti/wan2-2-fp8da-aoti-faster", "Lightricks/LTX-2"]
-        : ["Lightricks/LTX-2", "zerogpu-aoti/wan2-2-fp8da-aoti-faster"];
+        ? [...DEFAULT_WAN_VIDEO_SPACES, ...DEFAULT_LTX_VIDEO_SPACES]
+        : [...DEFAULT_LTX_VIDEO_SPACES, ...DEFAULT_WAN_VIDEO_SPACES];
     const jobId = `anim-${crypto.randomUUID().replace(/-/g, "")}`;
-    const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
+    const srcKvKey = `animsrc:${jobId}`;
+    await kvPutJson(env.STUDIO_KV, srcKvKey, { b64: arrayBufferToBase64(bytes), mimeType }, ANIM_JOB_TTL_SECONDS);
+
     const now = Date.now() / 1000;
+    const fullMotion = `${motionPrompt}. ${CAMERA_MOTION_PROMPTS[cameraMotion] || ""}`.trim();
 
     const job: StudioAnimJob = {
       job_id: jobId,
@@ -1411,12 +1759,16 @@ export async function handleMediaRoutes(
       project_id: projectId,
       scene_number: sceneNumber,
       status: "queued",
-      progress_message: "Queued for ZeroGPU image-to-video animation...",
+      progress_message: "Queued for fast LTX / ZeroGPU image-to-video animation...",
       error: "",
       provider: "Hugging Face ZeroGPU",
-      model: spaces[0].split("/")[1] || spaces[0],
+      model: candidateSpaces[0].split("/")[1] || candidateSpaces[0],
       video_engine: videoEngine,
-      space_id: spaces[0],
+      space_id: candidateSpaces[0],
+      candidate_spaces: candidateSpaces,
+      candidate_index: 0,
+      full_motion: fullMotion,
+      source_kv_key: srcKvKey,
       camera_motion: cameraMotion,
       duration_seconds: durationSeconds,
       fps,
@@ -1428,46 +1780,21 @@ export async function handleMediaRoutes(
       updated_at: now,
     };
 
-    const fullMotion = `${motionPrompt}. ${CAMERA_MOTION_PROMPTS[cameraMotion] || ""}`.trim();
-    let lastErr = "";
-    let submitted = false;
+    const hfSession = createHfRotationSession();
+    await submitAnimAttempt({
+      env,
+      job,
+      bytes,
+      mimeType,
+      startCandIdx: 0,
+      session: hfSession,
+    });
 
-    for (const spaceId of spaces) {
-      const base = spaceUrl(spaceId);
-      const apiName = spaceId.includes("wan") ? "generate_video" : "image_to_video";
-      try {
-        const { result: eventId, tokenIndex } = await callWithHfTokenRotation(
-          env,
-          async (token) => {
-            const uploadedPath = await uploadBytesToGradio(base, bytes, mimeType, `frame.${ext}`, token);
-            const args = spaceId.includes("wan")
-              ? [{ path: uploadedPath }, fullMotion, Math.round(durationSeconds), seed]
-              : [{ path: uploadedPath }, fullMotion, durationSeconds, seed];
-            return await submitGradioCall(base, apiName, args, token);
-          },
-          true,
-        );
-        job.space_id = spaceId;
-        job.model = spaceId.split("/")[1] || spaceId;
-        job.token_index = tokenIndex;
-        job.gradio_event_id = eventId;
-        job.gradio_api_name = apiName;
-        job.status = "running";
-        job.progress_message = `Generating video on ${spaceId} (HF slot #${tokenIndex >= 0 ? tokenIndex + 1 : 0})...`;
-        submitted = true;
-        break;
-      } catch (err) {
-        lastErr = err instanceof Error ? err.message : String(err);
-      }
+    await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+    if (job.status === "running") {
+      ctx.waitUntil(driveAnimJob(env, ctx, jobId));
     }
 
-    if (!submitted) {
-      job.status = "failed";
-      job.error = lastErr || "ZeroGPU animation submission failed across all HF tokens.";
-      job.progress_message = "ZeroGPU animation submission failed.";
-    }
-
-    await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, 1800);
     return jsonResponse(
       {
         ...(projectId ? { project_id: projectId, scene_number: sceneNumber } : {}),
@@ -1585,34 +1912,51 @@ export async function handleMediaRoutes(
     );
   }
 
-  const jobStatusMatch = path.match(/^\/api\/studio\/jobs\/([^/]+)$/);
+  const jobStatusMatch = path.match(/^\/api\/studio\/(?:videos\/)?jobs\/([^/]+)$/);
   if (jobStatusMatch && method === "GET") {
     const jobId = decodeURIComponent(jobStatusMatch[1]);
     const job = await kvGetJson<StudioAnimJob | null>(env.STUDIO_KV, `job:${jobId}`, null);
     if (!job) throw new HttpError(404, "Animation job not found or expired.");
 
-    if ((job.status === "running" || job.status === "queued") && job.gradio_event_id && job.gradio_api_name) {
-      const base = spaceUrl(job.space_id);
-      const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
-      const hfToken = job.token_index !== undefined && job.token_index >= 0 ? hfTokens[job.token_index] : hfTokens[0];
-      try {
-        const out = await waitGradioCallResult(base, job.gradio_api_name, job.gradio_event_id, hfToken, 4000);
-        const remoteUrl = extractGradioFileUrl(base, out?.[0]);
-        if (remoteUrl) {
-          job.status = "succeeded";
-          job.mime_type = "video/mp4";
-          job.remote_video_url = remoteUrl;
-          job.video_url = `/api/studio/jobs/${jobId}/video`;
-          job.progress_message = "Video ready";
-          job.updated_at = Date.now() / 1000;
-          await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, 1800);
+    if (job.status === "running" || job.status === "queued") {
+      if (job.queue_mode === "queue") {
+        // driveAnimJob owns the long-lived SSE queue reader via ctx.waitUntil; kick on resume or >50s stale
+        const nowSec = Date.now() / 1000;
+        if (job.needs_resume || (job.gradio_event_id && nowSec - Number(job.updated_at || job.created_at || 0) > 50)) {
+          const resumeSnapshot: StudioAnimJob = { ...job, needs_resume: true, gradio_event_id: undefined };
+          job.needs_resume = false;
+          job.updated_at = nowSec;
+          await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+          ctx.waitUntil(driveAnimJob(env, ctx, jobId, resumeSnapshot));
         }
-      } catch (err) {
-        if (err instanceof HfCallError && err.status === 429) {
-          job.status = "failed";
-          job.error = err.message;
-          job.updated_at = Date.now() / 1000;
-          await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, 1800);
+      } else if (job.gradio_event_id && job.gradio_api_name) {
+        const base = spaceUrl(job.space_id);
+        const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+        const hfToken = job.token_index !== undefined && job.token_index >= 0 ? hfTokens[job.token_index] : hfTokens[0];
+        try {
+          const out = await waitGradioCallResult(base, job.gradio_api_name, job.gradio_event_id, hfToken, 4000);
+          const remoteUrl = extractGradioFileUrl(base, out?.[0]);
+          if (remoteUrl) {
+            job.status = "succeeded";
+            job.mime_type = "video/mp4";
+            job.remote_video_url = remoteUrl;
+            job.video_url = `/api/studio/jobs/${jobId}/video`;
+            job.progress_message = "Video ready";
+            job.updated_at = Date.now() / 1000;
+            await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isTimeout = err instanceof DOMException && err.name === "AbortError";
+          if (!isTimeout && (err instanceof HfCallError || msg.toLowerCase().includes("error"))) {
+            if (hfToken) {
+              await recordHfTokenFailure(env, hfToken, msg, isExplicitZeroGpuQuotaExhausted(msg));
+            }
+            job.status = "failed";
+            job.error = msg;
+            job.updated_at = Date.now() / 1000;
+            await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+          }
         }
       }
     }
