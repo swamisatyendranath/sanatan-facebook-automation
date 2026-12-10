@@ -23,7 +23,34 @@ import {
 import { synthesizeEdgeNeuralTts } from "./edgeTts.js";
 
 const KV_VOICE_PROFILES = "voiceclone:profiles";
+const KV_SONEX_API_KEY = "voiceclone:sonex_api_key";
 const TTS_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+
+const SONEX_MISSING_KEY_GUIDANCE =
+  "Sonex API key is not configured yet. Add Worker secret `SONEX_API_KEY` via `npx wrangler secret put SONEX_API_KEY` (or Cloudflare Dashboard -> Workers & Pages -> sanatan-studio-backend -> Settings -> Variables and Secrets), or save your Sonex key in the Voice Cloning Sonex API Key box above.";
+
+async function resolveSonexKey(
+  request: Request,
+  env: Env,
+): Promise<{ key: string; source: "header_override" | "kv_saved" | "worker_secret" | "none" }> {
+  const headerKey = (request.headers.get("X-Sonex-Api-Key") || "").trim();
+  if (headerKey) return { key: headerKey, source: "header_override" };
+  try {
+    const kvKey = (await env.STUDIO_KV?.get(KV_SONEX_API_KEY))?.trim() || "";
+    if (kvKey) return { key: kvKey, source: "kv_saved" };
+  } catch {
+    // ignore KV read failure
+  }
+  const secretKey = (env.SONEX_API_KEY || "").trim();
+  if (secretKey) return { key: secretKey, source: "worker_secret" };
+  return { key: "", source: "none" };
+}
+
+function maskApiKey(key: string): string {
+  if (!key) return "";
+  if (key.length <= 8) return "****";
+  return `${key.slice(0, 4)}...${key.slice(-4)}`;
+}
 const NVIDIA_MAGPIE_TTS_URL = "https://877104f7-e885-42b9-8de8-f6e4c6303969.invocation.api.nvcf.nvidia.com";
 
 export interface CuratedVoicePreset {
@@ -797,7 +824,8 @@ export async function handleVoiceRoutes(
   }
 
   if (path === "/api/voiceclone/status" && method === "GET") {
-    const sonexConfigured = Boolean((env.SONEX_API_KEY || "").trim());
+    const sonex = await resolveSonexKey(request, env);
+    const sonexConfigured = Boolean(sonex.key);
     const spaceConfigured = Boolean((env.VOICE_CLONE_SPACE_ID || "").trim());
     const apiConfigured = Boolean((env.VOICE_CLONE_API_URL || "").trim());
     const geminiConfigured = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY).length > 0;
@@ -805,6 +833,9 @@ export async function handleVoiceRoutes(
       {
         configured: Boolean(sonexConfigured || spaceConfigured || apiConfigured || geminiConfigured || true),
         sonex_configured: sonexConfigured,
+        sonex_source: sonex.source,
+        sonex_masked: maskApiKey(sonex.key),
+        sonex_setup_hint: sonexConfigured ? "" : SONEX_MISSING_KEY_GUIDANCE,
         zero_shot_space_configured: spaceConfigured,
         zero_shot_space_id: (env.VOICE_CLONE_SPACE_ID || "").trim() || null,
         zero_shot_api_configured: apiConfigured,
@@ -821,6 +852,142 @@ export async function handleVoiceRoutes(
       request,
       env,
     );
+  }
+
+  if (path === "/api/voiceclone/sonex-key" && method === "POST") {
+    const body = (await request.json()) as { sonex_api_key?: string };
+    const cleanKey = String(body.sonex_api_key || "").trim();
+    if (cleanKey) {
+      await env.STUDIO_KV.put(KV_SONEX_API_KEY, cleanKey);
+    } else {
+      await env.STUDIO_KV.delete(KV_SONEX_API_KEY);
+    }
+    const resolved = await resolveSonexKey(request, env);
+    return jsonResponse(
+      {
+        saved: Boolean(cleanKey),
+        sonex_configured: Boolean(resolved.key),
+        sonex_source: resolved.source,
+        sonex_masked: maskApiKey(resolved.key),
+        message: cleanKey
+          ? `Sonex API key saved to Worker KV (${maskApiKey(cleanKey)}). Custom voice cloning is ready.`
+          : resolved.key
+            ? `Cleared saved KV key; still using Worker secret ${maskApiKey(resolved.key)}.`
+            : "Cleared Sonex API key override.",
+      },
+      200,
+      request,
+      env,
+    );
+  }
+
+  if (path === "/api/voiceclone/enhance-narration" && method === "POST") {
+    const keys = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
+    if (!keys.length) {
+      throw new HttpError(503, "GEMINI_API_KEY is not configured in Worker secrets.");
+    }
+    const body = (await request.json()) as {
+      text?: string;
+      character_name?: string;
+      age_category?: string;
+      voice_id?: string;
+      toddler_articulation?: boolean;
+      existing_pronunciation_rules?: string;
+      language?: string;
+    };
+    const rawText = String(body.text || "").trim();
+    if (!rawText) throw new HttpError(400, "Narration text is empty.");
+
+    const voiceId = String(body.voice_id || "").trim();
+    const matchedCurated = CURATED_VOICE_PRESETS.find((p) => p.id === voiceId) || null;
+    const characterName =
+      String(body.character_name || "").trim() ||
+      matchedCurated?.short_name ||
+      "Expressive Hindi Storyteller";
+    const ageCategory = String(body.age_category || matchedCurated?.age_category || "custom").trim();
+    const toddlerMode = Boolean(body.toddler_articulation || ageCategory.includes("toddler"));
+    const language = String(body.language || "Hindi").trim();
+
+    const personaInstruction = toddlerMode
+      ? `The speaker is a young preschool child character named "${characterName}" (${ageCategory.replace("_", " ")}). Use natural short childlike phrasing, expressive exclamation/question inflection, gentle "..." breath pauses, authentic affectionate Hindi idioms, without losing clarity.`
+      : `The speaker is character "${characterName}" (${ageCategory.replace("_", " ")}). Shape the Hindi/Devanagari phrasing, punctuation, pauses, and tone to sound natural and emotionally believable for that character.`;
+
+    const systemPrompt =
+      `You are an expert Indian ${language} voice-acting script director.\n` +
+      `TASK: Polish the user's narration text below for spoken delivery.\n` +
+      `CHARACTER CONTEXT: ${personaInstruction}\n` +
+      `RULES:\n` +
+      `1. Fix spelling mistakes, awkward grammar, and punctuation (use clean Devanagari danda '।' or expressive pauses '...' / ',' where natural).\n` +
+      `2. Strictly KEEP the user's exact core meaning, names, plot points, and emotional intent.\n` +
+      `3. Keep length close to the original so timing matches.\n` +
+      `4. Optionally suggest up to 4 "written => spoken" pronunciation rules ONLY for tricky Sanskrit, mythological, or compound words appearing in the enhanced text (skip common simple words and do not repeat existing rules).\n` +
+      `Existing pronunciation rules:\n${String(body.existing_pronunciation_rules || "(none)").slice(0, 600)}\n\n` +
+      `Return ONLY strict JSON with keys:\n` +
+      `{\n` +
+      `  "enhanced_text": "string",\n` +
+      `  "suggested_rules": ["written => spoken"],\n` +
+      `  "delivery_notes": "short 1-sentence Hindi/English delivery tip"\n` +
+      `}\n\n` +
+      `ORIGINAL NARRATION:\n${rawText}`;
+
+    const configuredModel = (env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+    const models = Array.from(
+      new Set([configuredModel, "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview"]),
+    );
+    let lastErr = "Gemini narration enhancement failed.";
+
+    for (const model of models) {
+      for (const apiKey of keys) {
+        try {
+          const resp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ role: "user", parts: [{ text: systemPrompt }] }],
+                generationConfig: { temperature: 0.55, responseMimeType: "application/json" },
+              }),
+              signal: AbortSignal.timeout(30_000),
+            },
+          );
+          if (!resp.ok) {
+            lastErr = `Gemini HTTP ${resp.status}`;
+            if (resp.status === 400 || resp.status === 404 || resp.status === 503) break;
+            continue;
+          }
+          const data = (await resp.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+          const textOut = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
+          const cleaned = textOut.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+          const parsed = JSON.parse(cleaned) as {
+            enhanced_text?: string;
+            suggested_rules?: unknown[];
+            delivery_notes?: string;
+          };
+          const enhancedText = String(parsed.enhanced_text || "").trim();
+          if (enhancedText) {
+            const suggestedRules = Array.isArray(parsed.suggested_rules)
+              ? parsed.suggested_rules.map((r) => String(r || "").trim()).filter((r) => r.includes("=>")).slice(0, 4)
+              : [];
+            return jsonResponse(
+              {
+                enhanced_text: enhancedText,
+                suggested_rules: suggestedRules,
+                delivery_notes: String(parsed.delivery_notes || "").trim(),
+                character_label: characterName,
+                model,
+              },
+              200,
+              request,
+              env,
+            );
+          }
+        } catch (err) {
+          lastErr = err instanceof Error ? err.message : String(err);
+        }
+      }
+    }
+    throw new HttpError(502, lastErr);
   }
 
   if (path === "/api/voiceclone/profiles" && method === "GET") {
@@ -842,7 +1009,7 @@ export async function handleVoiceRoutes(
     );
     const idx = saved.findIndex((v) => v.id === voiceId);
     if (idx === -1) throw new HttpError(404, "Saved voice profile was not found.");
-    const sonexKey = (env.SONEX_API_KEY || "").trim();
+    const sonexKey = (await resolveSonexKey(request, env)).key;
     if (sonexKey) {
       await fetch(`https://api.sonexlabs.com/v1/voices/${encodeURIComponent(voiceId)}`, {
         method: "DELETE",
@@ -861,8 +1028,8 @@ export async function handleVoiceRoutes(
   }
 
   if (path === "/api/voiceclone/voices" && method === "GET") {
-    const sonexKey = (env.SONEX_API_KEY || "").trim();
-    if (!sonexKey) throw new HttpError(503, "Sonex API key is not configured.");
+    const sonexKey = (await resolveSonexKey(request, env)).key;
+    if (!sonexKey) throw new HttpError(503, SONEX_MISSING_KEY_GUIDANCE);
     const resp = await fetch("https://api.sonexlabs.com/v1/voices", {
       headers: { Authorization: `Bearer ${sonexKey}` },
     });
@@ -871,8 +1038,8 @@ export async function handleVoiceRoutes(
   }
 
   if (path === "/api/voiceclone/clone" && method === "POST") {
-    const sonexKey = (env.SONEX_API_KEY || "").trim();
-    if (!sonexKey) throw new HttpError(503, "Sonex API key is not configured for custom voice cloning.");
+    const sonexKey = (await resolveSonexKey(request, env)).key;
+    if (!sonexKey) throw new HttpError(503, SONEX_MISSING_KEY_GUIDANCE);
     const form = await request.formData();
     const consent = String(form.get("consent") || "").toLowerCase();
     if (consent !== "true") {
@@ -984,7 +1151,7 @@ export async function handleVoiceRoutes(
       finalText = formatToddlerHindi(finalText, voiceId, toddlerArt);
     }
 
-    const sonexKey = (env.SONEX_API_KEY || "").trim();
+    const sonexKey = (await resolveSonexKey(request, env)).key;
     if (!curated && sonexKey) {
       const resp = await fetch("https://api.sonexlabs.com/v1/tts", {
         method: "POST",

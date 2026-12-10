@@ -95,7 +95,7 @@ export function corsHeaders(request: Request, env: Env): Record<string, string> 
   const allowed = resolveCorsOrigin(request, env);
   const headers: Record<string, string> = {
     "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, X-Studio-Access-Token",
+    "Access-Control-Allow-Headers": "Content-Type, X-Studio-Access-Token, X-Sonex-Api-Key",
     "Access-Control-Expose-Headers": "Content-Disposition, X-Extracted-Filename",
     Vary: "Origin",
   };
