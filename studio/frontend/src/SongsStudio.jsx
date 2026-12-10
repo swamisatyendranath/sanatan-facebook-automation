@@ -501,6 +501,10 @@ export default function SongsStudio() {
       setError("Please upload a reference singer audio file or choose another option.");
       return;
     }
+    if (form.ref_audio_preset === "custom" && !/^https?:\/\//i.test(form.ref_audio_url.trim())) {
+      setError("Please enter a valid http(s) audio URL for your reference singer.");
+      return;
+    }
     setBusy(true); setError(""); setJob(null); setAudioUrl(""); setResultFormat(form.audio_format || "mp3"); pollRef.current = true;
     try {
       const vocalOption = VOCAL_DIRECTION_OPTIONS.find(item => item.value === form.vocal_style);

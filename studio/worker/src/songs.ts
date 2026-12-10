@@ -342,7 +342,9 @@ function composeDevotionalStylePrompt(opts: {
   const hasIndianAnchor =
     combinedLower.includes("hindustani classical bhajan") &&
     combinedLower.includes("tabla") &&
-    combinedLower.includes("tanpura");
+    combinedLower.includes("tanpura") &&
+    combinedLower.includes("bansuri") &&
+    combinedLower.includes("harmonium");
   if (!hasIndianAnchor) {
     parts.push(HINDI_CLASSICAL_SINGING_TAGS);
   }
@@ -477,10 +479,14 @@ async function resolveReferenceAudioBytes(
 
   if (spec.startsWith("http://") || spec.startsWith("https://")) {
     const resp = await fetch(spec);
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      throw new HttpError(422, `Could not download reference singer audio URL (HTTP ${resp.status}).`);
+    }
     const mimeType = resp.headers.get("content-type") || "audio/mpeg";
     const bytes = new Uint8Array(await resp.arrayBuffer());
-    if (!bytes.byteLength) return null;
+    if (!bytes.byteLength) {
+      throw new HttpError(422, "Reference singer audio URL returned an empty file.");
+    }
     return {
       bytes,
       mimeType,
