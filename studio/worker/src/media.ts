@@ -234,11 +234,32 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
   };
 }
 
-const DEVOTIONAL_TEXTURE_ANATOMY_SUFFIX =
+const DEVOTIONAL_ROYAL_JEWELRY_SUFFIX =
   "cinematic depth of field, ultra-sharp natural textures on woven silk vastram and filigree antique gold temple jewelry, carved sacred stone temple architecture in atmospheric background, warm volumetric brass diya glow and soft golden sunlight shafts, anatomically accurate body proportions, symmetrical eyes, well-formed natural hands and five-fingered mudras";
+
+const DEVOTIONAL_ASCETIC_TEXTURE_SUFFIX =
+  "cinematic depth of field, ultra-sharp natural woven cotton, linen, wood, and earth textures, realistic skin pores and natural lighting, authentic traditional Indian courtyard or forest ashram environment, anatomically accurate body proportions, symmetrical eyes, well-formed natural hands with five fingers";
 
 const DEVOTIONAL_ANATOMY_NEGATIVE =
   "malformed hands, fused fingers, extra fingers, missing fingers, mutated anatomy, extra limbs, distorted face";
+
+function hasAsceticOrNoCrownCue(text: string): boolean {
+  const low = text.toLowerCase();
+  return [
+    "sudama",
+    "सुदामा",
+    "torn white dhoti",
+    "worn white dhoti",
+    "poor brahmin",
+    "ascetic brahmin",
+    "no crown",
+    "no gold",
+    "no jewelry",
+    "no jewellery",
+    "humble cloth",
+    "puffed rice",
+  ].some((cue) => low.includes(cue));
+}
 
 function normalizeImageInputDataUrl(raw: string): string {
   const cleaned = String(raw || "").trim();
@@ -274,12 +295,15 @@ function composeStyledPrompt(opts: {
   const weightStr = (opts.referenceWeight ?? 0.75).toFixed(2);
   const refPrefix =
     opts.referenceLabels && opts.referenceLabels.length > 0
-      ? `Preserve exact facial features, tilak, ornaments, and character identity from reference (${opts.referenceLabels.join(", ")}, weight ${weightStr}). `
+      ? `Preserve exact facial features, hairstyle, costume, tilak, and character identity from reference (${opts.referenceLabels.join(", ")}, weight ${weightStr}). `
       : (opts.referenceCount || 0) > 0
-        ? `Preserve exact facial structure, eyes, skin tone, tilak, crown, jewelry, and character identity from the uploaded reference image (weight ${weightStr}). `
+        ? `Preserve exact facial structure, eyes, skin tone, hairstyle, costume, and character identity from the uploaded reference image (weight ${weightStr}). `
         : "";
   const userSubject = opts.prompt.trim();
-  const fullPrompt = `${refPrefix}${userSubject}, ${framing}, ${preset.suffix}, ${DEVOTIONAL_TEXTURE_ANATOMY_SUFFIX}`;
+  const textureSuffix = hasAsceticOrNoCrownCue(userSubject)
+    ? DEVOTIONAL_ASCETIC_TEXTURE_SUFFIX
+    : DEVOTIONAL_ROYAL_JEWELRY_SUFFIX;
+  const fullPrompt = `${refPrefix}${userSubject}, ${framing}, ${preset.suffix}, ${textureSuffix}`;
   const mergedNegative = [preset.negative, DEVOTIONAL_ANATOMY_NEGATIVE, (opts.negativePrompt || "").trim()]
     .filter(Boolean)
     .join(", ");
@@ -304,6 +328,11 @@ async function downloadGradioImageBytes(
   }
   const bytes = new Uint8Array(await imgResp.arrayBuffer());
   if (bytes.byteLength < 512) throw new HfCallError(`${spaceId}: image too small`, 502, false);
+  const detectedMime = detectImageMime(bytes, "");
+  if (!detectedMime) {
+    const contentType = imgResp.headers.get("content-type") || "unknown";
+    throw new HfCallError(`${spaceId}: invalid non-image response (${contentType})`, 502, false);
+  }
   return bytes;
 }
 
@@ -390,7 +419,7 @@ async function tryQwenImageEdit(
   }
   const gradioRatio = opts.aspectRatio === "4:5" ? "3:4" : opts.aspectRatio;
   const decodedRefs = opts.referenceImages.slice(0, 4).map((ref) => decodeBase64ImageDataUrl(ref));
-  const editPrompt = `Preserve the exact face, facial features, eyes, skin tone, tilak, ornaments, and identity of the person/deity from the input image while generating this scene: ${opts.fullPrompt}`;
+  const editPrompt = `Preserve the exact face, facial features, eyes, skin tone, hairstyle, clothing, and identity of the person/character from the input image(s) while generating this scene: ${opts.fullPrompt}`;
   const errors: string[] = [];
 
   for (const sp of DEFAULT_QWEN_IMAGE_EDIT_SPACES) {
@@ -970,6 +999,8 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   const choiceMap: Record<string, string> = {
     auto_best: "auto",
     best: "auto",
+    "qwen-image": "qwen_image",
+    "qwen-image-2512": "qwen_image_2512",
     nvidia_nim: "nvidia",
     cloudflare_flux: "cloudflare",
     pollinations_flux: "pollinations",
@@ -1101,8 +1132,28 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     const [label, run] = runners[i];
     try {
       const res = await run(i > 0);
+      let rawB64 = String(res.image_data || "").trim();
+      let mime = String(res.mime_type || "image/png").trim();
+      const dataUrlPrefix = rawB64.match(/^data:([^;]+);base64,(.+)$/i);
+      if (dataUrlPrefix) {
+        mime = dataUrlPrefix[1].trim();
+        rawB64 = dataUrlPrefix[2].trim();
+      }
+      if (rawB64.length < 128) {
+        throw new Error(`${label}: returned empty or truncated image payload`);
+      }
+      const decodedBytes = base64ToUint8Array(rawB64);
+      const magicMime = detectImageMime(decodedBytes, "");
+      if (!magicMime) {
+        throw new Error(`${label}: returned non-image binary payload`);
+      }
+      if (!mime.startsWith("image/")) {
+        mime = magicMime;
+      }
       return {
         ...res,
+        mime_type: mime,
+        image_data: rawB64,
         style_preset: stylePreset,
         seed,
         model_choice: choice,
@@ -1172,9 +1223,10 @@ async function enhanceVisualPrompt(env: Env, body: Record<string, unknown>) {
   }
 
   const ratioDesc = aspectRatio === "9:16" || aspectRatio === "4:5" ? "vertical 9:16 portrait framing" : "wide 16:9 cinema composition";
+  const suffix = hasAsceticOrNoCrownCue(cleaned) ? DEVOTIONAL_ASCETIC_TEXTURE_SUFFIX : DEVOTIONAL_ROYAL_JEWELRY_SUFFIX;
   return {
     original_prompt: cleaned,
-    enhanced_prompt: `${cleaned}, captured in ${ratioDesc} in ${preset.label} style: ${preset.suffix}, ${DEVOTIONAL_TEXTURE_ANATOMY_SUFFIX}.`,
+    enhanced_prompt: `${cleaned}, captured in ${ratioDesc} in ${preset.label} style: ${preset.suffix}, ${suffix}.`,
     negative_prompt: `${preset.negative}, ${DEVOTIONAL_ANATOMY_NEGATIVE}`,
     camera_hint: ratioDesc,
     lighting_notes: "Warm golden brass diya key light with gentle atmospheric backlight",
