@@ -53,6 +53,9 @@ jobs:
         with:
           path: studio/frontend/dist
 
+      - name: Wait for Pages artifact index consistency
+        run: sleep 10
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
