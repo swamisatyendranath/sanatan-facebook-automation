@@ -128,12 +128,20 @@ function buildStoryboardPrompt(opts: {
   const styleDesc = STYLE_LABELS[opts.visualStyle] || opts.visualStyle || "Cinematic Mythological Realism";
   const topicLower = opts.prompt.toLowerCase();
 
-  let iconographyGuidance = "";
+  const locks: string[] = [];
   if (["shiva", "mahadev", "shiv", "शिव", "महादेव", "शंकर", "नीलकंठ"].some((t) => topicLower.includes(t))) {
-    iconographyGuidance = `
-SHAIVA ICONOGRAPHY LOCK:
-Depict one consistent traditional form of Lord Shiva: calm ascetic face, matted jata hair with crescent moon, tripundra ash marks, third eye, rudraksha beads, coiled serpent around neck, trishula and damaru. Keep exact face, costume, marks, and attributes consistent across every scene.`;
+    locks.push(`SHAIVA ICONOGRAPHY LOCK:
+Depict one consistent traditional form of Lord Shiva: calm ascetic face, matted jata hair with crescent moon, tripundra ash marks, third eye, rudraksha beads, coiled serpent around neck, trishula and damaru. Keep exact face, costume, marks, and attributes consistent across every scene.`);
   }
+  if (["krishna", "shri krishna", "कान्हा", "कृष्ण", "श्रीकृष्ण", "द्वारकाधीश", "dwarka", "mathura", "vrindavan", "sudama", "सुदामा"].some((t) => topicLower.includes(t))) {
+    locks.push(`VAISHNAVA / SHRI KRISHNA ICONOGRAPHY LOCK:
+Depict Lord Shri Krishna consistently in all scenes: radiant dark cloud-blue complexion, serene compassionate face with white/sandalwood Vaishnava Urdhva Pundra tilak, golden crown (mukut) adorned with a single peacock feather, lustrous yellow silk pitambara dhoti, Vaijayanti flower garland, gold flute or royal Dwarka ornaments when depicted as king. Never drop Krishna's peacock crown or yellow pitambara across scenes.`);
+  }
+  if (["sudama", "सुदामा", "poor brahmin", "निर्धन ब्राह्मण", "दरिद्र"].some((t) => topicLower.includes(t))) {
+    locks.push(`SUDAMA / HUMBLE ASCETIC BRAHMIN LOCK (CRITICAL COSTUME CONTRAST):
+Depict Sudama strictly as a lean, humble, weathered poor ascetic Brahmin — modest chandan tilak, simple hair with traditional Brahmin shikha tuft, wearing ONLY a plain worn/torn off-white or pale faded cotton dhoti and simple frayed cloth shoulder wrap, bare dusty feet, holding a small humble knotted cloth bundle of puffed rice (tandul/chawal). STRICTLY FORBIDDEN for Sudama in EVERY scene unless the story explicitly says otherwise: NO golden crown, NO royal silk robes, NO gold necklaces, NO jewels, NO regal turban.`);
+  }
+  const iconographyGuidance = locks.length ? `\n${locks.join("\n\n")}` : "";
 
   const batchCount = opts.batchRange
     ? opts.batchRange.endScene - opts.batchRange.startScene + 1
@@ -171,7 +179,8 @@ RULES FOR EACH SCENE (${startNum}..${endNum}):
 - "chapter": chapter label (e.g. "${isDoc ? "Introduction / Hook" : "Visual Hook"}")
 - "title": short 3-6 word scene title
 - "duration_sec": integer seconds (${isDoc ? "8 to 14" : "scene 1 = 3-5, others = 6-9"}) matching ~2.2 Hindi words/second
-- "visual_prompt": detailed English photorealistic/cinematic prompt strictly framed for ${aspectDesc} in ${styleDesc} (subject, expression, lighting, camera lens, NO embedded text/watermarks)
+- "character_ids": array of matching "character_id" slugs from "character_bibles" for every character visible in this scene
+- "visual_prompt": detailed English photorealistic/cinematic prompt strictly framed for ${aspectDesc} in ${styleDesc} (MUST explicitly restate every visible character's canonical costume, complexion, hair/crown or strict no-crown/ascetic clothes, lighting, camera lens; NO embedded text/watermarks)
 - "motion_prompt": clear image-to-video camera + subject motion description in English
 - "dialogue_hindi": authentic, natural, pronounceable ${opts.language} narration/dialogue in Devanagari timed accurately for "duration_sec" at ~2.2 words/sec
 - "has_lip_sync": boolean (true when speaker/deity is speaking on camera in close/medium shot; false for scenic wide shots or off-screen voiceover)
@@ -201,6 +210,7 @@ Return ONLY valid JSON (no markdown fences) with keys:
       "chapter": "${isDoc ? "Introduction / Hook" : "Visual Hook"}",
       "title": "string",
       "duration_sec": ${isDoc ? 10 : 4},
+      "character_ids": ["kebab-case-id"],
       "visual_prompt": "string",
       "motion_prompt": "string",
       "dialogue_hindi": "string",
@@ -227,7 +237,14 @@ async function callGeminiStoryboardJson(
   const rotatedKeys = keys.map((_, idx) => keys[(idx + preferredKeyIndex) % keys.length]);
   const configuredModel = (env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
   const models = Array.from(
-    new Set([configuredModel, "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.8-flash"]),
+    new Set([
+      configuredModel,
+      "gemini-3.5-flash-lite",
+      "gemini-3.5-flash",
+      "gemini-3-flash-preview",
+      "gemini-3.1-flash-lite-preview",
+      "gemini-flash-latest",
+    ]),
   );
 
   let lastErr = "Gemini storyboard generation failed.";
@@ -278,17 +295,95 @@ async function callGeminiStoryboardJson(
   throw new HttpError(502, lastErr);
 }
 
+function buildCharacterLockLine(bible: Record<string, unknown>): string {
+  const displayName = String(bible.display_name || bible.character_id || "Character").trim();
+  const idLower = String(bible.character_id || "").toLowerCase();
+  const nameLower = displayName.toLowerCase();
+  const identity = (bible.visual_identity as Record<string, unknown>) || {};
+  const traitBits = [
+    identity.complexion ? `complexion: ${identity.complexion}` : "",
+    identity.hair ? `hair: ${identity.hair}` : "",
+    identity.crown ? `headwear/crown: ${identity.crown}` : "",
+    identity.costume ? `costume: ${identity.costume}` : "",
+    identity.jewellery ? `jewellery: ${identity.jewellery}` : "",
+    identity.attributes ? `props: ${identity.attributes}` : "",
+  ].filter(Boolean);
+  const negatives = Array.isArray(bible.negative_constraints)
+    ? bible.negative_constraints.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 4)
+    : [];
+  const isSudama = idLower.includes("sudama") || nameLower.includes("sudama") || nameLower.includes("सुदामा");
+  const isKrishna = idLower.includes("krishna") || nameLower.includes("krishna") || nameLower.includes("कृष्ण");
+
+  let extraLock = "";
+  if (isSudama) {
+    extraLock = "MUST wear ONLY simple worn/torn white cotton dhoti & plain cloth, NO crown, NO gold jewelry";
+  } else if (isKrishna) {
+    extraLock = "golden crown with peacock feather, dark cloud-blue skin, yellow silk pitambara dhoti";
+  }
+
+  const parts = [
+    extraLock,
+    negatives.length ? `Strictly avoid: ${negatives.join(", ")}` : "",
+    ...traitBits,
+  ].filter(Boolean);
+
+  return parts.length ? `${displayName} (${parts.join("; ").slice(0, 420)})` : "";
+}
+
+function matchSceneCharacterBibles(
+  scene: Record<string, unknown>,
+  visualPrompt: string,
+  dialogueHindi: string,
+  characterBibles: Array<Record<string, unknown>>,
+): { matchedIds: string[]; lockBlock: string } {
+  if (!characterBibles.length) return { matchedIds: [], lockBlock: "" };
+  const explicitIds = Array.isArray(scene.character_ids)
+    ? scene.character_ids.map((id) => String(id || "").trim()).filter(Boolean)
+    : [];
+  const combinedText = `${visualPrompt} ${dialogueHindi} ${String(scene.title || "")}`.toLowerCase();
+
+  const matched: Array<Record<string, unknown>> = [];
+  for (const bible of characterBibles) {
+    const cid = String(bible.character_id || "").trim();
+    const cname = String(bible.display_name || "").trim();
+    const cidClean = cid.toLowerCase();
+    const nameTokens = cname
+      .toLowerCase()
+      .split(/[\s,()/]+/)
+      .filter((tok) => tok.length >= 3 && !["lord", "shri", "shree", "bhagwan", "भगवान", "श्री"].includes(tok));
+
+    const byId = cid && explicitIds.includes(cid);
+    const byName =
+      (cname && combinedText.includes(cname.toLowerCase())) ||
+      (cidClean && combinedText.includes(cidClean.replace(/-/g, " "))) ||
+      nameTokens.some((tok) => combinedText.includes(tok));
+    if (byId || byName) matched.push(bible);
+  }
+
+  const activeBibles = matched.length ? matched : characterBibles.slice(0, 2);
+  const matchedIds = Array.from(
+    new Set(activeBibles.map((b) => String(b.character_id || "").trim()).filter(Boolean)),
+  );
+  const lockLines = activeBibles.map(buildCharacterLockLine).filter(Boolean);
+  const lockBlock = lockLines.length
+    ? `CHARACTER APPEARANCE LOCK: ${lockLines.join(" | ")}`
+    : "";
+  return { matchedIds, lockBlock };
+}
+
 function normalizeAndPaceScenes(
   rawScenes: Array<Record<string, unknown>>,
   opts: {
     schedule: StoryboardSchedule;
     visualStyle: string;
     voicePreset: string;
+    characterBibles?: Array<Record<string, unknown>>;
   },
 ) {
   const isDoc = opts.schedule.productionMode === "documentary";
   const minClip = isDoc ? 7 : 3;
   const maxClip = isDoc ? 15 : 9;
+  const bibles = Array.isArray(opts.characterBibles) ? opts.characterBibles : [];
 
   return rawScenes.map((sc, idx) => {
     const sceneNum = idx + 1;
@@ -310,6 +405,13 @@ function normalizeAndPaceScenes(
     const hasLipSync = typeof sc.has_lip_sync === "boolean" ? sc.has_lip_sync : idx % 2 === 0;
     const chapter = String(sc.chapter || "").trim() || defaultChapterForIndex(idx, rawScenes.length, isDoc);
 
+    const rawVisualPrompt = String(sc.visual_prompt || "").trim();
+    const { matchedIds, lockBlock } = matchSceneCharacterBibles(sc, rawVisualPrompt, dialogueHindi, bibles);
+    const lockedVisualPrompt =
+      lockBlock && !rawVisualPrompt.includes("CHARACTER APPEARANCE LOCK:")
+        ? `${rawVisualPrompt}${rawVisualPrompt ? " " : ""}${lockBlock}`
+        : rawVisualPrompt;
+
     return {
       scene_number: sceneNum,
       chapter,
@@ -319,7 +421,7 @@ function normalizeAndPaceScenes(
       word_count: wordCount,
       estimated_speech_seconds: speechEstimatedSec || durationSec,
       aspect_ratio: opts.schedule.aspectRatio,
-      visual_prompt: String(sc.visual_prompt || "").trim(),
+      visual_prompt: lockedVisualPrompt,
       motion_prompt: motionPrompt,
       animation_prompt: motionPrompt,
       dialogue_hindi: dialogueHindi,
@@ -328,7 +430,7 @@ function normalizeAndPaceScenes(
       speaker_gender: String(sc.speaker_gender || (opts.voicePreset.includes("female") ? "female" : "male")),
       style_preset: opts.visualStyle,
       camera_motion: hasLipSync ? "gentle_breathing_ambient" : "dolly_push_in",
-      character_ids: Array.isArray(sc.character_ids) ? sc.character_ids : [],
+      character_ids: matchedIds.length ? matchedIds : (Array.isArray(sc.character_ids) ? sc.character_ids : []),
       on_screen_text: String(sc.on_screen_text || "").trim(),
       sound_design: String(sc.sound_design || "").trim(),
     };
@@ -418,10 +520,15 @@ export async function handleStoryboardRoutes(
       rawScenes = [...part1.slice(0, mid), ...part2.slice(0, schedule.clipCount - mid)];
     }
 
+    const characterBibles = Array.isArray(mergedPlan.character_bibles)
+      ? (mergedPlan.character_bibles as Array<Record<string, unknown>>)
+      : [];
+
     const normalizedScenes = normalizeAndPaceScenes(rawScenes, {
       schedule,
       visualStyle,
       voicePreset,
+      characterBibles,
     });
 
     const totalDuration = normalizedScenes.reduce((sum, s) => sum + s.duration_seconds, 0);

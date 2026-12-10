@@ -98,7 +98,71 @@ async function loadProjectSceneAudios(projectId) {
   db.close();
   return Object.fromEntries(rows.map(row => [String(row.sceneNumber), row]));
 }
+function isValidImageDataUrl(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.includes("undefined") || trimmed.includes("null")) return false;
+  if (/^https?:\/\/\S+$/i.test(trimmed)) return true;
+  const match = trimmed.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\r\n]+)$/);
+  return Boolean(match && match[2].replace(/\s+/g, "").length >= 128);
+}
+
+function validateAndBuildImageDataUrl(data, contextLabel = "Image generation") {
+  let raw = String(data?.image_data || "").trim();
+  if (!raw || raw === "undefined" || raw === "null") {
+    throw new Error(`${contextLabel} returned an empty image payload.`);
+  }
+  if (/^https?:\/\//i.test(raw)) return raw;
+  let mime = String(data?.mime_type || "").trim();
+  const dataPrefix = raw.match(/^data:([^;]+);base64,(.+)$/i);
+  if (dataPrefix) {
+    mime = dataPrefix[1].trim();
+    raw = dataPrefix[2].trim();
+  }
+  const cleanB64 = raw.replace(/\s+/g, "");
+  if (cleanB64.length < 128) {
+    throw new Error(`${contextLabel} returned an incomplete image payload.`);
+  }
+  if (!mime || !mime.startsWith("image/")) {
+    mime = cleanB64.startsWith("/9j/") ? "image/jpeg" : cleanB64.startsWith("UklGR") ? "image/webp" : "image/png";
+  }
+  const url = `data:${mime};base64,${cleanB64}`;
+  if (!isValidImageDataUrl(url)) {
+    throw new Error(`${contextLabel} returned an invalid image data URL.`);
+  }
+  return url;
+}
+
+function verifyImageLoads(src, timeoutMs = 10_000) {
+  return new Promise((resolve, reject) => {
+    if (!isValidImageDataUrl(src)) {
+      reject(new Error("Invalid image URL received."));
+      return;
+    }
+    const img = new window.Image();
+    const timer = window.setTimeout(() => {
+      reject(new Error("Image decoding timed out."));
+    }, timeoutMs);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      if ((img.naturalWidth || 0) > 0 && (img.naturalHeight || 0) > 0) {
+        resolve(src);
+      } else {
+        reject(new Error("Decoded image has zero dimensions."));
+      }
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      reject(new Error("Generated image could not be decoded by the browser."));
+    };
+    img.src = src;
+  });
+}
+
 async function saveSceneImage(projectId, sceneNumber, dataUrl) {
+  if (!isValidImageDataUrl(dataUrl)) {
+    throw new Error("Refused to save invalid or broken image to local storage.");
+  }
   const db = await openMediaDB();
   await new Promise((resolve, reject) => {
     const tx = db.transaction(IMAGE_STORE, "readwrite");
@@ -111,7 +175,7 @@ async function loadProjectImages(projectId) {
   const db = await openMediaDB();
   const rows = await new Promise((resolve, reject) => {
     const req = db.transaction(IMAGE_STORE, "readonly").objectStore(IMAGE_STORE).getAll();
-    req.onsuccess = () => resolve(req.result.filter(row => row.projectId === projectId));
+    req.onsuccess = () => resolve(req.result.filter(row => row.projectId === projectId && isValidImageDataUrl(row.dataUrl)));
     req.onerror = () => reject(req.error);
   });
   db.close();
@@ -272,7 +336,7 @@ function App() {
   const [canvaImportOpen, setCanvaImportOpen] = useState(false);
   const [canvaImportDefaultTarget, setCanvaImportDefaultTarget] = useState("thumbnail");
   const [projectVoiceChoice, setProjectVoiceChoice] = useState("Charon");
-  const [projectImageModel, setProjectImageModel] = useState("auto");
+  const [projectImageModel, setProjectImageModel] = useState("qwen_image");
   const [projectVideoEngine, setProjectVideoEngine] = useState("auto_cinematic");
   const [showWatermark, setShowWatermark] = useState(false);
   const [watermarkText, setWatermarkText] = useState("SANATAN STUDIO");
@@ -711,7 +775,11 @@ function App() {
       setSelectedPlan(loaded);
       if (loaded) {
         if (loaded.voice_id) setProjectVoiceChoice(loaded.voice_id);
-        if (loaded.image_model_choice) setProjectImageModel(loaded.image_model_choice);
+        if (loaded.image_model_choice) {
+          setProjectImageModel(loaded.image_model_choice === "qwen-image" ? "qwen_image" : loaded.image_model_choice);
+        } else {
+          setProjectImageModel("qwen_image");
+        }
         if (loaded.video_engine) setProjectVideoEngine(loaded.video_engine);
         if (typeof loaded.show_watermark === "boolean") setShowWatermark(loaded.show_watermark);
         if (loaded.watermark_text) setWatermarkText(loaded.watermark_text);
@@ -840,8 +908,54 @@ function App() {
 
   function characterIdentityText(character) {
     const traits = Object.entries(character?.visual_identity || {})
+      .filter(([, value]) => Boolean(value))
       .map(([name, value]) => `${name}: ${value}`).join("; ");
-    return `${character?.display_name || "Character"} — ${traits}. Fixed identity: ${(character?.fixed_attributes || []).join("; ")}.`;
+    const negatives = (character?.negative_constraints || []).filter(Boolean).join("; ");
+    return [
+      `${character?.display_name || "Character"} — ${traits}`,
+      character?.fixed_attributes?.length ? `Fixed identity: ${character.fixed_attributes.join("; ")}` : "",
+      negatives ? `Strictly avoid: ${negatives}` : "",
+    ].filter(Boolean).join(". ");
+  }
+
+  function buildCharacterSheetPrompt(character) {
+    const identity = characterIdentityText(character);
+    const vi = character?.visual_identity || {};
+    const wardrobeParts = [
+      vi.costume ? `Wearing ONLY: ${vi.costume}` : "",
+      vi.crown ? `Headwear/Crown: ${vi.crown}` : "",
+      vi.jewellery ? `Ornaments: ${vi.jewellery}` : "",
+      vi.attributes ? `Sacred props/attributes: ${vi.attributes}` : "",
+    ].filter(Boolean);
+    const negList = Array.isArray(character?.negative_constraints)
+      ? character.negative_constraints.filter(Boolean).join(", ")
+      : "";
+    const lowAll = `${character?.display_name || ""} ${identity} ${negList}`.toLowerCase();
+    const isHumbleAscetic = ["sudama", "सुदामा", "poor", "torn", "simple white dhoti", "no crown", "no gold"].some(t => lowAll.includes(t));
+    const wardrobeLine = wardrobeParts.length
+      ? `${wardrobeParts.join(". ")}.`
+      : isHumbleAscetic
+        ? "Wearing a simple humble worn white cotton dhoti, NO crown, NO gold jewelry, authentic weathered fabric."
+        : "Wearing authentic character-appropriate traditional Indian attire matching the identity bible with detailed natural fabric and realistic skin pores.";
+    const negativeRule = [negList, isHumbleAscetic ? "no crown, no gold jewelry, no royal silk robes" : ""]
+      .filter(Boolean)
+      .join(", ");
+    return `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. Identity bible: ${identity.slice(0, 720)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Photographed on a real cinematic set with a fitting atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}. ` : ""}Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
+  }
+
+  function matchCharactersForScene(scene) {
+    const bibles = selectedPlan?.character_bibles || [];
+    if (!bibles.length) return [];
+    const ids = Array.isArray(scene?.character_ids) ? scene.character_ids : [];
+    const text = `${scene?.visual_prompt || ""} ${scene?.dialogue_hindi || ""} ${scene?.title || ""}`.toLowerCase();
+    const matched = bibles.filter(character => {
+      if (ids.includes(character.character_id)) return true;
+      const cname = String(character.display_name || "").toLowerCase();
+      if (cname && text.includes(cname)) return true;
+      const tokens = cname.split(/[\s,()/]+/).filter(tok => tok.length >= 3 && !["lord", "shri", "shree", "bhagwan", "भगवान", "श्री"].includes(tok));
+      return tokens.some(tok => text.includes(tok));
+    });
+    return matched.length ? matched : bibles.slice(0, 2);
   }
 
   async function generateCharacterSheets() {
@@ -852,24 +966,59 @@ function App() {
     try {
       for (const character of characters) {
         const key = `character-sheet:${character.character_id}`;
-        if (sceneImages[key]) continue;
-        const identity = characterIdentityText(character);
-        const prompt = `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. Identity bible: ${identity.slice(0, 700)}. Tradition: ${(character.tradition_note || "").slice(0, 100)}. The actor wears physically real handcrafted costume, real antique gold metal crown and jewellery, detailed fabric, practical prosthetic makeup and realistic skin pores. Photographed on a real cinematic set with a dark atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
+        const refKey = `character-reference:${character.character_id}`;
+        const existingSheet = sceneImages[key];
+        if (isValidImageDataUrl(existingSheet)) {
+          if (!isValidImageDataUrl(sceneImages[refKey])) {
+            try {
+              const referenceImage = await makeCharacterReferenceImage(existingSheet);
+              if (isValidImageDataUrl(referenceImage)) {
+                setSceneImages(current => ({ ...current, [refKey]: referenceImage }));
+                await saveSceneImage(selectedProject.id, refKey, referenceImage);
+              }
+            } catch {}
+          }
+          continue;
+        }
+        if (existingSheet) {
+          setSceneImages(current => {
+            const next = { ...current };
+            delete next[key];
+            delete next[refKey];
+            return next;
+          });
+        }
+        const prompt = buildCharacterSheetPrompt(character);
+        const negativePrompt = (character.negative_constraints || []).filter(Boolean).join(", ");
         const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/0/image`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: createRequestTimeoutSignal(165_000),
-          body: JSON.stringify({ prompt, aspect_ratio: "16:9", style_preset: defaultSceneStyle, model_choice: projectImageModel })
+          body: JSON.stringify({
+            prompt,
+            negative_prompt: negativePrompt,
+            aspect_ratio: "16:9",
+            style_preset: defaultSceneStyle,
+            model_choice: projectImageModel || "qwen_image",
+          })
         });
         const data = await safeParseJson(response);
         if (!response.ok) throw new Error(data.detail || `Could not create the ${character.display_name} character sheet.`);
-        const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
+        const imageUrl = validateAndBuildImageDataUrl(data, `Character sheet (${character.display_name})`);
+        await verifyImageLoads(imageUrl);
         setSceneImages(current => ({ ...current, [key]: imageUrl }));
         try {
           await saveSceneImage(selectedProject.id, key, imageUrl);
-          const referenceImage = await makeCharacterReferenceImage(imageUrl);
-          setSceneImages(current => ({ ...current, [`character-reference:${character.character_id}`]: referenceImage }));
-          await saveSceneImage(selectedProject.id, `character-reference:${character.character_id}`, referenceImage);
+          let referenceImage = "";
+          try {
+            referenceImage = await makeCharacterReferenceImage(imageUrl);
+          } catch {
+            referenceImage = imageUrl;
+          }
+          if (isValidImageDataUrl(referenceImage)) {
+            setSceneImages(current => ({ ...current, [refKey]: referenceImage }));
+            await saveSceneImage(selectedProject.id, refKey, referenceImage);
+          }
         } catch { setImageError("Character sheet generated, but browser storage could not save its reference copy. Download it before continuing."); }
       }
       return true;
@@ -884,22 +1033,26 @@ function App() {
     const key = String(scene.scene_number);
     setImageBusy(key); setImageError("");
     try {
-      const characters = (selectedPlan?.character_bibles || []).filter(character =>
-        (scene.character_ids || []).includes(character.character_id)
-      );
+      const characters = matchCharactersForScene(scene);
       const continuity = characters.map(characterIdentityText).join("\n");
-      // Keep both the scene's specific visual direction and the character bible inside the
-      // provider's prompt limit; do not let a long scene description silently delete identity traits.
-      const sceneDirection = String(scene.visual_prompt).trim().slice(0, 900);
+      const characterNegatives = characters
+        .flatMap(character => Array.isArray(character.negative_constraints) ? character.negative_constraints : [])
+        .filter(Boolean)
+        .join(", ");
+      const sceneDirection = String(scene.visual_prompt).trim().slice(0, 950);
       const identityDirection = continuity
-        ? `CANONICAL CHARACTER IDENTITY — keep face, complexion, hair, costume, jewellery and sacred attributes unchanged: ${continuity.slice(0, 520)}`
+        ? `CANONICAL CHARACTER IDENTITY — keep face, complexion, hair, costume, crown/no-crown rules, jewellery and sacred attributes strictly unchanged: ${continuity.slice(0, 560)}`
         : "";
-      const prompt = [sceneDirection, identityDirection]
+      const avoidDirection = characterNegatives ? `STRICT COSTUME AVOIDANCE: ${characterNegatives}` : "";
+      const prompt = [sceneDirection, identityDirection, avoidDirection]
         .filter(Boolean)
         .join("\n\n")
         .slice(0, 2200);
       const referenceImages = referenceImageServiceConfigured
-        ? characters.map(character => availableImages[`character-reference:${character.character_id}`]).filter(Boolean).slice(0, 4)
+        ? characters
+            .map(character => availableImages[`character-reference:${character.character_id}`] || availableImages[`character-sheet:${character.character_id}`])
+            .filter(isValidImageDataUrl)
+            .slice(0, 4)
         : [];
       const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
         method: "POST",
@@ -907,9 +1060,10 @@ function App() {
         signal: createRequestTimeoutSignal(165_000),
         body: JSON.stringify({
           prompt,
+          negative_prompt: characterNegatives,
           aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
           style_preset: scene.style_preset || defaultSceneStyle,
-          model_choice: projectImageModel,
+          model_choice: projectImageModel || "qwen_image",
           reference_images: referenceImages,
           reference_labels: referenceImageServiceConfigured ? characters.slice(0, 4).map(character => character.display_name) : [],
           reference_weight: 0.75
@@ -917,7 +1071,8 @@ function App() {
       });
       const data = await safeParseJson(response);
       if (!response.ok) throw new Error(data.detail || "Image generation failed.");
-      const imageUrl = `data:${data.mime_type};base64,${data.image_data}`;
+      const imageUrl = validateAndBuildImageDataUrl(data, `Scene ${scene.scene_number}`);
+      await verifyImageLoads(imageUrl);
       setSceneImages(current => ({ ...current, [key]: imageUrl }));
       try { await saveSceneImage(selectedProject.id, key, imageUrl); } catch { setImageError("Image generated, but browser storage is full. Download this image to keep a copy."); }
       if (driveStatus?.connected) loadDriveStatusAndAssets();
@@ -1085,8 +1240,11 @@ function App() {
       const availableImages = await loadProjectImages(selectedProject.id);
       setSceneImages(availableImages);
       for (const scene of selectedPlan.scenes) {
+        const key = String(scene.scene_number);
+        if (isValidImageDataUrl(availableImages[key])) continue;
         const ok = await generateSceneImage(scene, availableImages);
         if (!ok) break;
+        availableImages[key] = ok;
       }
     } finally { setBatchBusy(false); }
   }
@@ -1221,12 +1379,17 @@ function App() {
     setAnimationError("");
     const total = selectedPlan.scenes.length;
     try {
-      const workingImages = { ...sceneImages };
+      if (selectedPlan?.character_bibles?.length) {
+        setAllScenesBatchStatus("Preparing character reference sheets…");
+        await generateCharacterSheets();
+      }
+      const workingImages = await loadProjectImages(selectedProject.id);
+      setSceneImages(workingImages);
       const workingAudios = { ...sceneAudios };
       for (let i = 0; i < total; i += 1) {
         const scene = selectedPlan.scenes[i];
         const key = String(scene.scene_number);
-        if (!workingImages[key]) {
+        if (!isValidImageDataUrl(workingImages[key])) {
           setAllScenesBatchStatus(`Scene ${i + 1}/${total}: Generating image…`);
           const img = await generateSceneImage(scene, workingImages);
           if (img) workingImages[key] = img;
@@ -2148,12 +2311,32 @@ function App() {
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
               </button>
             </div>
-            {(selectedPlan.character_bibles || []).map(character => sceneImages[`character-sheet:${character.character_id}`] && <div className="plan-block" key={character.character_id}><label>AI CHARACTER SHEET · {character.display_name}</label><img className="scene-image-preview" src={sceneImages[`character-sheet:${character.character_id}`]} alt={`Character reference sheet for ${character.display_name}`} loading="lazy"/><p>{referenceImageServiceConfigured ? "Saved as character reference sheet and automatically passed for identity consistency across linked scenes." : "Saved locally in browser as canonical visual reference guide."}</p></div>)}
+            {(selectedPlan.character_bibles || []).map(character => {
+              const sheetKey = `character-sheet:${character.character_id}`;
+              const sheetImg = sceneImages[sheetKey];
+              if (!isValidImageDataUrl(sheetImg)) return null;
+              return (
+                <div className="plan-block" key={character.character_id}>
+                  <label>AI CHARACTER SHEET · {character.display_name}</label>
+                  <img
+                    className="scene-image-preview"
+                    src={sheetImg}
+                    alt={`Character reference sheet for ${character.display_name}`}
+                    loading="lazy"
+                    onError={() => {
+                      setSceneImages(curr => { const next = { ...curr }; delete next[sheetKey]; return next; });
+                      setImageError(`Character sheet for ${character.display_name} failed to decode — click Generate character sheets + all scenes to regenerate.`);
+                    }}
+                  />
+                  <p>{referenceImageServiceConfigured ? "Saved as character reference sheet and automatically passed for identity consistency across linked scenes." : "Saved locally in browser as canonical visual reference guide."}</p>
+                </div>
+              );
+            })}
             {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}{animationError && <div className="notice"><AlertCircle size={16}/>{animationError}</div>}{renderError && <div className="notice"><AlertCircle size={16}/>{renderError}</div>}
             <div className="scene-grid">{(selectedPlan.scenes || []).map(scene => {
               const sceneKey = String(scene.scene_number);
               const clip = animatedClips[sceneKey];
-              const sceneImg = sceneImages[sceneKey];
+              const sceneImg = isValidImageDataUrl(sceneImages[sceneKey]) ? sceneImages[sceneKey] : "";
               const sceneAud = sceneAudios[sceneKey];
               const dialogueVal = scene.dialogue_hindi ?? scene.narration ?? "";
               return (
@@ -2217,7 +2400,16 @@ function App() {
                   )}
                   {sceneImg && (
                     <>
-                      <img className="scene-image-preview" src={sceneImg} alt={`Generated artwork for scene ${scene.scene_number}`} loading="lazy"/>
+                      <img
+                        className="scene-image-preview"
+                        src={sceneImg}
+                        alt={`Generated artwork for scene ${scene.scene_number}`}
+                        loading="lazy"
+                        onError={() => {
+                          setSceneImages(curr => { const next = { ...curr }; delete next[sceneKey]; return next; });
+                          setImageError(`Scene ${scene.scene_number} artwork failed to decode — regenerate this scene.`);
+                        }}
+                      />
                       <div className="scene-image-actions">
                         <button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button>
                         <button className="text-copy-btn" type="button" onClick={() => upscaleSceneImage(scene)} disabled={!!sceneUpscaleBusy}>
