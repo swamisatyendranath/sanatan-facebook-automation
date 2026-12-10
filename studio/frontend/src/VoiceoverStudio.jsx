@@ -10,6 +10,11 @@ import {
   safeParseJson,
   studioFetch,
 } from "./studioApi.js";
+import {
+  buildExtractedFileNames,
+  encodeWavBlobToMp3,
+  extractAudioBlobsFromFile,
+} from "./audioExtractor.js";
 import { SecureStorage } from "@aparajita/capacitor-secure-storage";
 import {
   AudioLines,
@@ -23,6 +28,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   Volume2,
   X,
 } from "lucide-react";
@@ -100,13 +106,17 @@ export default function VoiceoverStudio({ initialSection = "" }) {
 
   // Video-to-Audio Extractor state
   const [extractVideoFile, setExtractVideoFile] = useState(null);
-  const [extractFormat, setExtractFormat] = useState("wav");
   const [extractBusy, setExtractBusy] = useState(false);
+  const [extractStatusText, setExtractStatusText] = useState("");
   const [extractError, setExtractError] = useState("");
   const [extractMessage, setExtractMessage] = useState("");
-  const [extractedBlob, setExtractedBlob] = useState(null);
+  const [extractedWavBlob, setExtractedWavBlob] = useState(null);
+  const [extractedMp3Blob, setExtractedMp3Blob] = useState(null);
+  const [extractedWavName, setExtractedWavName] = useState("");
+  const [extractedMp3Name, setExtractedMp3Name] = useState("");
   const [extractedUrl, setExtractedUrl] = useState("");
   const [extractedFileName, setExtractedFileName] = useState("");
+  const [mp3EncodeBusy, setMp3EncodeBusy] = useState(false);
   const extractedUrlRef = useRef("");
 
   function updateExtractedObjectUrl(nextUrl) {
@@ -141,68 +151,107 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     }
   }, []);
 
-  async function handleExtractAudio(event) {
+  async function handleExtractAudio(event, fileOverride = null) {
     event?.preventDefault();
-    if (!extractVideoFile || extractBusy) return;
+    const targetFile = fileOverride || extractVideoFile;
+    if (!targetFile || extractBusy) return;
     setExtractBusy(true);
+    setExtractStatusText("Decoding audio track…");
     setExtractError("");
     setExtractMessage("");
     updateExtractedObjectUrl("");
-    setExtractedBlob(null);
+    setExtractedWavBlob(null);
+    setExtractedMp3Blob(null);
+    setExtractedWavName("");
+    setExtractedMp3Name("");
     setExtractedFileName("");
     try {
-      const formData = new FormData();
-      formData.append("file", extractVideoFile);
-      formData.append("format", extractFormat);
-      const res = await fetchWithWakeRetry(`${API}/api/media/extract-audio`, {
-        method: "POST",
-        body: formData,
-      });
-      if (!res.ok) {
-        const errPayload = await res.json().catch(() => ({}));
-        throw new Error(formatApiError(errPayload, `Audio extraction failed (HTTP ${res.status}).`));
+      const result = await extractAudioBlobsFromFile(targetFile, status => setExtractStatusText(status));
+      setExtractedWavBlob(result.wavBlob);
+      setExtractedMp3Blob(result.mp3Blob);
+      setExtractedWavName(result.wavFileName);
+      setExtractedMp3Name(result.mp3FileName);
+      setExtractedFileName(result.mp3Blob ? result.mp3FileName : result.wavFileName);
+      updateExtractedObjectUrl(URL.createObjectURL(result.wavBlob));
+      if (result.mp3Blob) {
+        setExtractMessage(`Ready! MP3 (192 kbps) & WAV (16-bit PCM) extracted (${result.mp3FileName}).`);
+      } else {
+        setExtractMessage(`WAV audio extracted (${result.wavFileName}). ${result.mp3Error || "Tap Download MP3 to retry MP3 encoding."}`);
       }
-      const outBlob = await res.blob();
-      if (!outBlob.size) throw new Error("Server returned an empty audio file.");
-      const headerName = (res.headers.get("X-Extracted-Filename") || "").trim();
-      const finalName =
-        headerName ||
-        buildDescriptiveFileName({
-          prefix: "ExtractedAudio",
-          title: extractVideoFile.name.replace(/\.[^/.]+$/, ""),
-          fallback: "VideoAudio",
-          ext: extractFormat,
-        });
-      setExtractedBlob(outBlob);
-      setExtractedFileName(finalName);
-      updateExtractedObjectUrl(URL.createObjectURL(outBlob));
-      setExtractMessage(`Clean ${extractFormat.toUpperCase()} extracted (${finalName}) · Auto-synced if 5 TB Google Drive is connected.`);
     } catch (err) {
-      setExtractError(err?.message || "Could not extract audio from this video.");
+      setExtractError(err?.message || "Could not extract audio from this media file.");
     } finally {
       setExtractBusy(false);
+      setExtractStatusText("");
     }
   }
 
-  async function downloadExtractedAudio() {
-    if (!extractedBlob) return;
+  function handleExtractFileSelect(e) {
+    const file = e.target.files?.[0] || null;
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > 200 * 1024 * 1024) {
+      setExtractVideoFile(null);
+      setExtractError("Media file exceeds 200 MB browser limit.");
+      return;
+    }
+    setExtractVideoFile(file);
+    setExtractError("");
+    setExtractMessage("");
+    handleExtractAudio(null, file);
+  }
+
+  async function downloadExtractedWav() {
+    if (!extractedWavBlob) return;
     try {
+      const targetName = extractedWavName || buildExtractedFileNames(extractVideoFile?.name || "extracted_audio").wavFileName;
       await exportMediaFile({
-        blob: extractedBlob,
-        fileName: extractedFileName || buildDescriptiveFileName({ prefix: "ExtractedAudio", title: "Video", ext: extractFormat }),
-        title: extractedFileName || "Extracted Video Audio",
+        blob: extractedWavBlob,
+        fileName: targetName,
+        title: targetName,
         apiBase: API,
       });
     } catch (err) {
-      setExtractError(err?.message || "Could not export extracted audio.");
+      setExtractError(err?.message || "Could not export WAV audio.");
+    }
+  }
+
+  async function downloadExtractedMp3() {
+    if (!extractedWavBlob && !extractedMp3Blob) return;
+    setExtractError("");
+    try {
+      let mp3 = extractedMp3Blob;
+      if (!mp3 && extractedWavBlob) {
+        setMp3EncodeBusy(true);
+        setExtractStatusText("Encoding 192 kbps MP3…");
+        mp3 = await encodeWavBlobToMp3(extractedWavBlob, status => setExtractStatusText(status));
+        setExtractedMp3Blob(mp3);
+      }
+      if (!mp3) throw new Error("MP3 audio could not be encoded in this browser session.");
+      const targetName = extractedMp3Name || buildExtractedFileNames(extractVideoFile?.name || "extracted_audio").mp3FileName;
+      await exportMediaFile({
+        blob: mp3,
+        fileName: targetName,
+        title: targetName,
+        apiBase: API,
+      });
+    } catch (err) {
+      setExtractError(err?.message || "Could not export MP3 audio.");
+    } finally {
+      setMp3EncodeBusy(false);
+      setExtractStatusText("");
     }
   }
 
   function sendExtractedToVoiceClones() {
-    if (!extractedBlob) return;
-    const targetName = extractedFileName || buildDescriptiveFileName({ prefix: "ExtractedAudio", title: "VideoRef", ext: extractFormat });
-    const mime = extractedBlob.type || (targetName.endsWith(".mp3") ? "audio/mpeg" : "audio/wav");
-    const refFile = new File([extractedBlob], targetName, { type: mime });
+    const chosenBlob = extractedWavBlob || extractedMp3Blob;
+    if (!chosenBlob) return;
+    const isWav = chosenBlob === extractedWavBlob;
+    const targetName = isWav
+      ? (extractedWavName || buildExtractedFileNames(extractVideoFile?.name || "VoiceRef").wavFileName)
+      : (extractedMp3Name || buildExtractedFileNames(extractVideoFile?.name || "VoiceRef").mp3FileName);
+    const mime = chosenBlob.type || (isWav ? "audio/wav" : "audio/mpeg");
+    const refFile = new File([chosenBlob], targetName, { type: mime });
     setCloneFile(refFile);
     setCloneVoiceName(curr => {
       if (curr && curr !== "My Sanatan Voice") return curr;
@@ -714,6 +763,89 @@ export default function VoiceoverStudio({ initialSection = "" }) {
 
   const isSelectedCurated = curatedPresets.some(p => p.id === (cloneVoiceId || selectedCuratedPresetId));
 
+  const videoAudioExtractorCard = (
+    <div id="video-audio-extractor" className="clone-setup" style={{ marginTop: initialSection === "extract-audio" ? "0" : "14px", marginBottom: initialSection === "extract-audio" ? "18px" : "0" }}>
+      <div className="voice-section-title"><Film size={17} /><strong>03 · Extract Audio from Video / Audio (MP3 &amp; WAV)</strong></div>
+      <p className="clone-intro">
+        Select any video or audio file right on your device to decode instant 16-bit PCM WAV + 192 kbps MP3 with timestamped filenames and playback preview.
+      </p>
+      <label className="field-label">VIDEO OR AUDIO FILE (.MP4, .MOV, .MKV, .WEBM, .MP3, .WAV, .M4A)</label>
+      <div className={`extract-upload-dropzone ${extractBusy ? "busy" : ""}`}>
+        <input
+          type="file"
+          accept="video/*,audio/*,.mp4,.mov,.mkv,.webm,.avi,.mp3,.wav,.m4a,.aac,.ogg"
+          className="extract-upload-overlay-input"
+          onClick={e => { e.currentTarget.value = ""; }}
+          onChange={handleExtractFileSelect}
+          disabled={extractBusy}
+          aria-label="Upload Video or Audio File"
+        />
+        <div className="extract-upload-visual">
+          <span className="primary-btn extract-upload-pill">
+            {extractBusy ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}
+            {extractBusy ? "Extracting…" : "Upload File"}
+          </span>
+          <div className="extract-upload-meta">
+            <strong>{extractVideoFile ? extractVideoFile.name : "Tap Upload File to open browser file picker"}</strong>
+            <span>
+              {extractVideoFile
+                ? `${(extractVideoFile.size / (1024 * 1024)).toFixed(2)} MB selected · Tap again to switch file`
+                : "Supports MP4, MOV, MKV, WebM, AVI, MP3, WAV, M4A, AAC, OGG"}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {extractVideoFile && (
+        <button
+          type="button"
+          className="secondary-btn voice-generate"
+          onClick={() => handleExtractAudio()}
+          disabled={extractBusy}
+          style={{ marginTop: "8px" }}
+        >
+          {extractBusy ? <LoaderCircle className="spin" size={16} /> : <AudioLines size={16} />}{" "}
+          {extractBusy ? (extractStatusText || "Extracting audio…") : "Re-Extract MP3 & WAV"}
+        </button>
+      )}
+
+      {extractBusy && extractStatusText && (
+        <div className="notice" role="status"><LoaderCircle className="spin" size={14} /> {extractStatusText}</div>
+      )}
+
+      {extractedUrl && (
+        <div className="audio-result">
+          <strong>{extractedFileName || "Extracted audio preview"}</strong>
+          <audio controls controlsList="nodownload" src={extractedUrl} preload="metadata" />
+          <div className="settings-actions">
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={downloadExtractedMp3}
+              disabled={extractBusy || mp3EncodeBusy}
+            >
+              {mp3EncodeBusy ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}
+              {mp3EncodeBusy ? "Encoding MP3…" : "Download MP3"}
+            </button>
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={downloadExtractedWav}
+              disabled={!extractedWavBlob || extractBusy}
+            >
+              <Download size={14} /> Download WAV
+            </button>
+            <button type="button" className="secondary-btn" onClick={sendExtractedToVoiceClones}>
+              <Send size={14} /> Send to Voice Clones
+            </button>
+          </div>
+        </div>
+      )}
+      {extractMessage && <div className="notice">{extractMessage}</div>}
+      {extractError && <div className="notice">{extractError}</div>}
+    </div>
+  );
+
   return (
     <section className="content voice-studio">
       <div className="page-heading">
@@ -755,6 +887,8 @@ export default function VoiceoverStudio({ initialSection = "" }) {
         </div>
         <span className="voice-free-label">FORMANT-SAFE HINDI</span>
       </div>
+
+      {initialSection === "extract-audio" && videoAudioExtractorCard}
 
       <div className="voice-layout">
         <div className="form-panel">
@@ -1093,6 +1227,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
               className="text-input"
               type="file"
               accept="audio/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.mkv,.avi,.wav,.mp3,.ogg,.m4a"
+              onClick={e => { e.currentTarget.value = ""; }}
               onChange={e => {
                 const file = e.target.files?.[0] || null;
                 const isVideo = Boolean(file && (/\.(mp4|webm|mov|mkv|avi|m4v)$/i.test(file.name) || (file.type || "").startsWith("video/")));
@@ -1262,72 +1397,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
             {cloneError && <div className="notice">{cloneError}</div>}
           </div>
 
-          <div id="video-audio-extractor" className="clone-setup" style={{ marginTop: "14px" }}>
-            <div className="voice-section-title"><Film size={17} /><strong>03 · Extract Audio from Video (MP4 / WebM → WAV / MP3)</strong></div>
-            <p className="clone-intro">
-              Extract studio-clean mono 24 kHz WAV (best for Voice Cloning) or 192 kbps MP3 directly from any video file without loading the whole video into memory.
-            </p>
-            <label className="field-label">VIDEO FILE (.MP4, .WEBM, .MOV)</label>
-            <input
-              className="text-input"
-              type="file"
-              accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.mkv,.avi"
-              onChange={e => {
-                const file = e.target.files?.[0] || null;
-                if (file && file.size > 150 * 1024 * 1024) {
-                  setExtractVideoFile(null);
-                  setExtractError("Video file exceeds 150 MB limit.");
-                  e.target.value = "";
-                  return;
-                }
-                setExtractVideoFile(file);
-                setExtractError("");
-                setExtractMessage("");
-              }}
-            />
-            <label className="field-label">OUTPUT AUDIO FORMAT</label>
-            <div className="ratio-pill-row" style={{ marginBottom: "12px" }}>
-              <button
-                type="button"
-                className={`song-preset-btn secondary-btn ${extractFormat === "wav" ? "active" : ""}`}
-                onClick={() => setExtractFormat("wav")}
-              >
-                WAV (Best for Voice Clone · 24kHz)
-              </button>
-              <button
-                type="button"
-                className={`song-preset-btn secondary-btn ${extractFormat === "mp3" ? "active" : ""}`}
-                onClick={() => setExtractFormat("mp3")}
-              >
-                MP3 (192 kbps · Stereo)
-              </button>
-            </div>
-            <button
-              type="button"
-              className="primary-btn voice-generate"
-              onClick={handleExtractAudio}
-              disabled={!extractVideoFile || extractBusy}
-            >
-              {extractBusy ? <LoaderCircle className="spin" size={16} /> : <AudioLines size={16} />}{" "}
-              {extractBusy ? "Extracting clean audio…" : "Extract Audio"}
-            </button>
-            {extractedUrl && (
-              <div className="audio-result">
-                <strong>{extractedFileName || "Extracted audio preview"}</strong>
-                <audio controls controlsList="nodownload" src={extractedUrl} preload="metadata" />
-                <div className="settings-actions">
-                  <button type="button" className="secondary-btn" onClick={downloadExtractedAudio}>
-                    <Download size={14} /> Download {extractFormat.toUpperCase()}
-                  </button>
-                  <button type="button" className="secondary-btn" onClick={sendExtractedToVoiceClones}>
-                    <Send size={14} /> Send to Voice Clones
-                  </button>
-                </div>
-              </div>
-            )}
-            {extractMessage && <div className="notice">{extractMessage}</div>}
-            {extractError && <div className="notice">{extractError}</div>}
-          </div>
+          {initialSection !== "extract-audio" && videoAudioExtractorCard}
 
           <div className="note-card">
             <ShieldCheck size={17} />
