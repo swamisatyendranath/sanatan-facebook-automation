@@ -335,6 +335,14 @@ function App() {
   const [canvaLastEditUrl, setCanvaLastEditUrl] = useState("");
   const [canvaImportOpen, setCanvaImportOpen] = useState(false);
   const [canvaImportDefaultTarget, setCanvaImportDefaultTarget] = useState("thumbnail");
+  const [hfTokenStatus, setHfTokenStatus] = useState({
+    loading: false,
+    configured: false,
+    token_count: 5,
+    ready_count: null,
+    resting_count: 0,
+    tokens: [],
+  });
   const [projectVoiceChoice, setProjectVoiceChoice] = useState("Charon");
   const [projectImageModel, setProjectImageModel] = useState("qwen_image");
   const [projectVideoEngine, setProjectVideoEngine] = useState("auto_cinematic");
@@ -606,6 +614,28 @@ function App() {
     }
   }
 
+  async function loadHfTokenStatus() {
+    setHfTokenStatus(curr => ({ ...curr, loading: true }));
+    try {
+      const resp = await studioFetch(API + "/api/media/tokens-status");
+      if (resp.ok) {
+        const ts = await safeParseJson(resp);
+        setHfTokenStatus({
+          loading: false,
+          configured: ts.configured !== false,
+          token_count: Number(ts.token_count ?? ts.tokens?.length ?? 5),
+          ready_count: typeof ts.ready_count === "number" ? ts.ready_count : 0,
+          resting_count: Number(ts.resting_count ?? 0),
+          tokens: Array.isArray(ts.tokens) ? ts.tokens : [],
+        });
+        return;
+      }
+    } catch {
+      // Ignore silent header poll error
+    }
+    setHfTokenStatus(curr => ({ ...curr, loading: false }));
+  }
+
   async function loadProjects({ fromCanvaCallback = false } = {}) {
     setApiState("checking");
     setHealthBanner("Checking Studio server health (Render cold start takes ~15–35s if asleep)...");
@@ -643,7 +673,10 @@ function App() {
           setReferenceImageServiceConfigured(ms.reference_image_generation_configured === true);
         }
       } catch { setImageServiceConfigured(false); }
-      await loadDriveStatusAndAssets();
+      await Promise.all([
+        loadDriveStatusAndAssets(),
+        loadHfTokenStatus(),
+      ]);
       const cs = await loadCanvaStatus({ fromOAuthCallback: fromCanvaCallback });
       if (fromCanvaCallback && cs?.connected) {
         setCanvaNotice(`Connected to Canva Pro${cs.profile_name ? ` as ${cs.profile_name}` : ""}!`);
@@ -713,7 +746,10 @@ function App() {
     setDriveError("");
     try {
       await studioFetch(`${API}/api/drive/disconnect`, { method: "POST" });
-      await loadDriveStatusAndAssets();
+      await Promise.all([
+        loadDriveStatusAndAssets(),
+        loadHfTokenStatus(),
+      ]);
     } catch (err) {
       setDriveError(err.message || "Could not disconnect Google Drive.");
     } finally {
@@ -1371,7 +1407,7 @@ function App() {
     }
   }
 
-  async function generateAllScenesPipeline() {
+  async function generateAllScenesPipeline({ includeVideo = true } = {}) {
     if (!selectedProject || !selectedPlan?.scenes?.length || allScenesBatchBusy) return;
     setAllScenesBatchBusy(true);
     setImageError("");
@@ -1399,7 +1435,7 @@ function App() {
           const aud = await generateSceneAudio(scene, selectedProject);
           if (aud) workingAudios[key] = { dataUrl: aud };
         }
-        if (workingImages[key] && !animatedClips[key]?.dataUrl) {
+        if (includeVideo && workingImages[key] && !animatedClips[key]?.dataUrl) {
           setAllScenesBatchStatus(
             `Scene ${i + 1}/${total}: Generating ${scene.has_lip_sync ? "Lip-Sync" : "I2V AI"} video…`
           );
@@ -1407,8 +1443,13 @@ function App() {
         }
       }
       if (driveStatus?.connected) await loadDriveStatusAndAssets();
-      setAllScenesBatchStatus(`Completed ${total} scene(s).`);
-      window.setTimeout(() => setAllScenesBatchStatus(""), 4000);
+      loadHfTokenStatus();
+      setAllScenesBatchStatus(
+        includeVideo
+          ? `Completed ${total} scene(s).`
+          : `Completed images & Hindi audio for ${total} scene(s) (ZeroGPU video skipped).`
+      );
+      window.setTimeout(() => setAllScenesBatchStatus(""), 4500);
     } finally {
       setAllScenesBatchBusy(false);
     }
@@ -1963,6 +2004,39 @@ function App() {
           <button className="icon-btn menu-btn" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20}/></button>
           <div className="breadcrumb">Workspace <span>/</span> <b>{nav.find(n => n.id === active)?.label}</b></div>
           <div className="topbar-right">
+            <div
+              className={`hf-status-pill ${
+                hfTokenStatus.ready_count === null
+                  ? "checking"
+                  : hfTokenStatus.ready_count > 0
+                    ? "ready"
+                    : "resting"
+              }`}
+              title={
+                hfTokenStatus.ready_count === 0
+                  ? "All 5 Hugging Face ZeroGPU tokens are currently in daily cooldown"
+                  : `${hfTokenStatus.ready_count ?? 0}/${hfTokenStatus.token_count || 5} Hugging Face token slots ready`
+              }
+            >
+              <span className="hf-status-dot" />
+              <span>
+                {hfTokenStatus.ready_count === null
+                  ? "HF Tokens: Checking…"
+                  : hfTokenStatus.ready_count > 0
+                    ? `HF Tokens: ${hfTokenStatus.ready_count}/${hfTokenStatus.token_count || 5} Ready`
+                    : "ZeroGPU Resting (Cooldown)"}
+              </span>
+              <button
+                type="button"
+                className="hf-status-refresh-btn"
+                onClick={() => loadHfTokenStatus()}
+                disabled={hfTokenStatus.loading}
+                aria-label="Refresh Hugging Face token & quota status"
+                title="Refresh HF token status"
+              >
+                <RefreshCw size={11} className={hfTokenStatus.loading ? "spin" : ""} />
+              </button>
+            </div>
             {canvaStatus?.connected ? (
               <button
                 type="button"
@@ -2296,9 +2370,19 @@ function App() {
                 {planSaving ? <LoaderCircle className="spin" size={15}/> : <Save size={15}/>}
                 {planSaving ? "Saving edits…" : planDirty ? "Save Storyboard Edits" : "Storyboard Saved"}
               </button>
-              <button className="primary-btn" type="button" onClick={generateAllScenesPipeline} disabled={allScenesBatchBusy || batchBusy || !!imageBusy || !!animationBusy}>
+              <button className="primary-btn" type="button" onClick={() => generateAllScenesPipeline({ includeVideo: true })} disabled={allScenesBatchBusy || batchBusy || !!imageBusy || !!animationBusy}>
                 {allScenesBatchBusy ? <LoaderCircle className="spin" size={15}/> : <Sparkles size={15}/>}
                 {allScenesBatchBusy ? (allScenesBatchStatus || "Generating All Scenes…") : "Generate All Scenes (Images + Audio + Video)"}
+              </button>
+              <button
+                className="secondary-btn"
+                type="button"
+                onClick={() => generateAllScenesPipeline({ includeVideo: false })}
+                disabled={allScenesBatchBusy || batchBusy || !!imageBusy || !!animationBusy}
+                title="Quota-safe mode: generates character sheets, scene images, and Hindi voiceovers without starting ZeroGPU video jobs"
+              >
+                {allScenesBatchBusy ? <LoaderCircle className="spin" size={15}/> : <AudioLines size={15}/>}
+                Generate All Images &amp; Audio Only
               </button>
               <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || allScenesBatchBusy || !!imageBusy || characterSheetBusy || imageServiceConfigured === false}>{batchBusy || characterSheetBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy || characterSheetBusy ? "Building character sheets & scenes…" : "Generate character sheets + all scenes"}</button>
               {imageServiceConfigured === false && <span className="service-warning">Configure NVIDIA, Gemini, or Cloudflare credentials in Render to enable image generation.</span>}
@@ -2342,11 +2426,18 @@ function App() {
               return (
                 <article className="scene-card" key={scene.scene_number}>
                   <div className="scene-card-top">
-                    <div>
+                    <div className="scene-card-title-block">
                       <strong>CLIP {scene.scene_number}{scene.title ? ` · ${scene.title}` : ""}</strong>
                       {scene.chapter && <small style={{ display: "block", color: "#d4af37", fontSize: 11 }}>{scene.chapter}</small>}
                     </div>
-                    <span>{scene.duration_sec || scene.duration_seconds}s · {scene.aspect_ratio || (selectedProject?.format === "reel" ? "9:16" : "16:9")} · {scene.has_lip_sync ? "LIP-SYNC" : "I2V MOTION"}</span>
+                    <div className="scene-card-meta-badges">
+                      <span className="scene-timing-meta">{scene.duration_sec || scene.duration_seconds}s · {scene.aspect_ratio || (selectedProject?.format === "reel" ? "9:16" : "16:9")} · {scene.has_lip_sync ? "LIP-SYNC" : "I2V MOTION"}</span>
+                      <div className="scene-asset-badges">
+                        <span className={`scene-asset-pill ${sceneImg ? "done" : ""}`}>Image {sceneImg ? "✓" : "—"}</span>
+                        <span className={`scene-asset-pill ${sceneAud?.dataUrl ? "done" : ""}`}>Audio {sceneAud?.dataUrl ? "✓" : "—"}</span>
+                        <span className={`scene-asset-pill ${clip?.dataUrl ? "done" : ""}`}>Video {clip?.dataUrl ? "✓" : "—"}</span>
+                      </div>
+                    </div>
                   </div>
                   <div className="prompt-label-row">
                     <label>HINDI DIALOGUE / NARRATION (EDITABLE)</label>
