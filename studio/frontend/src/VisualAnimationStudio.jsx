@@ -565,6 +565,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
         return { ...result, videoUrl };
       });
     } catch (err) {
+      setAnimStatus(null);
       setAnimError(formatApiError(err?.message || err, "AI animation failed."));
     } finally {
       setAnimBusy(false);
@@ -694,7 +695,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
                 {mediaStatus.reference_image_generation_configured ? " · Reference Resemblance ON" : ""}
               </strong>
               <span>
-                Chain: Qwen-Image (Qwen-Image -&gt; 2512 -&gt; Fast) -&gt; FLUX.1-dev -&gt; Gemini Image -&gt; Cloudflare Backup · Animation: {mediaStatus.ai_video_model || "Wan 2.2 / LTX-2"}
+                Chain: Qwen-Image (Qwen-Image -&gt; 2512 -&gt; Fast) -&gt; FLUX.1-dev -&gt; Gemini Image -&gt; Cloudflare Backup · Animation: {mediaStatus.ai_video_model || "LTX-2.5 / LTX-2.3"}
               </span>
             </div>
           </div>
@@ -1279,7 +1280,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
               <div className="scene-ai-video">
                 <video controls controlsList="nodownload" playsInline loop preload="metadata" src={animResult.videoUrl} />
                 <div className="scene-card-top">
-                  <span>{animResult.model || "WAN 2.2"} · {animResult.fps} FPS · {animResult.duration_seconds}s</span>
+                  <span>{animResult.model || "LTX-2.5"} · {animResult.fps} FPS · {animResult.duration_seconds}s</span>
                   <div className="song-label-actions">
                     <button
                       type="button"
