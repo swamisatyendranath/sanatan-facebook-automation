@@ -390,6 +390,7 @@ async function tryHfFluxImage(
     aspectRatio: string;
     guidance: number;
     seed: number | null;
+    spacesOverride?: string[];
     fallbackUsed: boolean;
   },
 ): Promise<Record<string, unknown>> {
@@ -401,8 +402,9 @@ async function tryHfFluxImage(
   };
   const [w, h] = dims[opts.aspectRatio] || [768, 1344];
   const errors: string[] = [];
+  const spaces = opts.spacesOverride?.length ? opts.spacesOverride : DEFAULT_HF_FLUX_SPACES;
 
-  for (const sp of DEFAULT_HF_FLUX_SPACES) {
+  for (const sp of spaces) {
     const base = spaceUrl(sp);
     const isMergedFast = sp.toLowerCase().includes("merged");
     const steps = isMergedFast ? 8 : 20;
@@ -537,11 +539,15 @@ async function tryGeminiImage(
   throw new Error(errors.join("; ") || "Google Gemini / Imagen generation failed.");
 }
 
+const CF_BACKUP_QUALITY_PROMPT_SUFFIX =
+  "authentic natural skin texture, sacred Indian cinematic realism, clean borderless artwork, no text, no watermark, no signature, no 3D render plastic look";
+
 async function tryCloudflareWorkersAiImage(
   env: Env,
   opts: { fullPrompt: string; width: number; height: number; fallbackUsed: boolean },
 ) {
   const errors: string[] = [];
+  const cfPrompt = `${opts.fullPrompt}, ${CF_BACKUP_QUALITY_PROMPT_SUFFIX}`;
   const models = env.CLOUDFLARE_IMAGE_MODEL
     ? [env.CLOUDFLARE_IMAGE_MODEL.trim(), ...DEFAULT_CLOUDFLARE_IMAGE_MODELS]
     : DEFAULT_CLOUDFLARE_IMAGE_MODELS;
@@ -550,8 +556,8 @@ async function tryCloudflareWorkersAiImage(
     for (const model of models) {
       try {
         const input = model.includes("flux-1-schnell")
-          ? { prompt: opts.fullPrompt, steps: 6 }
-          : { prompt: opts.fullPrompt, width: Math.min(1024, opts.width), height: Math.min(1024, opts.height) };
+          ? { prompt: cfPrompt, steps: 8 }
+          : { prompt: cfPrompt, width: Math.min(1024, opts.width), height: Math.min(1024, opts.height) };
         const result = (await env.AI.run(model as keyof AiModels, input as never)) as unknown;
         if (result && typeof result === "object" && "image" in result && typeof (result as { image?: unknown }).image === "string") {
           const b64 = (result as { image: string }).image;
@@ -597,10 +603,13 @@ async function tryCloudflareWorkersAiImage(
   if (accId && apiToken) {
     for (const model of models) {
       try {
+        const restBody = model.includes("flux-1-schnell")
+          ? { prompt: cfPrompt, steps: 8 }
+          : { prompt: cfPrompt, width: Math.min(1024, opts.width), height: Math.min(1024, opts.height) };
         const resp = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accId}/ai/run/${model}`, {
           method: "POST",
           headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt: opts.fullPrompt }),
+          body: JSON.stringify(restBody),
         });
         if (!resp.ok) {
           errors.push(`REST ${model} HTTP ${resp.status}`);
@@ -737,9 +746,9 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   const addNvidia = () =>
     nvidiaReady &&
     runners.push(["NVIDIA NIM", (fb) => tryNvidiaImage(env, { fullPrompt, mergedNegative, aspectRatio, seed, fallbackUsed: fb })]);
-  const addHfFlux = () =>
+  const addHfFlux = (spacesOverride?: string[]) =>
     !referenceImages.length &&
-    runners.push(["FLUX.1-dev (HF ZeroGPU)", (fb) => tryHfFluxImage(env, { fullPrompt, aspectRatio, guidance, seed, fallbackUsed: fb })]);
+    runners.push(["FLUX.1-dev (HF ZeroGPU)", (fb) => tryHfFluxImage(env, { fullPrompt, aspectRatio, guidance, seed, spacesOverride, fallbackUsed: fb })]);
   const addImagen3 = () =>
     geminiReady &&
     !referenceImages.length &&
@@ -788,16 +797,16 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addImagen3();
     addGeminiSafety();
   } else {
-    // Strict High-Quality Auto Chain + Zero-502 Cloudflare FLUX.1-schnell safety net:
-    // 1) NVIDIA NIM FLUX.1-dev / HF ZeroGPU FLUX.1-dev -> 2) Google Imagen 3 -> 3) Qwen-Image (5x HF Tokens, 3s spacing, 24h KV resting) -> 4) Gemini Image -> 5) Cloudflare FLUX.1-schnell safety fallback
+    // Strict High-Quality Auto Chain + Zero-502 Cloudflare FLUX.1-schnell safety net
+    // Scoped to 1 primary Space each for HF FLUX.1-dev & Qwen-Image-Fast so total external fetches stay safely under Cloudflare's 50-subrequest limit:
     if (referenceImages.length) {
       addGeminiSafety();
       addCf();
     } else {
       addNvidia();
-      if (hfReady) addHfFlux();
+      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
       addImagen3();
-      if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      if (hfReady) addQwen(["multimodalart/Qwen-Image-Fast"]);
       addGeminiSafety();
       addCf();
     }

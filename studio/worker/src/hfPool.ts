@@ -8,6 +8,7 @@ interface TokenHealth {
 
 const TOKEN_HEALTH = new Map<string, TokenHealth>();
 const KV_HF_COOLDOWN_KEY = "hf:tokens:resting:v1";
+const KV_HF_RR_INDEX_KEY = "hf_rr_index";
 const RESTING_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours persistent resting cooldown
 const TOKEN_SWITCH_SPACING_MS = 3_000; // 3 seconds spacing between HF token switches
 
@@ -32,6 +33,16 @@ export function maskToken(token: string): string {
   return `${token.slice(0, 6)}...${token.slice(-4)}`;
 }
 
+export function isExplicitZeroGpuQuotaExhausted(statusOrMsg: number | string, bodyText = ""): boolean {
+  const combined = `${statusOrMsg} ${bodyText}`.toLowerCase();
+  if (!combined.includes("exceeded your free zerogpu quota")) return false;
+  const remMatch = combined.match(/vs\.\s*(\d+)s\s*left/);
+  if (remMatch && Number(remMatch[1]) > 10) {
+    return false;
+  }
+  return true;
+}
+
 export function isQuotaOrRateLimitError(statusOrMsg: number | string, bodyText = ""): boolean {
   if (typeof statusOrMsg === "number") {
     if (statusOrMsg === 429 || statusOrMsg === 402 || statusOrMsg === 503) return true;
@@ -51,19 +62,36 @@ export function isQuotaOrRateLimitError(statusOrMsg: number | string, bodyText =
   );
 }
 
+async function readKvRrIndex(env: Env, tokenCount: number): Promise<number> {
+  if (tokenCount <= 0) return 0;
+  try {
+    const raw = await env.STUDIO_KV?.get(KV_HF_RR_INDEX_KEY);
+    if (raw !== null && raw !== undefined) {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        roundRobinCursor = parsed % tokenCount;
+        return roundRobinCursor;
+      }
+    }
+  } catch {
+    // fall back to in-memory cursor
+  }
+  return roundRobinCursor % tokenCount;
+}
+
 async function loadMergedHealth(env: Env): Promise<Record<string, TokenHealth>> {
   const now = Date.now();
   const persisted = await kvGetJson<Record<string, TokenHealth>>(env.STUDIO_KV, KV_HF_COOLDOWN_KEY, {});
   const merged: Record<string, TokenHealth> = {};
 
   for (const [id, st] of Object.entries(persisted || {})) {
-    if (st && Number(st.cooldownUntil || 0) > now && isQuotaOrRateLimitError(502, st.lastError || "")) {
+    if (st && Number(st.cooldownUntil || 0) > now && isExplicitZeroGpuQuotaExhausted(st.lastError || "")) {
       merged[id] = st;
     }
   }
   for (const [tok, st] of TOKEN_HEALTH.entries()) {
     const id = tokenKeyId(tok);
-    if (st.cooldownUntil > (merged[id]?.cooldownUntil || 0) && isQuotaOrRateLimitError(502, st.lastError || "")) {
+    if (st.cooldownUntil > (merged[id]?.cooldownUntil || 0) && isExplicitZeroGpuQuotaExhausted(st.lastError || "")) {
       merged[id] = st;
     }
   }
@@ -74,7 +102,7 @@ async function persistHealth(env: Env, healthMap: Record<string, TokenHealth>): 
   const now = Date.now();
   const pruned: Record<string, TokenHealth> = {};
   for (const [id, st] of Object.entries(healthMap)) {
-    if (st && st.cooldownUntil > now) {
+    if (st && st.cooldownUntil > now && isExplicitZeroGpuQuotaExhausted(st.lastError || "")) {
       pruned[id] = st;
     }
   }
@@ -89,8 +117,14 @@ export async function getOrderedHfTokens(
 
   const now = Date.now();
   const healthMap = await loadMergedHealth(env);
-  const start = roundRobinCursor % tokens.length;
-  roundRobinCursor = (roundRobinCursor + 1) % tokens.length;
+  const start = await readKvRrIndex(env, tokens.length);
+  const nextIdx = (start + 1) % tokens.length;
+  roundRobinCursor = nextIdx;
+  try {
+    await env.STUDIO_KV?.put(KV_HF_RR_INDEX_KEY, String(nextIdx));
+  } catch {
+    // ignore non-critical KV pointer write error
+  }
 
   const ready: Array<{ token: string; index: number; coolingDown: boolean; health?: TokenHealth }> = [];
   const cooling: Array<{ token: string; index: number; coolingDown: boolean; health?: TokenHealth }> = [];
@@ -122,17 +156,18 @@ export async function recordHfTokenSuccess(env: Env, token: string): Promise<voi
   }
 }
 
-export async function recordHfTokenFailure(env: Env, token: string, errorMsg: string, isQuota: boolean): Promise<void> {
+export async function recordHfTokenFailure(env: Env, token: string, errorMsg: string, _isQuota = false): Promise<void> {
   const id = tokenKeyId(token);
   const prev = TOKEN_HEALTH.get(token);
-  const cooldownUntil = isQuota ? Date.now() + RESTING_COOLDOWN_MS : 0;
+  const explicitQuotaExhausted = isExplicitZeroGpuQuotaExhausted(errorMsg);
+  const cooldownUntil = explicitQuotaExhausted ? Date.now() + RESTING_COOLDOWN_MS : 0;
   const record: TokenHealth = {
     cooldownUntil,
     lastError: errorMsg.slice(0, 180),
     uses: (prev?.uses || 0) + 1,
   };
   TOKEN_HEALTH.set(token, record);
-  if (isQuota) {
+  if (explicitQuotaExhausted) {
     const healthMap = await loadMergedHealth(env);
     healthMap[id] = record;
     await persistHealth(env, healthMap);
@@ -143,6 +178,7 @@ export async function getHfTokensStatus(env: Env): Promise<Record<string, unknow
   const tokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
   const now = Date.now();
   const healthMap = await loadMergedHealth(env);
+  const nextSlot = tokens.length ? (await readKvRrIndex(env, tokens.length)) + 1 : 0;
   let restingCount = 0;
 
   const items = tokens.map((tok, i) => {
@@ -169,7 +205,8 @@ export async function getHfTokensStatus(env: Env): Promise<Record<string, unknow
     token_count: tokens.length,
     ready_count: tokens.length - restingCount,
     resting_count: restingCount,
-    cooldown_policy: "24h KV resting on ZeroGPU quota / 429 / 503 with 3s token spacing",
+    next_rotation_slot: nextSlot,
+    cooldown_policy: "24h KV resting only on explicit 'exceeded your free ZeroGPU quota' with 3s token spacing & persistent hf_rr_index",
     tokens: items,
   };
 }
@@ -216,11 +253,10 @@ export async function callWithHfTokenRotation<T>(
       return { result, tokenIndex: item.index };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const status = err instanceof HfCallError ? err.status : 0;
-      const quota = (err instanceof HfCallError && err.quota) || isQuotaOrRateLimitError(status, msg);
-      await recordHfTokenFailure(env, item.token, msg, quota);
+      const explicitQuota = isExplicitZeroGpuQuotaExhausted(msg);
+      await recordHfTokenFailure(env, item.token, msg, explicitQuota);
       errors.push(
-        `slot#${item.index + 1}(...${item.token.slice(-4)})${quota ? "[24h-resting]" : ""}: ${msg.slice(0, 140)}`,
+        `slot#${item.index + 1}(...${item.token.slice(-4)})${explicitQuota ? "[24h-resting]" : ""}: ${msg.slice(0, 140)}`,
       );
     }
   }
