@@ -941,7 +941,12 @@ export default function VisualAnimationStudio({ mediaStatus }) {
           </div>
           {activeImage ? (
             <>
-              <img className="scene-image-preview vs-main-preview" src={activeImage.dataUrl} alt="Generated artwork" />
+              <img
+                className="scene-image-preview vs-main-preview"
+                src={activeImage.dataUrl}
+                alt="Generated artwork"
+                style={{ width: "100%", height: "auto", maxHeight: "none", objectFit: "contain" }}
+              />
               <div className="vs-result-meta">
                 <strong>{activeImage.provider} · {activeImage.model}</strong>
                 <span>
