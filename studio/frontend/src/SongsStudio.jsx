@@ -12,7 +12,7 @@ import {
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
 const DEFAULT_ENGINES = [
-  { id: "acestep-v15", label: "ACE-Step Melodic Bhajan (Hindustani Phonetic Primary)", reachable: true, supports_vocals: true },
+  { id: "acestep-v15", label: "ACE-Step Melodic Bhajan (Hindi & Sanskrit Native Singing)", reachable: true, supports_vocals: true },
   { id: "acestep-v1", label: "ACE-Step v1 (Classical Singing + Cover Reference)", reachable: true, supports_vocals: true },
   { id: "diffrhythm", label: "DiffRhythm 2 (Full-Arrangement Vocals)", reachable: true, supports_vocals: true },
 ];
