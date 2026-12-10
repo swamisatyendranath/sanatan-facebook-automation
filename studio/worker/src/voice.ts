@@ -999,11 +999,48 @@ export async function handleVoiceRoutes(
   }
 
   if (path === "/api/voiceclone/profiles" && method === "GET") {
-    const saved = await kvGetJson<Array<{ id: string; name: string; created_at: string; age_category: string }>>(
+    const saved = await kvGetJson<Array<{ id: string; name: string; created_at: string; age_category: string; sample_name?: string; provider?: string }>>(
       env.STUDIO_KV,
       KV_VOICE_PROFILES,
       [],
     );
+    const sonexKey = (await resolveSonexKey(request, env)).key;
+    if (sonexKey) {
+      try {
+        const resp = await fetch("https://api.sonexlabs.com/v1/voices", {
+          headers: { Authorization: `Bearer ${sonexKey}` },
+          signal: AbortSignal.timeout(4000),
+        });
+        if (resp.ok) {
+          const payload = (await resp.json()) as { voices?: unknown[]; data?: unknown[] } | unknown[];
+          const list = Array.isArray(payload)
+            ? payload
+            : Array.isArray(payload?.voices)
+              ? payload.voices
+              : Array.isArray(payload?.data)
+                ? payload.data
+                : [];
+          const seenIds = new Set(saved.map((item) => item.id));
+          let changed = false;
+          for (const rawVoice of list) {
+            if (!rawVoice || typeof rawVoice !== "object") continue;
+            const entry = rawVoice as Record<string, unknown>;
+            const vid = String(entry.id || entry.voice_id || "").trim();
+            if (!vid || seenIds.has(vid)) continue;
+            const vname = String(entry.name || "Sonex Voice Clone").trim() || "Sonex Voice Clone";
+            const created = String(entry.created_at || new Date().toISOString());
+            saved.push({ id: vid, name: vname, created_at: created, age_category: "custom", provider: "Sonex Labs Pāṇini" });
+            seenIds.add(vid);
+            changed = true;
+          }
+          if (changed) {
+            await kvPutJson(env.STUDIO_KV, KV_VOICE_PROFILES, saved);
+          }
+        }
+      } catch {
+        // Non-fatal: still return persisted KV profiles if Sonex API is slow/unreachable.
+      }
+    }
     return jsonResponse({ voices: saved, presets: CURATED_VOICE_PRESETS, storage_ready: true }, 200, request, env);
   }
 
@@ -1069,14 +1106,33 @@ export async function handleVoiceRoutes(
     const voice = (await resp.json()) as { id?: string };
     const voiceId = String(voice.id || "").trim();
     if (!voiceId) throw new HttpError(502, "Sonex returned a clone response without a voice ID.");
-    const saved = await kvGetJson<Array<{ id: string; name: string; created_at: string; age_category: string }>>(
+    const saved = await kvGetJson<Array<{ id: string; name: string; created_at: string; age_category: string; sample_name?: string; provider?: string }>>(
       env.STUDIO_KV,
       KV_VOICE_PROFILES,
       [],
     );
-    saved.push({ id: voiceId, name, created_at: new Date().toISOString(), age_category: "custom" });
-    await kvPutJson(env.STUDIO_KV, KV_VOICE_PROFILES, saved);
-    return jsonResponse({ voice, provider: "Sonex Labs Pāṇini", saved: true }, 200, request, env);
+    const createdAt = new Date().toISOString();
+    const sampleName = refAudio.name || "sample.wav";
+    const profileRecord = {
+      id: voiceId,
+      name,
+      created_at: createdAt,
+      age_category: "custom",
+      sample_name: sampleName,
+      provider: "Sonex Labs Pāṇini",
+    };
+    const nextSaved = [...saved.filter((item) => item.id !== voiceId), profileRecord];
+    await kvPutJson(env.STUDIO_KV, KV_VOICE_PROFILES, nextSaved);
+    return jsonResponse(
+      {
+        voice: { ...voice, ...profileRecord },
+        provider: "Sonex Labs Pāṇini",
+        saved: true,
+      },
+      200,
+      request,
+      env,
+    );
   }
 
   if (path === "/api/voiceclone/pronunciation-preview" && method === "POST") {
@@ -1167,11 +1223,21 @@ export async function handleVoiceRoutes(
         body: JSON.stringify({ text: finalText, voice_id: voiceId, speed, expressiveness }),
       });
       if (resp.ok) {
+        const mimeType = resp.headers.get("content-type") || "audio/wav";
+        const ext = mimeType.includes("mpeg") ? "mp3" : mimeType.includes("ogg") ? "ogg" : "wav";
         const bytes = new Uint8Array(await resp.arrayBuffer());
         const b64 = arrayBufferToBase64(bytes);
+        scheduleDriveBase64Upload(ctx, env, {
+          b64Data: b64,
+          fileName: timestampedMediaFilename(`VoiceClone_${voiceId}`, "sanatan_clone", ext),
+          mimeType,
+          sourceStudio: "voiceover",
+          assetType: "audio",
+          metadata: { provider: "Sonex Labs Pāṇini", voice_id: voiceId },
+        });
         return jsonResponse(
           {
-            mime_type: resp.headers.get("content-type") || "audio/wav",
+            mime_type: mimeType,
             audio_data: b64,
             provider: "Sonex Labs Pāṇini",
             voice_id: voiceId,
