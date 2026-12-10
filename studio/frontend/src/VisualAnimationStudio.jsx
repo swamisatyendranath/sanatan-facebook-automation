@@ -12,6 +12,7 @@ import {
   resizeImageDataUrl,
   studioFetch,
   submitAndPollAnimationJob,
+  submitAndPollSeamless10sAnimationJob,
 } from "./studioApi.js";
 import {
   AlertCircle,
@@ -160,7 +161,8 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   );
   const [videoEngine, setVideoEngine] = useState("auto_cinematic");
   const [cameraMotion, setCameraMotion] = useState("dolly_push_in");
-  const [animDuration, setAnimDuration] = useState(3.5);
+  const [animDurationMode, setAnimDurationMode] = useState("5s");
+  const [animDuration, setAnimDuration] = useState(5.0);
   const [animFps, setAnimFps] = useState(24);
   const [motionStrength, setMotionStrength] = useState(0.65);
   const [animSeed, setAnimSeed] = useState(42);
@@ -275,7 +277,8 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     setMotionPrompt("");
     setVideoEngine("auto_cinematic");
     setCameraMotion("dolly_push_in");
-    setAnimDuration(3.5);
+    setAnimDurationMode("5s");
+    setAnimDuration(5.0);
     setAnimFps(24);
     setMotionStrength(0.65);
     setAnimSeed(42);
@@ -529,22 +532,30 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     setAnimBusy(true);
     setAnimError("");
     setAnimResult(null);
-    setAnimStatus({ status: "queued", progress_message: "Submitting async ZeroGPU animation job..." });
+    const is10sSeamless = animDurationMode === "10s";
+    setAnimStatus({
+      status: "queued",
+      progress_message: is10sSeamless
+        ? "Starting 10s Seamless Clip (5s Clip 1 -> Last Frame -> 5s Clip 2)..."
+        : "Submitting async ZeroGPU animation job...",
+    });
     try {
-      const result = await submitAndPollAnimationJob(
+      const payload = {
+        image_data: srcImage,
+        motion_prompt: motionPrompt.trim() || "gentle devotional lighting motion",
+        camera_motion: cameraMotion,
+        video_engine: videoEngine,
+        duration_seconds: is10sSeamless ? 5 : Number(animDuration),
+        fps: Number(animFps),
+        motion_strength: Number(motionStrength),
+        seed: Number(animSeed) || 42,
+      };
+      const runner = is10sSeamless ? submitAndPollSeamless10sAnimationJob : submitAndPollAnimationJob;
+      const result = await runner(
         `${API}/api/studio/animate`,
-        {
-          image_data: srcImage,
-          motion_prompt: motionPrompt.trim() || "gentle devotional lighting motion",
-          camera_motion: cameraMotion,
-          video_engine: videoEngine,
-          duration_seconds: Number(animDuration),
-          fps: Number(animFps),
-          motion_strength: Number(motionStrength),
-          seed: Number(animSeed) || 42,
-        },
+        payload,
         API,
-        jobUpdate => setAnimStatus(jobUpdate)
+        jobUpdate => setAnimStatus(jobUpdate),
       );
       const videoUrl = result.videoBlobUrl || result.videoDataUrl || (result.video_data ? `data:${result.mime_type || "video/mp4"};base64,${result.video_data}` : "");
       setAnimResult(prev => {
@@ -562,11 +573,12 @@ export default function VisualAnimationStudio({ mediaStatus }) {
 
   async function downloadAnimMp4() {
     if (!animResult?.videoUrl) return;
+    const ext = (animResult.mime_type || "").toLowerCase().includes("webm") ? "webm" : "mp4";
     const fileName = buildDescriptiveFileName({
       prefix: "SanatanMotion",
       title: motionPrompt.slice(0, 48),
       fallback: cameraMotion || "Clip",
-      ext: "mp4",
+      ext,
     });
     if (animResult.videoDataUrl || (animResult.videoUrl && animResult.videoUrl.startsWith("data:"))) {
       await exportMediaFile({
@@ -682,7 +694,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
                 {mediaStatus.gemini_image_configured && mediaStatus.nvidia_configured ? " · Google Imagen 3 / Gemini Priority" : ""}
               </strong>
               <span>
-                Chain: Qwen-Image (5x HF Tokens, 3s spacing, 24h resting) -&gt; NVIDIA FLUX.1-dev -&gt; Google Imagen 3 / Gemini Image · Animation: {mediaStatus.ai_video_model || "LTX-2.5 / Wan 2.2"}
+                Chain: NVIDIA FLUX.1-dev -&gt; Google Imagen 3 -&gt; Qwen-Image (5x HF Tokens, 3s spacing, 24h resting) -&gt; Gemini Image · Animation: {mediaStatus.ai_video_model || "Wan 2.2 / LTX-2"}
               </span>
             </div>
           </div>
@@ -1129,18 +1141,47 @@ export default function VisualAnimationStudio({ mediaStatus }) {
               onChange={e => { setMotionPrompt(e.target.value); if (undoClear?.field === "motion") setUndoClear(null); }}
             />
 
+            <label className="field-label">CLIP DURATION MODE</label>
+            <div className="ratio-pill-row" style={{ marginBottom: 10 }}>
+              <button
+                type="button"
+                className={`song-preset-btn secondary-btn ${animDurationMode === "5s" ? "active" : ""}`}
+                onClick={() => setAnimDurationMode("5s")}
+              >
+                5s Standard Clip
+              </button>
+              <button
+                type="button"
+                className={`song-preset-btn secondary-btn ${animDurationMode === "10s" ? "active" : ""}`}
+                onClick={() => setAnimDurationMode("10s")}
+              >
+                10s (Seamless 5s + 5s)
+              </button>
+            </div>
+            {animDurationMode === "10s" && (
+              <p className="song-field-hint" style={{ marginTop: 0, marginBottom: 10 }}>
+                Chained 2-pass pipeline: Clip 1 (5s) → Exact Final Frame Capture → Clip 2 (5s) → Zero-gap seamless stitch.
+              </p>
+            )}
+
             <div className="voice-controls">
-              <label>
-                Duration <b>{Number(animDuration).toFixed(1)}s</b>
-                <input
-                  type="range"
-                  min="2.0"
-                  max="6.0"
-                  step="0.5"
-                  value={animDuration}
-                  onChange={e => setAnimDuration(Number(e.target.value))}
-                />
-              </label>
+              {animDurationMode === "5s" ? (
+                <label>
+                  Duration <b>{Number(animDuration).toFixed(1)}s</b>
+                  <input
+                    type="range"
+                    min="2.0"
+                    max="6.0"
+                    step="0.5"
+                    value={animDuration}
+                    onChange={e => setAnimDuration(Number(e.target.value))}
+                  />
+                </label>
+              ) : (
+                <label>
+                  Duration <b>10.0s (2 × 5.0s Seamless)</b>
+                </label>
+              )}
               <label>
                 Motion Strength <b>{Number(motionStrength).toFixed(2)}</b>
                 <input
