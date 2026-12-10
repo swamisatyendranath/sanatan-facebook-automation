@@ -25,6 +25,8 @@ export interface Env {
   CLOUDFLARE_IMAGE_MODEL?: string;
   POLLINATIONS_API_KEY?: string;
   SONEX_API_KEY?: string;
+  SONEX_KEY?: string;
+  SONEX_LABS_API_KEY?: string;
   VOICE_CLONE_API_URL?: string;
   VOICE_CLONE_SPACE_ID?: string;
   ACESTEP_API_BASE_URL?: string;

@@ -67,7 +67,8 @@
 .voice-controls b{float:right;color:#d2ad68;font-weight:500}
 .voice-controls input{display:block;width:100%;margin-top:10px;accent-color:#c9a45c}
 .voice-generate{width:100%;height:45px}
-.voice-side{display:grid;gap:14px}
+.voice-side{display:grid;gap:14px;min-width:0}
+.voice-studio .clone-setup,.extract-upload-dropzone{min-width:0;max-width:100%}
 .clone-panel>p{font-size:10px;color:#99939b;line-height:1.65;margin:0 0 19px}
 .file-drop{display:flex;align-items:center;gap:10px;padding:16px 12px;border:1px dashed #625039;border-radius:8px;color:#d0ad70;background:#17140f;font-size:10px;margin-bottom:14px;cursor:pointer}
 .file-drop input{width:1px;height:1px;opacity:0;position:absolute;pointer-events:none}
@@ -78,6 +79,7 @@
 .audio-result{margin-top:18px;padding:14px;border:1px solid #493c28;border-radius:9px;background:#191611;display:grid;gap:12px}
 .audio-result strong{font-size:11px;color:#e4d7c1}
 .audio-result .secondary-btn{justify-self:start}
+@media(max-width:1150px){.voice-layout{grid-template-columns:1fr}.voice-side{grid-template-columns:1fr}.voice-studio .page-heading{padding-right:34px}}
 @media(max-width:900px){.voice-layout{grid-template-columns:1fr}.voice-side{grid-template-columns:1fr}}
 @media(max-width:650px){.voice-status-row{align-items:flex-start;flex-direction:column}.voice-status-row .secondary-btn{width:100%}.voice-controls{gap:14px 12px}.voice-meta{flex-direction:column}}
 
@@ -546,7 +548,7 @@
 .auto-mode-toggle-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
 .auto-plan-summary-badge{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 12px;border-radius:9px;background:#161b14;border:1px solid #35542b;color:#b7f0a6;font-size:12px}
 .auto-plan-summary-badge span{color:#9ec595;font-size:11px}
-.extract-upload-dropzone{position:relative;overflow:hidden;border:1px dashed #6b5633;border-radius:11px;background:#11100d;padding:14px;cursor:pointer;transition:border-color .18s ease,background .18s ease}
+.extract-upload-dropzone{position:relative;overflow:hidden;width:100%;max-width:100%;box-sizing:border-box;border:1px dashed #6b5633;border-radius:11px;background:#11100d;padding:14px;cursor:pointer;transition:border-color .18s ease,background .18s ease}
 .extract-upload-dropzone:hover{border-color:#d6b36d;background:#17140f}
 .extract-upload-dropzone.busy{opacity:.7;cursor:wait}
 .extract-upload-overlay-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;z-index:2;margin:0;padding:0;border:0}

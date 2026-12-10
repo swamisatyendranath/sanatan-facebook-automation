@@ -112,7 +112,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
   });
   const [sonexKeyInput, setSonexKeyInput] = useState("");
   const [sonexKeyBusy, setSonexKeyBusy] = useState(false);
-  const [sonexConfigOpen, setSonexConfigOpen] = useState(false);
+  const [sonexConfigOpen, setSonexConfigOpen] = useState(true);
   const [sonexKeyNote, setSonexKeyNote] = useState("");
 
   // Video-to-Audio Extractor state
@@ -344,6 +344,9 @@ export default function VoiceoverStudio({ initialSection = "" }) {
             else localStorage.setItem("sanatan_voice_access_token", legacy);
           }
         }
+        if (!saved) {
+          saved = getStudioAccessToken() || "";
+        }
         if (active && saved) {
           setAccessInput(saved);
           setAccessToken(saved);
@@ -423,7 +426,10 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     fetchWithWakeRetry(API + "/api/voiceclone/status", { headers: getVoiceAuthHeaders() })
       .then(async r => (r.ok ? safeParseJson(r) : null))
       .then(info => {
-        if (active && info) setCloneStatusInfo(info);
+        if (active && info) {
+          setCloneStatusInfo(info);
+          if (info.sonex_configured) setSonexConfigOpen(false);
+        }
       })
       .catch(() => {});
 
@@ -543,7 +549,10 @@ export default function VoiceoverStudio({ initialSection = "" }) {
       });
       if (r.ok) {
         const info = await safeParseJson(r);
-        if (info) setCloneStatusInfo(info);
+        if (info) {
+          setCloneStatusInfo(info);
+          if (info.sonex_configured) setSonexConfigOpen(false);
+        }
       }
     } catch {
       // ignore silent status failure
@@ -1410,25 +1419,38 @@ export default function VoiceoverStudio({ initialSection = "" }) {
               onChange={e => setCloneVoiceName(e.target.value)}
               placeholder="Voice naam, jaise Aarav Kid Voice ya Narrator"
             />
-            <input
-              className="text-input"
-              type="file"
-              accept="audio/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.mkv,.avi,.wav,.mp3,.ogg,.m4a"
-              onClick={e => { e.currentTarget.value = ""; }}
-              onChange={e => {
-                const file = e.target.files?.[0] || null;
-                const isVideo = Boolean(file && (/\.(mp4|webm|mov|mkv|avi|m4v)$/i.test(file.name) || (file.type || "").startsWith("video/")));
-                const maxBytes = isVideo ? 60 * 1024 * 1024 : 20 * 1024 * 1024;
-                if (file && file.size > maxBytes) {
-                  setCloneFile(null);
-                  setCloneError(`Sample is larger than ${isVideo ? 60 : 20} MB. Please choose a smaller file.`);
+            <div className="extract-upload-dropzone" style={{ marginBottom: "8px" }}>
+              <input
+                type="file"
+                accept="audio/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.mkv,.avi,.wav,.mp3,.ogg,.m4a"
+                className="extract-upload-overlay-input"
+                onClick={e => { e.currentTarget.value = ""; }}
+                onChange={e => {
+                  const file = e.target.files?.[0] || null;
                   e.target.value = "";
-                  return;
-                }
-                setCloneFile(file);
-                setCloneError("");
-              }}
-            />
+                  if (!file) return;
+                  const isVideo = Boolean(/\.(mp4|webm|mov|mkv|avi|m4v)$/i.test(file.name) || (file.type || "").startsWith("video/"));
+                  const maxBytes = isVideo ? 60 * 1024 * 1024 : 20 * 1024 * 1024;
+                  if (file.size > maxBytes) {
+                    setCloneFile(null);
+                    setCloneError(`Sample is larger than ${isVideo ? 60 : 20} MB. Please choose a smaller file.`);
+                    return;
+                  }
+                  setCloneFile(file);
+                  setCloneError("");
+                }}
+                aria-label="Upload custom voice or video sample"
+              />
+              <div className="extract-upload-visual">
+                <span className="secondary-btn extract-upload-pill">
+                  <Upload size={14} /> Upload Sample File
+                </span>
+                <div className="extract-upload-meta">
+                  <strong>{cloneFile ? cloneFile.name : "Tap to choose WAV, MP3, M4A, or MP4 sample"}</strong>
+                  <span>{cloneFile ? `${(cloneFile.size / (1024 * 1024)).toFixed(2)} MB selected · Tap again to switch` : "Max 20 MB audio or 60 MB video"}</span>
+                </div>
+              </div>
+            </div>
             {cloneFile && (
               <div className="undo-toast" role="status">
                 <span>Selected sample: {cloneFile.name}</span>
