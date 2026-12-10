@@ -83,12 +83,12 @@ export const IMAGE_STYLE_PRESETS: Record<string, { label: string; suffix: string
 };
 
 export const IMAGE_MODEL_CHOICES: Record<string, string> = {
-  auto: "Auto High-Quality (FLUX.1-dev -> Imagen 3 -> Qwen-Image)",
+  auto: "Auto High-Quality (FLUX.1-dev -> Imagen 3 -> Qwen-Image -> CF FLUX.1 Safety)",
   nvidia: "NVIDIA NIM • FLUX.1-dev -> FLUX.1-schnell",
   gemini_imagen: "Google Imagen 3 / Gemini Image",
   qwen_image: "Qwen-Image • Hugging Face (ZeroGPU)",
   qwen_image_2512: "Qwen Image 2512 • Hugging Face (High Detail)",
-  cloudflare: "Cloudflare • FLUX.2-dev (Manual Only)",
+  cloudflare: "Cloudflare • FLUX.1-schnell (Safety Fallback)",
   pollinations: "Pollinations AI • GPTImage / FLUX (Manual Only)",
 };
 
@@ -191,7 +191,7 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     provider: primaryProvider,
     model: primaryModel,
     image_model_quality:
-      "NVIDIA NIM FLUX.1-dev -> Google Imagen 3 -> Qwen-Image (HF ZeroGPU 5x Tokens, 3s spacing, 24h resting) -> Gemini Image safety fallback (Manual-only: Cloudflare / Pollinations)",
+      "NVIDIA NIM FLUX.1-dev -> Google Imagen 3 -> Qwen-Image (HF ZeroGPU 5x Tokens, 3s spacing, 24h resting) -> Gemini Image -> Cloudflare FLUX.1-schnell safety fallback (Manual-only: Pollinations)",
     style_presets: Object.entries(IMAGE_STYLE_PRESETS).map(([id, cfg]) => ({ id, label: cfg.label })),
     aspect_ratios: Object.keys(ASPECT_RATIO_DIMENSIONS),
     upscale_scales: [2, 4],
@@ -788,16 +788,18 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addImagen3();
     addGeminiSafety();
   } else {
-    // Strict High-Quality Auto Chain:
-    // 1) NVIDIA NIM FLUX.1-dev / HF ZeroGPU FLUX.1-dev -> 2) Google Imagen 3 -> 3) Qwen-Image (5x HF Tokens, 3s spacing, 24h KV resting) -> Gemini Image safety fallback
+    // Strict High-Quality Auto Chain + Zero-502 Cloudflare FLUX.1-schnell safety net:
+    // 1) NVIDIA NIM FLUX.1-dev / HF ZeroGPU FLUX.1-dev -> 2) Google Imagen 3 -> 3) Qwen-Image (5x HF Tokens, 3s spacing, 24h KV resting) -> 4) Gemini Image -> 5) Cloudflare FLUX.1-schnell safety fallback
     if (referenceImages.length) {
       addGeminiSafety();
+      addCf();
     } else {
       addNvidia();
       if (hfReady) addHfFlux();
       addImagen3();
       if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
       addGeminiSafety();
+      addCf();
     }
   }
 

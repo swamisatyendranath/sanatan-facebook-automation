@@ -694,7 +694,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
                 {mediaStatus.gemini_image_configured && mediaStatus.nvidia_configured ? " · Google Imagen 3 / Gemini Priority" : ""}
               </strong>
               <span>
-                Chain: NVIDIA FLUX.1-dev -&gt; Google Imagen 3 -&gt; Qwen-Image (5x HF Tokens, 3s spacing, 24h resting) -&gt; Gemini Image · Animation: {mediaStatus.ai_video_model || "Wan 2.2 / LTX-2"}
+                Chain: NVIDIA FLUX.1-dev -&gt; Google Imagen 3 -&gt; Qwen-Image (5x HF Tokens, 3s spacing, 24h resting) -&gt; Gemini Image -&gt; Cloudflare FLUX.1-schnell (Safety) · Animation: {mediaStatus.ai_video_model || "Wan 2.2 / LTX-2"}
               </span>
             </div>
           </div>
