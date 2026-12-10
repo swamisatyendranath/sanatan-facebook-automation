@@ -7,6 +7,7 @@ import {
   exportMediaFile,
   fetchWithWakeRetry,
   formatApiError,
+  getStudioAccessToken,
   safeParseJson,
   studioFetch,
 } from "./studioApi.js";
@@ -30,6 +31,7 @@ import {
   Trash2,
   Upload,
   Volume2,
+  WandSparkles,
   X,
 } from "lucide-react";
 
@@ -103,6 +105,15 @@ export default function VoiceoverStudio({ initialSection = "" }) {
   const [accessUnlocked, setAccessUnlocked] = useState(false);
   const [accessStorageReady, setAccessStorageReady] = useState(false);
   const [undoClear, setUndoClear] = useState(null);
+  const [narrationEnhanceBusy, setNarrationEnhanceBusy] = useState(false);
+  const [narrationEnhanceNote, setNarrationEnhanceNote] = useState("");
+  const [sonexSessionKey, setSonexSessionKey] = useState(() => {
+    try { return localStorage.getItem("sanatan_sonex_api_key") || ""; } catch { return ""; }
+  });
+  const [sonexKeyInput, setSonexKeyInput] = useState("");
+  const [sonexKeyBusy, setSonexKeyBusy] = useState(false);
+  const [sonexConfigOpen, setSonexConfigOpen] = useState(false);
+  const [sonexKeyNote, setSonexKeyNote] = useState("");
 
   // Video-to-Audio Extractor state
   const [extractVideoFile, setExtractVideoFile] = useState(null);
@@ -409,7 +420,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
         if (active) setCloneProfileLoading(false);
       });
 
-    fetchWithWakeRetry(API + "/api/voiceclone/status", { headers: { "X-Studio-Access-Token": accessToken } })
+    fetchWithWakeRetry(API + "/api/voiceclone/status", { headers: getVoiceAuthHeaders() })
       .then(async r => (r.ok ? safeParseJson(r) : null))
       .then(info => {
         if (active && info) setCloneStatusInfo(info);
@@ -500,7 +511,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     try {
       const response = await fetchWithWakeRetry(API + `/api/voiceclone/profiles/${encodeURIComponent(cloneVoiceId)}`, {
         method: "DELETE",
-        headers: { "X-Studio-Access-Token": accessToken },
+        headers: getVoiceAuthHeaders(),
       });
       const data = await safeParseJson(response);
       if (!response.ok) throw new Error(data.detail || "Could not delete saved voice.");
@@ -517,6 +528,127 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     }
   }
 
+  function getVoiceAuthHeaders(extraSonexKey = sonexSessionKey) {
+    const token = accessToken || getStudioAccessToken() || "";
+    const headers = {};
+    if (token) headers["X-Studio-Access-Token"] = token;
+    if (extraSonexKey) headers["X-Sonex-Api-Key"] = extraSonexKey;
+    return headers;
+  }
+
+  async function refreshCloneStatus(extraSonexKey = sonexSessionKey) {
+    try {
+      const r = await fetchWithWakeRetry(API + "/api/voiceclone/status", {
+        headers: getVoiceAuthHeaders(extraSonexKey),
+      });
+      if (r.ok) {
+        const info = await safeParseJson(r);
+        if (info) setCloneStatusInfo(info);
+      }
+    } catch {
+      // ignore silent status failure
+    }
+  }
+
+  async function saveSonexApiKey(clearKey = false) {
+    const nextVal = clearKey ? "" : sonexKeyInput.trim();
+    if (!clearKey && !nextVal) return;
+    setSonexKeyBusy(true);
+    setSonexKeyNote("");
+    setCloneError("");
+    try {
+      if (nextVal) {
+        localStorage.setItem("sanatan_sonex_api_key", nextVal);
+      } else {
+        localStorage.removeItem("sanatan_sonex_api_key");
+      }
+      setSonexSessionKey(nextVal);
+      if (accessUnlocked || accessToken || getStudioAccessToken()) {
+        const resp = await fetchWithWakeRetry(API + "/api/voiceclone/sonex-key", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getVoiceAuthHeaders(nextVal) },
+          body: JSON.stringify({ sonex_api_key: nextVal }),
+        });
+        const data = await safeParseJson(resp);
+        if (resp.ok) {
+          setSonexKeyNote(data.message || (nextVal ? "Sonex API key saved." : "Sonex key cleared."));
+        }
+      } else {
+        setSonexKeyNote(nextVal ? "Saved Sonex API key locally for this browser session." : "Cleared saved Sonex API key.");
+      }
+      setSonexKeyInput("");
+      await refreshCloneStatus(nextVal);
+    } catch (err) {
+      setCloneError(err?.message || "Could not save Sonex API key.");
+    } finally {
+      setSonexKeyBusy(false);
+    }
+  }
+
+  async function enhanceNarrationWithGemini() {
+    if (!cloneText.trim() || narrationEnhanceBusy) return;
+    setNarrationEnhanceBusy(true);
+    setNarrationEnhanceNote("");
+    setCloneError("");
+    try {
+      const response = await fetchWithWakeRetry(API + "/api/voiceclone/enhance-narration", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getVoiceAuthHeaders() },
+        body: JSON.stringify({
+          text: cloneText,
+          character_name: cloneVoiceName || "Expressive Hindi Character",
+          age_category: ageCategory,
+          voice_id: cloneVoiceId || selectedCuratedPresetId,
+          toddler_articulation: toddlerArticulation,
+          existing_pronunciation_rules: clonePronunciationRules,
+          language,
+        }),
+      });
+      const data = await safeParseJson(response);
+      if (!response.ok) throw new Error(data.detail || "Could not enhance narration with Gemini.");
+      if (data.enhanced_text) {
+        setUndoClear({
+          field: "cloneText",
+          label: "Enhanced with Gemini — original text kept for Undo.",
+          value: cloneText,
+        });
+        setCloneText(data.enhanced_text);
+        setPronunciationPreview(null);
+      }
+      if (Array.isArray(data.suggested_rules) && data.suggested_rules.length) {
+        setClonePronunciationRules(curr => {
+          const existingLines = String(curr || "").split(/\r?\n/);
+          const seenWritten = new Set(
+            existingLines
+              .map(line => line.trim())
+              .filter(line => line && !line.startsWith("#") && line.includes("=>"))
+              .map(line => line.slice(0, line.indexOf("=>")).trim())
+          );
+          const additions = data.suggested_rules.filter(rule => {
+            const pos = rule.indexOf("=>");
+            if (pos <= 0) return false;
+            const written = rule.slice(0, pos).trim();
+            if (!written || seenWritten.has(written)) return false;
+            seenWritten.add(written);
+            return true;
+          });
+          if (!additions.length) return curr;
+          const cleanCurr = String(curr || "").trimEnd();
+          return cleanCurr ? `${cleanCurr}\n${additions.join("\n")}` : additions.join("\n");
+        });
+      }
+      setNarrationEnhanceNote(
+        `Enhanced for "${data.character_label || cloneVoiceName || "Character"}"`
+        + (data.delivery_notes ? ` · ${data.delivery_notes}` : "")
+        + (Array.isArray(data.suggested_rules) && data.suggested_rules.length ? ` (+${data.suggested_rules.length} pronunciation cue(s))` : "")
+      );
+    } catch (err) {
+      setCloneError(err?.message || "Gemini narration enhancement failed.");
+    } finally {
+      setNarrationEnhanceBusy(false);
+    }
+  }
+
   async function previewPronunciation() {
     if (!cloneText.trim()) return;
     setPronunciationPreviewBusy(true);
@@ -525,7 +657,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     try {
       const response = await fetchWithWakeRetry(API + "/api/voiceclone/pronunciation-preview", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Studio-Access-Token": accessToken },
+        headers: { "Content-Type": "application/json", ...getVoiceAuthHeaders() },
         body: JSON.stringify({
           text: cloneText,
           pronunciation_rules: clonePronunciationRules,
@@ -568,7 +700,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
           cloneBody.append("consent", "true");
           const cloneResponse = await fetchWithWakeRetry(API + "/api/voiceclone/clone", {
             method: "POST",
-            headers: { "X-Studio-Access-Token": accessToken },
+            headers: getVoiceAuthHeaders(),
             body: cloneBody,
           });
           const cloneData = await safeParseJson(cloneResponse);
@@ -598,7 +730,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
 
       const speechResponse = await fetchWithWakeRetry(API + "/api/voiceclone/speech", {
         method: "POST",
-        headers: { "X-Studio-Access-Token": accessToken },
+        headers: getVoiceAuthHeaders(),
         body: speechBody,
       });
       const speechData = await safeParseJson(speechResponse);
@@ -1170,6 +1302,61 @@ export default function VoiceoverStudio({ initialSection = "" }) {
               </div>
             </div>
 
+            <div className="song-label-row" style={{ marginTop: "8px", marginBottom: "8px", padding: "9px 11px", borderRadius: "9px", border: "1px solid #353028", background: "#12110f" }}>
+              <div style={{ display: "grid", gap: "2px", minWidth: 0 }}>
+                <strong style={{ fontSize: "11px", color: cloneStatusInfo?.sonex_configured ? "#7ed8a6" : "#f7c56e" }}>
+                  {cloneStatusInfo?.sonex_configured
+                    ? `Sonex API Key Connected (${cloneStatusInfo.sonex_masked || "active"}${cloneStatusInfo.sonex_source ? ` · ${cloneStatusInfo.sonex_source}` : ""})`
+                    : "Sonex API Key Not Set (Optional for Sonex Custom Cloning)"}
+                </strong>
+                <span style={{ fontSize: "9px", color: "#9c9489" }}>
+                  {cloneStatusInfo?.sonex_configured
+                    ? "Custom audio sample cloning via Sonex Labs Pāṇini is enabled."
+                    : "Run `npx wrangler secret put SONEX_API_KEY` (or Cloudflare Dashboard -> Variables and Secrets) or enter key below:"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="text-copy-btn"
+                onClick={() => setSonexConfigOpen(v => !v)}
+              >
+                {sonexConfigOpen ? "Hide Key" : cloneStatusInfo?.sonex_configured ? "Update Key" : "Configure Sonex Key"}
+              </button>
+            </div>
+            {sonexConfigOpen && (
+              <div style={{ marginBottom: "10px", padding: "10px", borderRadius: "9px", border: "1px solid #3c3428", background: "#0e0d0b", display: "grid", gap: "8px" }}>
+                <input
+                  className="text-input"
+                  type="password"
+                  style={{ marginBottom: 0 }}
+                  value={sonexKeyInput}
+                  onChange={e => setSonexKeyInput(e.target.value)}
+                  placeholder="Paste Sonex API Key (saved to Worker KV + browser)"
+                />
+                <div className="settings-actions">
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => saveSonexApiKey(false)}
+                    disabled={!sonexKeyInput.trim() || sonexKeyBusy}
+                  >
+                    {sonexKeyBusy ? "Saving…" : "Save Sonex API Key"}
+                  </button>
+                  {(cloneStatusInfo?.sonex_configured || sonexSessionKey) && (
+                    <button
+                      type="button"
+                      className="text-copy-btn"
+                      onClick={() => saveSonexApiKey(true)}
+                      disabled={sonexKeyBusy}
+                    >
+                      Clear Override
+                    </button>
+                  )}
+                </div>
+                {sonexKeyNote && <small className="song-field-hint">{sonexKeyNote}</small>}
+              </div>
+            )}
+
             <label className="field-label">SAVED CLONES &amp; CURATED TODDLER VOICES</label>
             {filteredCloneOptions.length > 0 ? (
               <select
@@ -1258,29 +1445,49 @@ export default function VoiceoverStudio({ initialSection = "" }) {
               </div>
             )}
 
-            <div className="song-label-row" style={{ marginTop: "10px", marginBottom: "6px" }}>
-              <label className="field-label" style={{ margin: 0 }}>NARRATION TO SPEAK</label>
-              <button
-                type="button"
-                className="song-clear-btn"
-                disabled={!cloneText.trim()}
-                onClick={() => {
-                  setUndoClear({ field: "cloneText", value: cloneText });
-                  setCloneText("");
-                  setPronunciationPreview(null);
-                  updateCloneAudioObjectUrl("");
-                  setCloneAudioBase64("");
-                  setCloneMessage("");
-                  setCloneError("");
-                }}
-              >
-                <X size={12} /> Clear
-              </button>
+            <div className="song-label-row" style={{ marginTop: "10px", marginBottom: "6px", flexWrap: "wrap", gap: "8px" }}>
+              <label className="field-label" style={{ margin: 0 }}>
+                NARRATION TO SPEAK {cloneVoiceName ? `· ${cloneVoiceName}` : ""}
+              </label>
+              <div className="song-label-actions">
+                <button
+                  type="button"
+                  className="text-copy-btn"
+                  disabled={(!accessUnlocked && !getStudioAccessToken()) || !cloneText.trim() || narrationEnhanceBusy}
+                  onClick={enhanceNarrationWithGemini}
+                  title={`Polish Hindi spelling, punctuation & character delivery for ${cloneVoiceName || ageCategory}`}
+                >
+                  {narrationEnhanceBusy ? <LoaderCircle className="spin" size={12} /> : <WandSparkles size={12} />}
+                  {narrationEnhanceBusy ? "Enhancing…" : "Enhance with Gemini (Character)"}
+                </button>
+                <button
+                  type="button"
+                  className="song-clear-btn"
+                  disabled={!cloneText.trim()}
+                  onClick={() => {
+                    setUndoClear({ field: "cloneText", label: "Narration cleared.", value: cloneText });
+                    setCloneText("");
+                    setNarrationEnhanceNote("");
+                    setPronunciationPreview(null);
+                    updateCloneAudioObjectUrl("");
+                    setCloneAudioBase64("");
+                    setCloneMessage("");
+                    setCloneError("");
+                  }}
+                >
+                  <X size={12} /> Clear
+                </button>
+              </div>
             </div>
+            {narrationEnhanceNote && (
+              <div className="undo-toast" role="status">
+                <span>{narrationEnhanceNote}</span>
+              </div>
+            )}
             {undoClear?.field === "cloneText" && (
               <div className="undo-toast" role="status">
-                <span>Narration cleared.</span>
-                <button type="button" className="text-copy-btn" onClick={() => { setCloneText(undoClear.value); setUndoClear(null); }}>
+                <span>{undoClear.label || "Narration cleared."}</span>
+                <button type="button" className="text-copy-btn" onClick={() => { setCloneText(undoClear.value); setUndoClear(null); setNarrationEnhanceNote(""); }}>
                   Undo
                 </button>
               </div>
