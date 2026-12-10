@@ -221,12 +221,29 @@ export class HfCallError extends Error {
   }
 }
 
+export interface HfRotationSession {
+  orderedTokens?: Array<{ token: string; index: number; coolingDown: boolean; health?: TokenHealth }>;
+  exhaustedInSession: Set<string>;
+  subrequestsUsed: number;
+}
+
+export function createHfRotationSession(): HfRotationSession {
+  return { exhaustedInSession: new Set<string>(), subrequestsUsed: 0 };
+}
+
 export async function callWithHfTokenRotation<T>(
   env: Env,
   fn: (token: string | undefined, tokenIndex: number) => Promise<T>,
   allowAnonymousFallback = false,
+  session?: HfRotationSession,
+  costPerAttempt = 2,
+  maxSubrequestsBudget = 42,
 ): Promise<{ result: T; tokenIndex: number }> {
-  const ordered = await getOrderedHfTokens(env);
+  const ordered = session?.orderedTokens ?? (await getOrderedHfTokens(env));
+  if (session && !session.orderedTokens) {
+    session.orderedTokens = ordered;
+    session.subrequestsUsed += 3;
+  }
   if (!ordered.length) {
     if (allowAnonymousFallback) {
       return { result: await fn(undefined, -1), tokenIndex: -1 };
@@ -234,7 +251,7 @@ export async function callWithHfTokenRotation<T>(
     throw new Error("HF_TOKENS / HF_TOKEN is not configured.");
   }
 
-  const readyOnly = ordered.filter((item) => !item.coolingDown);
+  const readyOnly = ordered.filter((item) => !item.coolingDown && !session?.exhaustedInSession.has(item.token));
   if (!readyOnly.length) {
     throw new Error(
       `All ${ordered.length} HF_TOKENS are currently in 24h ZeroGPU resting cooldown; switching to next studio provider.`,
@@ -243,10 +260,17 @@ export async function callWithHfTokenRotation<T>(
 
   const errors: string[] = [];
   for (let attemptIdx = 0; attemptIdx < readyOnly.length; attemptIdx += 1) {
+    if (session && session.subrequestsUsed + costPerAttempt > maxSubrequestsBudget) {
+      errors.push("Subrequest budget reserved for backup providers");
+      break;
+    }
     if (attemptIdx > 0) {
       await sleep(TOKEN_SWITCH_SPACING_MS);
     }
     const item = readyOnly[attemptIdx];
+    if (session) {
+      session.subrequestsUsed += costPerAttempt;
+    }
     try {
       const result = await fn(item.token, item.index);
       await recordHfTokenSuccess(env, item.token);
@@ -254,6 +278,11 @@ export async function callWithHfTokenRotation<T>(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const explicitQuota = isExplicitZeroGpuQuotaExhausted(msg);
+      if (explicitQuota) {
+        item.coolingDown = true;
+        session?.exhaustedInSession.add(item.token);
+        if (session) session.subrequestsUsed += 2;
+      }
       await recordHfTokenFailure(env, item.token, msg, explicitQuota);
       errors.push(
         `slot#${item.index + 1}(...${item.token.slice(-4)})${explicitQuota ? "[24h-resting]" : ""}: ${msg.slice(0, 140)}`,
@@ -347,7 +376,13 @@ export async function waitGradioCallResult(
   }
 }
 
-const FN_INDEX_CACHE = new Map<string, number>();
+const FN_INDEX_CACHE = new Map<string, number>([
+  ["https://qwen-qwen-image.hf.space::infer", 1],
+  ["https://qwen-qwen-image-2512.hf.space::infer", 1],
+  ["https://multimodalart-qwen-image-fast.hf.space::infer", 1],
+  ["https://qwen-qwen-image-edit.hf.space::infer", 2],
+  ["https://black-forest-labs-flux-1-dev.hf.space::infer", 2],
+]);
 
 async function resolveGradioFnIndex(baseUrl: string, apiName: string, hfToken?: string): Promise<number | null> {
   const cleanName = apiName.replace(/^\/+/, "");

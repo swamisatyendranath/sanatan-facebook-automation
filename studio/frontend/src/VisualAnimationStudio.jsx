@@ -684,17 +684,17 @@ export default function VisualAnimationStudio({ mediaStatus }) {
             <Sparkles size={18} />
             <div>
               <strong>
-                {mediaStatus.nvidia_configured
-                  ? "NVIDIA NIM · FLUX.1-dev Primary"
+                {mediaStatus.qwen_image_configured
+                  ? "Qwen-Image · Hugging Face ZeroGPU (5x Tokens) Primary"
                   : mediaStatus.gemini_image_configured
-                    ? "Google Imagen 3 / Gemini Image Primary"
+                    ? "Google Gemini Image Primary"
                     : mediaStatus.cloudflare_configured
-                      ? "Cloudflare · FLUX.2-dev Primary"
+                      ? "Cloudflare · FLUX.1-schnell / FLUX.2-dev Primary"
                       : "Pollinations AI · GPTImage / FLUX Primary"}
-                {mediaStatus.gemini_image_configured && mediaStatus.nvidia_configured ? " · Google Imagen 3 / Gemini Priority" : ""}
+                {mediaStatus.reference_image_generation_configured ? " · Reference Resemblance ON" : ""}
               </strong>
               <span>
-                Chain: NVIDIA FLUX.1-dev -&gt; Google Imagen 3 -&gt; Qwen-Image (5x HF Tokens, 3s spacing, 24h resting) -&gt; Gemini Image -&gt; Cloudflare FLUX.1-schnell (Safety) · Animation: {mediaStatus.ai_video_model || "Wan 2.2 / LTX-2"}
+                Chain: Qwen-Image (Qwen-Image -&gt; 2512 -&gt; Fast) -&gt; FLUX.1-dev -&gt; Gemini Image -&gt; Cloudflare Backup · Animation: {mediaStatus.ai_video_model || "Wan 2.2 / LTX-2"}
               </span>
             </div>
           </div>

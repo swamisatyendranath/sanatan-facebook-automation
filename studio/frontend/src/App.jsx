@@ -2051,7 +2051,7 @@ function App() {
               <div>
                 <strong>Stage 2 · Automatic character sheets, scene artwork &amp; AI motion</strong>
                 <span>
-                  Pipeline: NVIDIA FLUX.1-dev → Google Imagen 3 → Qwen-Image (HF ZeroGPU 5x, 3s spacing) → Gemini Image → Cloudflare FLUX.1-schnell (Safety)
+                  Pipeline: Qwen-Image (HF ZeroGPU 5x, 3s spacing) → FLUX.1-dev → Gemini Image → Cloudflare Backup
                   {referenceImageServiceConfigured ? " · Character reference locking ON." : "."}
                 </span>
               </div>
@@ -2511,7 +2511,7 @@ function App() {
                 "02",
                 "Multi-Provider Scene Artwork & 4K Upscaler",
                 mediaStatus
-                  ? `NVIDIA FLUX.1-dev → Google Imagen 3 → Qwen-Image (HF ZeroGPU 5x) → Gemini Image → Cloudflare FLUX.1-schnell (Safety) · 6 style presets`
+                  ? `Qwen-Image (HF ZeroGPU 5x) → FLUX.1-dev → Gemini Image → Cloudflare Backup · 6 style presets`
                   : "Checking /api/media/status...",
                 Boolean(mediaStatus?.image_generation_configured),
               ],

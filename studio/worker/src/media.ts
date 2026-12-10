@@ -17,7 +17,9 @@ import {
 import { isDriveConnected, scheduleDriveBase64Upload, uploadBytesToDrive } from "./drive.js";
 import {
   HfCallError,
+  HfRotationSession,
   callWithHfTokenRotation,
+  createHfRotationSession,
   extractGradioFileUrl,
   getHfTokensStatus,
   isQuotaOrRateLimitError,
@@ -83,12 +85,12 @@ export const IMAGE_STYLE_PRESETS: Record<string, { label: string; suffix: string
 };
 
 export const IMAGE_MODEL_CHOICES: Record<string, string> = {
-  auto: "Auto High-Quality (FLUX.1-dev -> Imagen 3 -> Qwen-Image -> CF FLUX.1 Safety)",
-  nvidia: "NVIDIA NIM • FLUX.1-dev -> FLUX.1-schnell",
-  gemini_imagen: "Google Imagen 3 / Gemini Image",
-  qwen_image: "Qwen-Image • Hugging Face (ZeroGPU)",
+  auto: "Auto High-Quality (Qwen-Image -> FLUX.1-dev -> Gemini -> CF Backup)",
+  qwen_image: "Qwen-Image • Hugging Face (ZeroGPU #1)",
   qwen_image_2512: "Qwen Image 2512 • Hugging Face (High Detail)",
-  cloudflare: "Cloudflare • FLUX.1-schnell (Safety Fallback)",
+  gemini_imagen: "Google Gemini / Imagen Image",
+  nvidia: "NVIDIA NIM • FLUX.1-dev (Manual Only)",
+  cloudflare: "Cloudflare • FLUX.1-schnell / FLUX.2-dev",
   pollinations: "Pollinations AI • GPTImage / FLUX (Manual Only)",
 };
 
@@ -107,7 +109,8 @@ export const CAMERA_MOTION_PROMPTS: Record<string, string> = {
     "steady locked camera, gentle natural breathing motion, flowing cloth, softly flickering diyas and rising incense",
 };
 
-const DEFAULT_QWEN_IMAGE_SPACES = ["Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast", "Qwen/Qwen-Image-2512"];
+const DEFAULT_QWEN_IMAGE_SPACES = ["Qwen/Qwen-Image", "Qwen/Qwen-Image-2512", "multimodalart/Qwen-Image-Fast"];
+const DEFAULT_QWEN_IMAGE_EDIT_SPACES = ["Qwen/Qwen-Image-Edit"];
 const DEFAULT_HF_FLUX_SPACES = ["black-forest-labs/FLUX.1-dev", "multimodalart/FLUX.1-merged"];
 const DEFAULT_NVIDIA_IMAGE_MODELS = ["black-forest-labs/flux.1-dev", "black-forest-labs/flux.1-schnell"];
 const DEFAULT_IMAGEN3_MODELS = [
@@ -145,24 +148,24 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
   const geminiReady = geminiKeys.length > 0;
   const hfReady = hfTokens.length > 0;
 
-  const primaryProvider = nvidiaReady
-    ? "NVIDIA NIM"
+  const primaryProvider = hfReady
+    ? "Hugging Face Qwen-Image"
     : geminiReady
-      ? "Google Imagen 3 / Gemini"
-      : hfReady
-        ? "Hugging Face Qwen-Image"
-        : cfAiReady
-          ? "Cloudflare Workers AI"
+      ? "Google Gemini Image"
+      : cfAiReady
+        ? "Cloudflare Workers AI"
+        : nvidiaReady
+          ? "NVIDIA NIM"
           : "Pollinations AI";
 
-  const primaryModel = nvidiaReady
-    ? DEFAULT_NVIDIA_IMAGE_MODELS[0]
+  const primaryModel = hfReady
+    ? "Qwen/Qwen-Image"
     : geminiReady
-      ? DEFAULT_IMAGEN3_MODELS[0]
-      : hfReady
-        ? "Qwen/Qwen-Image"
-        : cfAiReady
-          ? DEFAULT_CLOUDFLARE_IMAGE_MODELS[0]
+      ? DEFAULT_GEMINI_SAFETY_IMAGE_MODELS[0]
+      : cfAiReady
+        ? DEFAULT_CLOUDFLARE_IMAGE_MODELS[0]
+        : nvidiaReady
+          ? DEFAULT_NVIDIA_IMAGE_MODELS[0]
           : "pollinations/gptimage";
 
   return {
@@ -183,15 +186,19 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     hf_tokens_configured: hfReady,
     hf_fallback_configured: hfReady,
     hf_tokens_count: hfTokens.length,
-    hf_image_models: ["Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast", "Qwen/Qwen-Image-2512"],
+    hf_image_models: ["Qwen/Qwen-Image", "Qwen/Qwen-Image-2512", "multimodalart/Qwen-Image-Fast", "Qwen/Qwen-Image-Edit"],
     hf_image_spaces: DEFAULT_QWEN_IMAGE_SPACES,
     image_model_choices: Object.entries(IMAGE_MODEL_CHOICES).map(([id, label]) => ({ id, label })),
-    reference_image_generation_configured: Boolean(cfAiReady || geminiReady),
-    reference_image_model: geminiReady ? "gemini-2.5-flash-image" : DEFAULT_CLOUDFLARE_IMAGE_MODELS[0],
+    reference_image_generation_configured: Boolean(hfReady || cfAiReady || geminiReady),
+    reference_image_model: hfReady
+      ? "Qwen/Qwen-Image-Edit"
+      : geminiReady
+        ? "gemini-2.5-flash-image"
+        : "@cf/black-forest-labs/flux-2-dev",
     provider: primaryProvider,
     model: primaryModel,
     image_model_quality:
-      "NVIDIA NIM FLUX.1-dev -> Google Imagen 3 -> Qwen-Image (HF ZeroGPU 5x Tokens, 3s spacing, 24h resting) -> Gemini Image -> Cloudflare FLUX.1-schnell safety fallback (Manual-only: Pollinations)",
+      "Qwen-Image (Qwen/Qwen-Image -> Qwen-Image-2512 -> Qwen-Image-Fast, 5x HF Tokens, 3s spacing) -> FLUX.1-dev -> Gemini Image -> Cloudflare Workers AI (Ref Edit: Qwen-Image-Edit -> Gemini -> CF FLUX.2-dev / img2img)",
     style_presets: Object.entries(IMAGE_STYLE_PRESETS).map(([id, cfg]) => ({ id, label: cfg.label })),
     aspect_ratios: Object.keys(ASPECT_RATIO_DIMENSIONS),
     upscale_scales: [2, 4],
@@ -216,6 +223,19 @@ const DEVOTIONAL_TEXTURE_ANATOMY_SUFFIX =
 const DEVOTIONAL_ANATOMY_NEGATIVE =
   "malformed hands, fused fingers, extra fingers, missing fingers, mutated anatomy, extra limbs, distorted face";
 
+function normalizeImageInputDataUrl(raw: string): string {
+  const cleaned = String(raw || "").trim();
+  if (!cleaned) return "";
+  if (cleaned.startsWith("data:image/") && cleaned.includes(";base64,")) return cleaned;
+  if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) return cleaned;
+  const mime = cleaned.startsWith("/9j/")
+    ? "image/jpeg"
+    : cleaned.startsWith("UklGR")
+      ? "image/webp"
+      : "image/png";
+  return `data:${mime};base64,${cleaned}`;
+}
+
 function composeStyledPrompt(opts: {
   prompt: string;
   stylePreset: string;
@@ -223,6 +243,7 @@ function composeStyledPrompt(opts: {
   negativePrompt?: string;
   referenceLabels?: string[];
   referenceWeight?: number;
+  referenceCount?: number;
 }): { fullPrompt: string; mergedNegative: string } {
   const preset = IMAGE_STYLE_PRESETS[opts.stylePreset] || IMAGE_STYLE_PRESETS.photorealistic_mythology;
   const framing =
@@ -233,10 +254,13 @@ function composeStyledPrompt(opts: {
         : opts.aspectRatio === "4:5"
           ? "4:5 portrait composition"
           : "1:1 balanced square composition";
+  const weightStr = (opts.referenceWeight ?? 0.75).toFixed(2);
   const refPrefix =
     opts.referenceLabels && opts.referenceLabels.length > 0
-      ? `Maintain exact character/subject likeness from reference (${opts.referenceLabels.join(", ")}, weight ${(opts.referenceWeight ?? 0.75).toFixed(2)}). `
-      : "";
+      ? `Preserve exact facial features, tilak, ornaments, and character identity from reference (${opts.referenceLabels.join(", ")}, weight ${weightStr}). `
+      : (opts.referenceCount || 0) > 0
+        ? `Preserve exact facial structure, eyes, skin tone, tilak, crown, jewelry, and character identity from the uploaded reference image (weight ${weightStr}). `
+        : "";
   const userSubject = opts.prompt.trim();
   const fullPrompt = `${refPrefix}${userSubject}, ${framing}, ${preset.suffix}, ${DEVOTIONAL_TEXTURE_ANATOMY_SUFFIX}`;
   const mergedNegative = [preset.negative, DEVOTIONAL_ANATOMY_NEGATIVE, (opts.negativePrompt || "").trim()]
@@ -276,6 +300,7 @@ async function tryQwenImage(
     guidance: number;
     seed: number | null;
     spaces: string[];
+    session?: HfRotationSession;
     fallbackUsed: boolean;
   },
 ): Promise<Record<string, unknown>> {
@@ -303,6 +328,9 @@ async function tryQwenImage(
           return await downloadGradioImageBytes(base, sp, out, token);
         },
         true,
+        opts.session,
+        2,
+        42,
       );
 
       return {
@@ -320,6 +348,78 @@ async function tryQwenImage(
     }
   }
   throw new Error(errors.join("; ") || "Qwen-Image ZeroGPU generation failed.");
+}
+
+async function tryQwenImageEdit(
+  env: Env,
+  opts: {
+    fullPrompt: string;
+    referenceImages: string[];
+    width: number;
+    height: number;
+    guidance: number;
+    seed: number | null;
+    session?: HfRotationSession;
+    fallbackUsed: boolean;
+  },
+): Promise<Record<string, unknown>> {
+  if (!opts.referenceImages.length) {
+    throw new Error("Reference image is required for Qwen-Image-Edit.");
+  }
+  const primaryRef = decodeBase64ImageDataUrl(opts.referenceImages[0]);
+  const ext = primaryRef.mimeType.includes("jpeg") ? "jpg" : primaryRef.mimeType.includes("webp") ? "webp" : "png";
+  const fileName = `ref_character.${ext}`;
+  const editPrompt = `Preserve the exact face, facial features, eyes, skin tone, tilak, ornaments, and identity of the person/deity from the input image while generating this scene: ${opts.fullPrompt}`;
+  const errors: string[] = [];
+
+  for (const sp of DEFAULT_QWEN_IMAGE_EDIT_SPACES) {
+    const base = spaceUrl(sp);
+    try {
+      const { result, tokenIndex } = await callWithHfTokenRotation(
+        env,
+        async (token) => {
+          const uploadedPath = await uploadBytesToGradio(base, primaryRef.bytes, primaryRef.mimeType, fileName, token);
+          const refFileData = {
+            path: uploadedPath,
+            url: `${base}/gradio_api/file=${uploadedPath}`,
+            mime_type: primaryRef.mimeType,
+            orig_name: fileName,
+            is_stream: false,
+            meta: { _type: "gradio.FileData" },
+          };
+          const args = [
+            refFileData,
+            editPrompt,
+            opts.seed ?? 0,
+            opts.seed == null,
+            Math.max(1, Math.min(10, opts.guidance || 4)),
+            28,
+            false,
+          ];
+          const out = await runGradioQueueCall(base, "infer", args, token, 40_000);
+          return await downloadGradioImageBytes(base, sp, out, token);
+        },
+        true,
+        opts.session,
+        3,
+        42,
+      );
+
+      return {
+        mime_type: detectImageMime(result, "image/webp"),
+        image_data: arrayBufferToBase64(result),
+        provider: "Hugging Face Qwen-Image-Edit",
+        model: sp,
+        token_slot: tokenIndex >= 0 ? tokenIndex + 1 : 0,
+        fallback_used: opts.fallbackUsed,
+        reference_images_used: true,
+        image_size: `${opts.width}x${opts.height}`,
+      };
+    } catch (err) {
+      errors.push(`${sp}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  throw new Error(errors.join("; ") || "Qwen-Image-Edit ZeroGPU generation failed.");
 }
 
 async function tryNvidiaImage(
@@ -391,6 +491,7 @@ async function tryHfFluxImage(
     guidance: number;
     seed: number | null;
     spacesOverride?: string[];
+    session?: HfRotationSession;
     fallbackUsed: boolean;
   },
 ): Promise<Record<string, unknown>> {
@@ -418,6 +519,9 @@ async function tryHfFluxImage(
           return await downloadGradioImageBytes(base, sp, out, token);
         },
         true,
+        opts.session,
+        2,
+        42,
       );
       return {
         mime_type: detectImageMime(result, "image/webp"),
@@ -542,12 +646,126 @@ async function tryGeminiImage(
 const CF_BACKUP_QUALITY_PROMPT_SUFFIX =
   "authentic natural skin texture, sacred Indian cinematic realism, clean borderless artwork, no text, no watermark, no signature, no 3D render plastic look";
 
+async function extractCfAiImageResult(
+  result: unknown,
+  model: string,
+  width: number,
+  height: number,
+  fallbackUsed: boolean,
+  referenceImagesUsed: boolean,
+): Promise<Record<string, unknown> | null> {
+  if (result && typeof result === "object" && "image" in result && typeof (result as { image?: unknown }).image === "string") {
+    const b64 = (result as { image: string }).image;
+    const bytes = base64ToUint8Array(b64);
+    return {
+      mime_type: detectImageMime(bytes, "image/png"),
+      image_data: b64,
+      provider: "Cloudflare Workers AI",
+      model,
+      fallback_used: fallbackUsed,
+      reference_images_used: referenceImagesUsed,
+      image_size: `${width}x${height}`,
+    };
+  }
+  if (result instanceof ReadableStream || result instanceof Uint8Array || result instanceof ArrayBuffer) {
+    const ab =
+      result instanceof ReadableStream
+        ? await new Response(result).arrayBuffer()
+        : result instanceof Uint8Array
+          ? result
+          : result;
+    const bytes = new Uint8Array(ab);
+    if (bytes.byteLength > 256) {
+      return {
+        mime_type: detectImageMime(bytes, "image/png"),
+        image_data: arrayBufferToBase64(bytes),
+        provider: "Cloudflare Workers AI",
+        model,
+        fallback_used: fallbackUsed,
+        reference_images_used: referenceImagesUsed,
+        image_size: `${width}x${height}`,
+      };
+    }
+  }
+  return null;
+}
+
 async function tryCloudflareWorkersAiImage(
   env: Env,
-  opts: { fullPrompt: string; width: number; height: number; fallbackUsed: boolean },
+  opts: {
+    fullPrompt: string;
+    mergedNegative?: string;
+    width: number;
+    height: number;
+    referenceImages?: string[];
+    fallbackUsed: boolean;
+  },
 ) {
   const errors: string[] = [];
-  const cfPrompt = `${opts.fullPrompt}, ${CF_BACKUP_QUALITY_PROMPT_SUFFIX}`;
+  const hasRefs = Boolean(opts.referenceImages && opts.referenceImages.length > 0);
+  const cfPrompt = hasRefs
+    ? `Preserve the exact face, facial structure, eyes, tilak, crown, jewelry, and identity from the reference image: ${opts.fullPrompt}, ${CF_BACKUP_QUALITY_PROMPT_SUFFIX}`
+    : `${opts.fullPrompt}, ${CF_BACKUP_QUALITY_PROMPT_SUFFIX}`;
+
+  if (hasRefs) {
+    if (!env.AI) {
+      throw new Error("Cloudflare Workers AI binding unavailable for reference image-to-image.");
+    }
+    const decodedRefs = opts.referenceImages!.slice(0, 4).map((ref) => decodeBase64ImageDataUrl(ref));
+    // 1) FLUX.2-dev multi-reference conditioning (up to 4 input_image_N parts)
+    try {
+      const form = new FormData();
+      form.append("prompt", cfPrompt);
+      form.append("width", String(Math.min(1024, opts.width)));
+      form.append("height", String(Math.min(1024, opts.height)));
+      form.append("steps", "24");
+      decodedRefs.forEach((d, idx) => {
+        const ext = d.mimeType.includes("jpeg") ? "jpg" : d.mimeType.includes("webp") ? "webp" : "png";
+        form.append(`input_image_${idx}`, new Blob([d.bytes], { type: d.mimeType }), `ref_${idx}.${ext}`);
+      });
+      const formReq = new Request("https://workers-ai.local/multipart", { method: "POST", body: form });
+      const res = (await env.AI.run("@cf/black-forest-labs/flux-2-dev" as keyof AiModels, {
+        multipart: {
+          body: formReq.body as unknown as object,
+          contentType: formReq.headers.get("content-type") || "multipart/form-data",
+        },
+      } as never)) as unknown;
+      const parsed = await extractCfAiImageResult(res, "@cf/black-forest-labs/flux-2-dev", opts.width, opts.height, opts.fallbackUsed, true);
+      if (parsed) return parsed;
+      errors.push("@cf/black-forest-labs/flux-2-dev: empty response");
+    } catch (err) {
+      errors.push(`@cf/black-forest-labs/flux-2-dev: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    // 2) Stable Diffusion v1.5 img2img with strength 0.55 so reference facial/scene structure is preserved
+    try {
+      const primaryRef = decodedRefs[0];
+      const img2imgInput = {
+        prompt: cfPrompt,
+        negative_prompt: opts.mergedNegative || "deformed face, wrong identity, watermark, text",
+        image_b64: primaryRef.b64,
+        strength: 0.55,
+        guidance: 7.5,
+        num_steps: 20,
+      };
+      const res = (await env.AI.run("@cf/runwayml/stable-diffusion-v1-5-img2img" as keyof AiModels, img2imgInput as never)) as unknown;
+      const parsed = await extractCfAiImageResult(
+        res,
+        "@cf/runwayml/stable-diffusion-v1-5-img2img",
+        opts.width,
+        opts.height,
+        opts.fallbackUsed,
+        true,
+      );
+      if (parsed) return parsed;
+      errors.push("@cf/runwayml/stable-diffusion-v1-5-img2img: empty response");
+    } catch (err) {
+      errors.push(`@cf/runwayml/stable-diffusion-v1-5-img2img: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    throw new Error(errors.join("; ") || "Cloudflare reference image-to-image generation failed.");
+  }
+
   const models = env.CLOUDFLARE_IMAGE_MODEL
     ? [env.CLOUDFLARE_IMAGE_MODEL.trim(), ...DEFAULT_CLOUDFLARE_IMAGE_MODELS]
     : DEFAULT_CLOUDFLARE_IMAGE_MODELS;
@@ -559,39 +777,8 @@ async function tryCloudflareWorkersAiImage(
           ? { prompt: cfPrompt, steps: 8 }
           : { prompt: cfPrompt, width: Math.min(1024, opts.width), height: Math.min(1024, opts.height) };
         const result = (await env.AI.run(model as keyof AiModels, input as never)) as unknown;
-        if (result && typeof result === "object" && "image" in result && typeof (result as { image?: unknown }).image === "string") {
-          const b64 = (result as { image: string }).image;
-          const bytes = base64ToUint8Array(b64);
-          return {
-            mime_type: detectImageMime(bytes, "image/png"),
-            image_data: b64,
-            provider: "Cloudflare Workers AI",
-            model,
-            fallback_used: opts.fallbackUsed,
-            reference_images_used: false,
-            image_size: `${opts.width}x${opts.height}`,
-          };
-        }
-        if (result instanceof ReadableStream || result instanceof Uint8Array || result instanceof ArrayBuffer) {
-          const ab =
-            result instanceof ReadableStream
-              ? await new Response(result).arrayBuffer()
-              : result instanceof Uint8Array
-                ? result
-                : result;
-          const bytes = new Uint8Array(ab);
-          if (bytes.byteLength > 256) {
-            return {
-              mime_type: detectImageMime(bytes, "image/png"),
-              image_data: arrayBufferToBase64(bytes),
-              provider: "Cloudflare Workers AI",
-              model,
-              fallback_used: opts.fallbackUsed,
-              reference_images_used: false,
-              image_size: `${opts.width}x${opts.height}`,
-            };
-          }
-        }
+        const parsed = await extractCfAiImageResult(result, model, opts.width, opts.height, opts.fallbackUsed, false);
+        if (parsed) return parsed;
       } catch (err) {
         errors.push(`${model}: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -720,7 +907,22 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   const guidance = typeof body.guidance === "number" ? body.guidance : 4.5;
   const negativePrompt = String(body.negative_prompt || "");
   const seed = typeof body.seed === "number" ? body.seed : null;
-  const referenceImages = Array.isArray(body.reference_images) ? body.reference_images.map(String) : [];
+  const rawRefs: string[] = [];
+  if (Array.isArray(body.reference_images)) {
+    for (const item of body.reference_images) {
+      const normalized = normalizeImageInputDataUrl(String(item || ""));
+      if (normalized) rawRefs.push(normalized);
+    }
+  }
+  if (!rawRefs.length && typeof body.reference_image === "string") {
+    const normalized = normalizeImageInputDataUrl(body.reference_image);
+    if (normalized) rawRefs.push(normalized);
+  }
+  if (!rawRefs.length && typeof body.image_base64 === "string") {
+    const normalized = normalizeImageInputDataUrl(body.image_base64);
+    if (normalized) rawRefs.push(normalized);
+  }
+  const referenceImages = rawRefs;
   const referenceLabels = Array.isArray(body.reference_labels) ? body.reference_labels.map(String) : [];
   const referenceWeight = typeof body.reference_weight === "number" ? body.reference_weight : 0.75;
 
@@ -732,23 +934,28 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     negativePrompt,
     referenceLabels,
     referenceWeight,
+    referenceCount: referenceImages.length,
   });
 
   const nvidiaReady = splitKeyList(env.NVIDIA_API_KEYS, env.NVIDIA_API_KEY).length > 0 && !referenceImages.length;
   const geminiReady = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY).length > 0;
-  const hfReady = splitKeyList(env.HF_TOKENS, env.HF_TOKEN).length > 0 && !referenceImages.length;
+  const hfReady = splitKeyList(env.HF_TOKENS, env.HF_TOKEN).length > 0;
   const cfReady = Boolean(env.AI || (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN));
+  const hfSession = createHfRotationSession();
 
   const runners: Array<[string, (fb: boolean) => Promise<Record<string, unknown>>]> = [];
   const addQwen = (spaces = DEFAULT_QWEN_IMAGE_SPACES) =>
     !referenceImages.length &&
-    runners.push(["Qwen-Image (HF ZeroGPU)", (fb) => tryQwenImage(env, { fullPrompt, aspectRatio, width, height, guidance, seed, spaces, fallbackUsed: fb })]);
+    runners.push(["Qwen-Image (HF ZeroGPU)", (fb) => tryQwenImage(env, { fullPrompt, aspectRatio, width, height, guidance, seed, spaces, session: hfSession, fallbackUsed: fb })]);
+  const addQwenEdit = () =>
+    referenceImages.length > 0 &&
+    runners.push(["Qwen-Image-Edit (HF ZeroGPU)", (fb) => tryQwenImageEdit(env, { fullPrompt, referenceImages, width, height, guidance, seed, session: hfSession, fallbackUsed: fb })]);
   const addNvidia = () =>
     nvidiaReady &&
     runners.push(["NVIDIA NIM", (fb) => tryNvidiaImage(env, { fullPrompt, mergedNegative, aspectRatio, seed, fallbackUsed: fb })]);
   const addHfFlux = (spacesOverride?: string[]) =>
     !referenceImages.length &&
-    runners.push(["FLUX.1-dev (HF ZeroGPU)", (fb) => tryHfFluxImage(env, { fullPrompt, aspectRatio, guidance, seed, spacesOverride, fallbackUsed: fb })]);
+    runners.push(["FLUX.1-dev (HF ZeroGPU)", (fb) => tryHfFluxImage(env, { fullPrompt, aspectRatio, guidance, seed, spacesOverride, session: hfSession, fallbackUsed: fb })]);
   const addImagen3 = () =>
     geminiReady &&
     !referenceImages.length &&
@@ -764,8 +971,12 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     ]);
   const addCf = () =>
     cfReady &&
-    runners.push(["Cloudflare Workers AI", (fb) => tryCloudflareWorkersAiImage(env, { fullPrompt, width, height, fallbackUsed: fb })]);
+    runners.push([
+      referenceImages.length ? "Cloudflare Workers AI (Ref Edit)" : "Cloudflare Workers AI",
+      (fb) => tryCloudflareWorkersAiImage(env, { fullPrompt, mergedNegative, width, height, referenceImages, fallbackUsed: fb }),
+    ]);
   const addPol = () =>
+    !referenceImages.length &&
     runners.push(["Pollinations AI", (fb) => tryPollinationsImage(env, { fullPrompt, width, height, seed, fallbackUsed: fb })]);
 
   if (choice === "cloudflare") {
@@ -774,39 +985,41 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addPol();
   } else if (choice === "nvidia") {
     addNvidia();
-    if (hfReady) addHfFlux();
-    addImagen3();
-    if (hfReady) addQwen();
+    if (hfReady) addQwen(["Qwen/Qwen-Image", "Qwen/Qwen-Image-2512", "multimodalart/Qwen-Image-Fast"]);
+    if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     addGeminiSafety();
+    addCf();
   } else if (choice === "gemini_imagen") {
-    addImagen3();
     addGeminiSafety();
-    addNvidia();
-    if (hfReady) addHfFlux();
-    if (hfReady) addQwen();
+    addImagen3();
+    if (hfReady) {
+      if (referenceImages.length) addQwenEdit();
+      else addQwen(["Qwen/Qwen-Image", "Qwen/Qwen-Image-2512", "multimodalart/Qwen-Image-Fast"]);
+    }
+    addCf();
   } else if (choice === "qwen_image_2512") {
-    addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
-    addNvidia();
-    if (hfReady) addHfFlux();
-    addImagen3();
+    if (referenceImages.length) addQwenEdit();
+    else addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
+    if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     addGeminiSafety();
+    addCf();
   } else if (choice === "qwen_image") {
-    addQwen(DEFAULT_QWEN_IMAGE_SPACES);
-    addNvidia();
-    if (hfReady) addHfFlux();
-    addImagen3();
+    if (referenceImages.length) addQwenEdit();
+    else addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+    if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     addGeminiSafety();
+    addCf();
   } else {
-    // Strict High-Quality Auto Chain + Zero-502 Cloudflare FLUX.1-schnell safety net
-    // Scoped to 1 primary Space each for HF FLUX.1-dev & Qwen-Image-Fast so total external fetches stay safely under Cloudflare's 50-subrequest limit:
+    // Auto High-Quality Priority:
+    // - With Reference Image: 1) Qwen-Image-Edit (5x HF Pool) -> 2) Gemini Image -> 3) Cloudflare FLUX.2-dev / SD img2img (never text-only)
+    // - Text-only: 1) Qwen-Image (Qwen/Qwen-Image -> 2512 -> Fast, 5x HF Pool) -> 2) FLUX.1-dev -> 3) Gemini Image -> 4) Cloudflare Workers AI
     if (referenceImages.length) {
+      if (hfReady) addQwenEdit();
       addGeminiSafety();
       addCf();
     } else {
-      addNvidia();
+      if (hfReady) addQwen(["Qwen/Qwen-Image", "Qwen/Qwen-Image-2512", "multimodalart/Qwen-Image-Fast"]);
       if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
-      addImagen3();
-      if (hfReady) addQwen(["multimodalart/Qwen-Image-Fast"]);
       addGeminiSafety();
       addCf();
     }
