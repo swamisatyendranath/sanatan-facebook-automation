@@ -18,7 +18,7 @@ const DEFAULT_ENGINES = [
 ];
 
 const DURATION_OPTIONS = [
-  { value: "auto", label: "Auto (Fit Lyrics Length)" },
+  { value: "auto", label: "Auto (Fit Lyrics Length · min 0:35)" },
   { value: 30, label: "0:30 minutes" },
   { value: 35, label: "0:35 (Quick Test)" },
   { value: 40, label: "0:40 (Quick Test)" },
@@ -506,9 +506,7 @@ export default function SongsStudio() {
       const vocalOption = VOCAL_DIRECTION_OPTIONS.find(item => item.value === form.vocal_style);
       const vocalSummary = vocalOption ? vocalOption.label : form.vocal_style;
       const trimmedStyle = form.caption.trim();
-      const fullCaption = trimmedStyle
-        ? `${trimmedStyle}. Vocal character: ${vocalSummary}. Arrangement: ${form.music_style}.`
-        : `Vocal character: ${vocalSummary}. Arrangement: ${form.music_style}.`;
+      const fullCaption = trimmedStyle || `${vocalSummary}, ${form.music_style}`;
       const resolvedRefAudio = form.ref_audio_preset === "custom"
         ? form.ref_audio_url.trim()
         : form.ref_audio_preset === "upload"
@@ -586,7 +584,7 @@ export default function SongsStudio() {
               id: data.job_id,
               title: trackTitle,
               engineLabel: engineObj?.label || status.engine || form.engine,
-              duration_seconds: Number(status.duration_seconds || data.duration_seconds || (form.duration_seconds === "auto" ? 0 : form.duration_seconds)),
+              duration_seconds: Number(status.duration_seconds || data.duration_seconds || (form.duration_seconds === "auto" ? 35 : form.duration_seconds)),
               format: finalFmt,
               audioUrl: url,
               downloadName,
