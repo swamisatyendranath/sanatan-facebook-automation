@@ -52,7 +52,7 @@ const BUILTIN_VOICE_PRESETS = [
 ];
 
 const HINDI_CLASSICAL_SINGING_TAGS =
-  "authentic Indian playback singer, pure Hindustani classical vocal timbre, natural Hindi and Sanskrit diction, soft Indian consonants, no western or English accent, melodic Hindustani classical bhajan singing, sustained sur and gamak, expressive devotional vocals, clear Hindi and Sanskrit pronunciation, singing melody, not spoken word, no narration, tanpura, tabla, harmonium, bansuri";
+  "Hindustani classical bhajan, soulful Indian devotional singing, tabla, harmonium, tanpura, bansuri";
 
 interface SavedSongPreset {
   id: string;
@@ -319,16 +319,38 @@ function composeDevotionalStylePrompt(opts: {
   vocalDirection?: string;
   refSpec?: string;
 }): string {
+  const captionClean = opts.caption.trim();
+  const baseLower = captionClean.toLowerCase();
+  const parts: string[] = [captionClean];
+
+  const musicClean = (opts.musicStyle || "").trim();
+  if (musicClean && !baseLower.includes(musicClean.toLowerCase())) {
+    parts.push(musicClean);
+  }
+
   const presetTag = builtinPresetDescriptor(opts.refSpec);
-  const parts = [
-    HINDI_CLASSICAL_SINGING_TAGS,
-    presetTag,
-    opts.caption.trim(),
-    opts.musicStyle ? `${opts.musicStyle.trim()}` : "",
-    opts.vocalStyle && opts.vocalStyle !== "Instrumental only" ? `${opts.vocalStyle.trim()} singing vocals` : opts.vocalStyle || "",
-    opts.vocalDirection ? `${opts.vocalDirection.trim()}` : "",
-    `${opts.languageLabel} devotional song`,
-  ];
+  if (presetTag) {
+    parts.push(presetTag);
+  } else {
+    const vocalClean = (opts.vocalStyle || "").trim();
+    if (vocalClean && !baseLower.includes(vocalClean.toLowerCase())) {
+      parts.push(vocalClean === "Instrumental only" ? vocalClean : `${vocalClean} Indian devotional vocals`);
+    }
+  }
+
+  const combinedLower = parts.join(", ").toLowerCase();
+  const hasIndianAnchor =
+    combinedLower.includes("hindustani classical bhajan") &&
+    combinedLower.includes("tabla") &&
+    combinedLower.includes("tanpura");
+  if (!hasIndianAnchor) {
+    parts.push(HINDI_CLASSICAL_SINGING_TAGS);
+  }
+
+  if (!combinedLower.includes(opts.languageLabel.toLowerCase())) {
+    parts.push(`${opts.languageLabel} devotional song`);
+  }
+
   return parts.filter(Boolean).join(", ");
 }
 
@@ -338,7 +360,7 @@ function resolveDurationSeconds(raw: unknown, lyrics: string): number {
     if (!Number.isNaN(n) && n >= 10 && n <= 600) return Math.round(n);
   }
   const lines = lyrics.split(/\r?\n/).filter((l) => l.trim() && !/^\[.*\]$/.test(l.trim())).length;
-  return Math.max(30, Math.min(180, lines * 7));
+  return Math.max(35, Math.min(180, lines * 8));
 }
 
 function splitLyricsIntoChunks(preparedLyrics: string, totalDurationSec: number): Array<{ lyrics: string; duration_seconds: number }> {
@@ -1320,6 +1342,7 @@ export async function handleSongsRoutes(
         current_part: job.current_part,
         progress_message: job.progress_message,
         duration_seconds: durationSeconds,
+        style_prompt: stylePrompt,
         normalized_lyrics: normalizedLyrics,
         ...(job.error ? { error: job.error } : {}),
       },
