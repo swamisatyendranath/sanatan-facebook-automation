@@ -1,4 +1,4 @@
-const CACHE_NAME = "sanatan-studio-shell-v56";
+const CACHE_NAME = "sanatan-studio-shell-v57";
 const APP_BASE = new URL("./", self.location.href);
 const APP_SHELL = [
   APP_BASE.href,
