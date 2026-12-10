@@ -311,6 +311,104 @@ export async function waitGradioCallResult(
   }
 }
 
+const FN_INDEX_CACHE = new Map<string, number>();
+
+async function resolveGradioFnIndex(baseUrl: string, apiName: string, hfToken?: string): Promise<number | null> {
+  const cleanName = apiName.replace(/^\/+/, "");
+  const cacheKey = `${baseUrl}::${cleanName}`;
+  if (FN_INDEX_CACHE.has(cacheKey)) {
+    return FN_INDEX_CACHE.get(cacheKey)!;
+  }
+  const headers: Record<string, string> = {};
+  if (hfToken) headers.Authorization = `Bearer ${hfToken}`;
+  const resp = await fetch(`${baseUrl}/config`, { headers }).catch(() => null);
+  if (!resp?.ok) return null;
+  const cfg = (await resp.json().catch(() => null)) as { dependencies?: Array<{ id?: number; api_name?: string }> } | null;
+  const dep = cfg?.dependencies?.find((d) => String(d.api_name || "").replace(/^\/+/, "") === cleanName);
+  if (typeof dep?.id !== "number") return null;
+  FN_INDEX_CACHE.set(cacheKey, dep.id);
+  return dep.id;
+}
+
+export async function runGradioQueueCall(
+  baseUrl: string,
+  apiName: string,
+  data: unknown[],
+  hfToken?: string,
+  timeoutMs = 35_000,
+): Promise<unknown[]> {
+  const fnIndex = await resolveGradioFnIndex(baseUrl, apiName, hfToken);
+  if (fnIndex === null) {
+    const eid = await submitGradioCall(baseUrl, apiName, data, hfToken);
+    return await waitGradioCallResult(baseUrl, apiName, eid, hfToken, timeoutMs);
+  }
+
+  const sessionHash = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (hfToken) headers.Authorization = `Bearer ${hfToken}`;
+
+  const joinResp = await fetch(`${baseUrl}/gradio_api/queue/join`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ data, event_data: null, fn_index: fnIndex, session_hash: sessionHash }),
+  });
+  if (!joinResp.ok) {
+    const txt = await joinResp.text().catch(() => "");
+    throw new HfCallError(`Gradio queue/join HTTP ${joinResp.status}: ${txt.slice(0, 140)}`, joinResp.status, isQuotaOrRateLimitError(joinResp.status, txt));
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const sseResp = await fetch(`${baseUrl}/gradio_api/queue/data?session_hash=${encodeURIComponent(sessionHash)}`, {
+      headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
+      signal: controller.signal,
+    });
+    if (!sseResp.ok || !sseResp.body) {
+      const txt = await sseResp.text().catch(() => "");
+      throw new HfCallError(`Gradio queue/data HTTP ${sseResp.status}: ${txt.slice(0, 140)}`, sseResp.status, isQuotaOrRateLimitError(sseResp.status, txt));
+    }
+
+    const reader = sseResp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = done ? "" : (lines.pop() || "");
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const jsonPart = line.slice(5).trim();
+        if (!jsonPart || jsonPart === "null") continue;
+        let evt: { msg?: string; output?: { error?: string | null; data?: unknown[] } } | null = null;
+        try {
+          evt = JSON.parse(jsonPart);
+        } catch {
+          continue;
+        }
+        if (evt?.msg === "process_completed") {
+          const outErr = evt.output?.error;
+          if (outErr) {
+            const errStr = String(outErr).slice(0, 260);
+            const isQuota = isQuotaOrRateLimitError(502, errStr);
+            throw new HfCallError(errStr, isQuota ? 429 : 502, isQuota);
+          }
+          if (Array.isArray(evt.output?.data)) {
+            return evt.output.data;
+          }
+          throw new HfCallError("Gradio queue completed with empty output.", 502, false);
+        }
+      }
+      if (done) break;
+    }
+    throw new HfCallError("Gradio queue stream ended before completion.", 504, false);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function extractGradioFileUrl(baseUrl: string, item: unknown): string {
   if (!item) return "";
   if (typeof item === "string") {

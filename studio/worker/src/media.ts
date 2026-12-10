@@ -21,6 +21,7 @@ import {
   extractGradioFileUrl,
   getHfTokensStatus,
   isQuotaOrRateLimitError,
+  runGradioQueueCall,
   spaceUrl,
   submitGradioCall,
   uploadBytesToGradio,
@@ -244,6 +245,27 @@ function composeStyledPrompt(opts: {
   return { fullPrompt, mergedNegative };
 }
 
+async function downloadGradioImageBytes(
+  base: string,
+  spaceId: string,
+  out: unknown[],
+  token?: string,
+): Promise<Uint8Array> {
+  const imgUrl = extractGradioFileUrl(base, out?.[0]);
+  if (!imgUrl) throw new HfCallError(`${spaceId}: empty Gradio image output`, 502, false);
+  const imgResp = await fetch(imgUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!imgResp.ok) {
+    throw new HfCallError(
+      `${spaceId} image download HTTP ${imgResp.status}`,
+      imgResp.status,
+      isQuotaOrRateLimitError(imgResp.status),
+    );
+  }
+  const bytes = new Uint8Array(await imgResp.arrayBuffer());
+  if (bytes.byteLength < 512) throw new HfCallError(`${spaceId}: image too small`, 502, false);
+  return bytes;
+}
+
 async function tryQwenImage(
   env: Env,
   opts: {
@@ -277,17 +299,8 @@ async function tryQwenImage(
       const { result, tokenIndex } = await callWithHfTokenRotation(
         env,
         async (token) => {
-          const eventId = await submitGradioCall(base, "infer", args, token);
-          const out = await waitGradioCallResult(base, "infer", eventId, token, 24_000);
-          const imgUrl = extractGradioFileUrl(base, out?.[0]);
-          if (!imgUrl) throw new HfCallError(`${sp}: empty Gradio image output`, 502, false);
-          const imgResp = await fetch(imgUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-          if (!imgResp.ok) {
-            throw new HfCallError(`${sp} image download HTTP ${imgResp.status}`, imgResp.status, isQuotaOrRateLimitError(imgResp.status));
-          }
-          const bytes = new Uint8Array(await imgResp.arrayBuffer());
-          if (bytes.byteLength < 512) throw new HfCallError(`${sp}: image too small`, 502, false);
-          return bytes;
+          const out = await runGradioQueueCall(base, "infer", args, token, 35_000);
+          return await downloadGradioImageBytes(base, sp, out, token);
         },
         true,
       );
@@ -392,24 +405,15 @@ async function tryHfFluxImage(
   for (const sp of DEFAULT_HF_FLUX_SPACES) {
     const base = spaceUrl(sp);
     const isMergedFast = sp.toLowerCase().includes("merged");
-    const steps = isMergedFast ? 8 : 28;
+    const steps = isMergedFast ? 8 : 20;
     const gScale = Math.max(1, Math.min(15, opts.guidance || 3.5));
     const args = [opts.fullPrompt, opts.seed ?? 0, opts.seed == null, w, h, gScale, steps];
     try {
       const { result, tokenIndex } = await callWithHfTokenRotation(
         env,
         async (token) => {
-          const eventId = await submitGradioCall(base, "infer", args, token);
-          const out = await waitGradioCallResult(base, "infer", eventId, token, 35_000);
-          const imgUrl = extractGradioFileUrl(base, out?.[0]);
-          if (!imgUrl) throw new HfCallError(`${sp}: empty Gradio image output`, 502, false);
-          const imgResp = await fetch(imgUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-          if (!imgResp.ok) {
-            throw new HfCallError(`${sp} image download HTTP ${imgResp.status}`, imgResp.status, isQuotaOrRateLimitError(imgResp.status));
-          }
-          const bytes = new Uint8Array(await imgResp.arrayBuffer());
-          if (bytes.byteLength < 512) throw new HfCallError(`${sp}: image too small`, 502, false);
-          return bytes;
+          const out = await runGradioQueueCall(base, "infer", args, token, 35_000);
+          return await downloadGradioImageBytes(base, sp, out, token);
         },
         true,
       );
