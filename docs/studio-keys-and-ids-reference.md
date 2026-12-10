@@ -11,7 +11,7 @@
 | **Frontend Web App** | GitHub Pages (`studio/frontend`) | `https://swamisatyendranath.github.io/sanatan-facebook-automation/` | `.github/workflows/studio-deploy.yml`, `studio/frontend/vite.config.js` (`base: "/sanatan-facebook-automation/"`) |
 | **Custom Domain (if enabled)** | Cloudflare / DNS CORS Allowed | `https://swamisatyendranath.in` (`www.swamisatyendranath.in`) | `STUDIO_CORS_ORIGINS` in `studio/worker/wrangler.toml` |
 | **Backend API Worker** | Cloudflare Workers (`studio/worker`) | `https://sanatan-studio-backend.swamisatyendranath.workers.dev` | `studio/worker/wrangler.toml` (`name = "sanatan-studio-backend"`, `compatibility_date = "2025-03-01"`) |
-| **Service Worker Shell** | Browser PWA Cache | `sanatan-studio-shell-v57` | `studio/frontend/public/sw.js` |
+| **Service Worker Shell** | Browser PWA Cache | `sanatan-studio-shell-v58` | `studio/frontend/public/sw.js` |
 
 ---
 
@@ -51,7 +51,7 @@ All secrets below are synced from `studio/backend/.env` (untracked) when running
 | `GOOGLE_DRIVE_TOKEN_SECRET` | Configured (1) | `****9e69` | AES/HMAC key protecting stored Google Drive refresh tokens in KV |
 | `CANVA_CLIENT_ID` | Configured (1) | `****br9F` | Canva Developer Portal App Client ID (OAuth 2.0 PKCE) |
 | `CANVA_CLIENT_SECRET` | Configured (1) | `****7c8a` | Canva Developer Portal App Client Secret (Basic Auth header during `/oauth/token` exchange) |
-| `SONEX_API_KEY` | Optional (not in `.env` yet) | `<SET_IF_USING_SONEX>` | Sonex Labs Pāṇini Voice Cloning (`SONEX_KEY` / `SONEX_LABS_API_KEY` aliases also supported; or store via KV / inline UI) |
+| `SONEX_API_KEY` | Configured (1) | `****bkrc` | Sonex Labs Pāṇini Voice Cloning (Worker secret + KV `voiceclone:sonex_api_key`; `SONEX_KEY` / `SONEX_LABS_API_KEY` aliases also supported) |
 | `POLLINATIONS_API_KEY` | Optional | `<OPTIONAL>` | Optional manual-mode Pollinations image key |
 | `VOICE_CLONE_API_URL` | Optional | `<OPTIONAL>` | Dedicated external Voice Clone GPU API base URL |
 | `VOICE_CLONE_SPACE_ID` | Optional | `<OPTIONAL>` | Custom HF Zero-Shot Voice Clone Space override |
