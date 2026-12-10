@@ -32,17 +32,19 @@ const DURATION_OPTIONS = [
 ];
 
 const VOCAL_DIRECTION_OPTIONS = [
-  { value: "male", label: "Solo Indian Male Vocal" },
-  { value: "female", label: "Solo Indian Female Vocal" },
+  { value: "male", label: "Male Bhajan (Indian Classical Baritone)" },
+  { value: "female", label: "Female Bhajan (Sweet Devotional Sur)" },
+  { value: "Group devotional chorus", label: "Kirtan Chorus (Temple Group Singing)" },
+  { value: "Chanting with devotional chorus", label: "Deep Chanting (Meditative Vedic Mantra)" },
   { value: "duet", label: "Indian Duet - Male & Female Jugalbandi" },
-  { value: "Group devotional chorus", label: "Group devotional chorus" },
-  { value: "Chanting with devotional chorus", label: "Chanting with devotional chorus" },
   { value: "Instrumental only", label: "Instrumental only" },
 ];
 
 const BUILTIN_REF_PRESETS = [
-  { id: "preset:male", name: "Deep Hindustani Male Bhajan Singer", category: "male" },
-  { id: "preset:female", name: "Classical Indian Female Devotional", category: "female" },
+  { id: "preset:male", name: "Male Bhajan (Indian Classical Baritone)", category: "male" },
+  { id: "preset:female", name: "Female Bhajan (Sweet Devotional Sur)", category: "female" },
+  { id: "preset:chorus", name: "Kirtan Chorus (Temple Group Singing)", category: "chorus" },
+  { id: "preset:chant", name: "Deep Chanting (Meditative Vedic Mantra)", category: "chant" },
   { id: "preset:duet", name: "Kirtan Duet Pair", category: "duet" },
 ];
 
@@ -1028,6 +1030,20 @@ export default function SongsStudio() {
       )}
 
       {error && <p className="notice" role="alert">{error}</p>}
+
+      {job?.phonetic_lyrics && (
+        <details className="plan-block" style={{ marginTop: 10 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+            Phonetic Roman Hindi sent to ACE-Step 1.5 (Devanagari kept intact above)
+          </summary>
+          <pre style={{ whiteSpace: "pre-wrap", fontSize: 12, marginTop: 8, opacity: 0.9 }}>{job.phonetic_lyrics}</pre>
+          {job.style_prompt && (
+            <div style={{ fontSize: 11, marginTop: 6, opacity: 0.78 }}>
+              <strong>Vocal Style Lock:</strong> {job.style_prompt}
+            </div>
+          )}
+        </details>
+      )}
 
       {audioUrl && (
         <div className="plan-block">

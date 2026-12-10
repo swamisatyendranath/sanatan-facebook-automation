@@ -35,9 +35,9 @@ const TERTIARY_ACESTEP_V1_SPACE = "Sukhjitraja/ACE-Step";
 const DIFFRHYTHM_SPACE = "ASLP-lab/DiffRhythm2";
 
 const DEFAULT_ACESTEP_SPACES = [
-  TERTIARY_ACESTEP_V1_SPACE,
   PRIMARY_ACESTEP_V15_SPACE,
   SECONDARY_KIKU_SPACE,
+  TERTIARY_ACESTEP_V1_SPACE,
 ];
 
 const CHUNK_MAX_SECONDS = 180;
@@ -46,13 +46,21 @@ const STALE_WORKER_THRESHOLD_MS = 55000;
 const SONG_JOB_TTL_SECONDS = 3600;
 
 const BUILTIN_VOICE_PRESETS = [
-  { id: "preset:male", name: "Indian Devotional Male", category: "male", builtin: true },
-  { id: "preset:female", name: "Indian Devotional Female", category: "female", builtin: true },
-  { id: "preset:duet", name: "Temple Kirtan Duet", category: "duet", builtin: true },
+  { id: "preset:male", name: "Male Bhajan (Indian Classical Baritone)", category: "male", builtin: true },
+  { id: "preset:female", name: "Female Bhajan (Sweet Devotional Sur)", category: "female", builtin: true },
+  { id: "preset:chorus", name: "Kirtan Chorus (Temple Group Singing)", category: "chorus", builtin: true },
+  { id: "preset:chant", name: "Deep Chanting (Meditative Vedic Mantra)", category: "chant", builtin: true },
+  { id: "preset:duet", name: "Temple Kirtan Duet (Male & Female)", category: "duet", builtin: true },
 ];
 
-const HINDI_CLASSICAL_SINGING_TAGS =
+const HINDI_CLASSICAL_VOCAL_TAGS =
+  "authentic Indian Hindi devotional vocals, clear Indian classical pronunciation, expressive bhajan singing, warm Indian playback singer, bansuri, tabla, tanpura, harmonium";
+
+const HINDI_V1_CLASSICAL_TAGS =
   "Hindustani classical bhajan, soulful Indian devotional singing, tabla, harmonium, tanpura, bansuri";
+
+const ACESTEP_NEGATIVE_ACCENT_CUES =
+  "western accent, american accent, english pronunciation, mumbled vocals, robotic voice";
 
 interface SavedSongPreset {
   id: string;
@@ -67,6 +75,7 @@ interface SavedSongPreset {
 interface SongChunkState {
   part: number;
   lyrics: string;
+  phonetic_lyrics?: string;
   duration_seconds: number;
   status: "pending" | "running" | "succeeded" | "failed";
   candidate_index: number;
@@ -85,9 +94,13 @@ interface SongJobRecord {
   engine: string;
   model: string;
   language: string;
+  vocal_direction?: string;
   audio_format: string;
   style_prompt: string;
+  v1_style_prompt?: string;
+  negative_prompt?: string;
   normalized_lyrics: string;
+  phonetic_lyrics?: string;
   seed: number;
   ref_audio_spec?: string;
   space_id?: string;
@@ -131,20 +144,17 @@ function acestepConfig(env: Env): { base: string; key: string } {
   };
 }
 
-function getCandidateSpaces(env: Env, engine: string, preferCoverCapability = false): string[] {
+function getCandidateSpaces(env: Env, engine: string, preferV1Cover = false): string[] {
   const configured = splitKeyList(env.ACESTEP_SPACES, env.ACESTEP_SPACE_ID).filter(
     (sp) => !DEAD_SPACES.has(sp.toLowerCase()),
   );
   const eng = engine.toLowerCase().trim();
-  const coverAwareOrder = preferCoverCapability
-    ? [TERTIARY_ACESTEP_V1_SPACE, PRIMARY_ACESTEP_V15_SPACE, SECONDARY_KIKU_SPACE]
-    : DEFAULT_ACESTEP_SPACES;
   const baseOrder =
     eng === "diffrhythm"
-      ? [DIFFRHYTHM_SPACE, ...coverAwareOrder]
-      : eng === "acestep-v1"
+      ? [DIFFRHYTHM_SPACE, ...DEFAULT_ACESTEP_SPACES]
+      : eng === "acestep-v1" || preferV1Cover
         ? [TERTIARY_ACESTEP_V1_SPACE, PRIMARY_ACESTEP_V15_SPACE, SECONDARY_KIKU_SPACE]
-        : [...configured, ...coverAwareOrder];
+        : [...configured, ...DEFAULT_ACESTEP_SPACES];
   const deduped: string[] = [];
   for (const sp of baseOrder) {
     if (sp && !DEAD_SPACES.has(sp.toLowerCase()) && !deduped.includes(sp)) {
@@ -212,22 +222,313 @@ function wrapRhythmicMeterLines(line: string): string[] {
   return out;
 }
 
-function normalizeSectionHeader(line: string, vocalDirection?: string): string | null {
+function normalizeSectionHeader(line: string, _vocalDirection?: string): string | null {
   const trimmed = line.trim();
   const bracketMatch = trimmed.match(/^\[([^\]]+)\]$/);
   if (!bracketMatch) return null;
   const tag = bracketMatch[1].trim().toLowerCase();
 
   if (/^(mukhda|sthayi|sthāyī|pallavi|chorus|refrain)\b/.test(tag)) return "[chorus]";
-  if (/^(antara|chaupai|doha|soratha|stotra|shloka|sloka|mantra|charanam|stanza|verse)\b/.test(tag)) {
-    if (vocalDirection?.toLowerCase() === "duet") return "[verse]";
-    return "[verse]";
-  }
-  if (/^(alap|alaap|intro|prelude|invocation)\b/.test(tag)) return "[intro]";
+  if (/^(antara|chaupai|doha|soratha|stotra|shloka|sloka|charanam|stanza|verse)\b/.test(tag)) return "[verse]";
+  if (/^(alap|alaap)\b/.test(tag)) return "[alaap]";
+  if (/^(chant|mantra)\b/.test(tag)) return "[chant]";
+  if (/^(intro|prelude|invocation)\b/.test(tag)) return "[intro]";
   if (/^(bridge|interlude)\b/.test(tag)) return "[bridge]";
   if (/^(outro|samapan|aarti_end|end)\b/.test(tag)) return "[outro]";
-  if (tag === "instrumental") return "[inst]";
+  if (tag === "instrumental" || tag === "inst") return "[inst]";
   return `[${tag}]`;
+}
+
+const DEVA_VOWELS: Record<string, string> = {
+  "\u0905": "a",
+  "\u0906": "aa",
+  "\u0907": "i",
+  "\u0908": "ee",
+  "\u0909": "u",
+  "\u090a": "oo",
+  "\u090b": "ri",
+  "\u090f": "e",
+  "\u0910": "ai",
+  "\u0913": "o",
+  "\u0914": "au",
+};
+
+const DEVA_MATRAS: Record<string, string> = {
+  "\u093e": "aa",
+  "\u093f": "i",
+  "\u0940": "ee",
+  "\u0941": "u",
+  "\u0942": "oo",
+  "\u0943": "ri",
+  "\u0947": "e",
+  "\u0948": "ai",
+  "\u094b": "o",
+  "\u094c": "au",
+};
+
+const DEVA_CONSONANTS: Record<string, string> = {
+  "\u0915": "k", "\u0916": "kh", "\u0917": "g", "\u0918": "gh", "\u0919": "ng",
+  "\u091a": "ch", "\u091b": "chh", "\u091c": "j", "\u091d": "jh", "\u091e": "ny",
+  "\u091f": "t", "\u0920": "th", "\u0921": "d", "\u0922": "dh", "\u0923": "n",
+  "\u0924": "t", "\u0925": "th", "\u0926": "d", "\u0927": "dh", "\u0928": "n",
+  "\u092a": "p", "\u092b": "ph", "\u092c": "b", "\u092d": "bh", "\u092e": "m",
+  "\u092f": "y", "\u0930": "r", "\u0932": "l", "\u0933": "l", "\u0935": "v",
+  "\u0936": "sh", "\u0937": "sh", "\u0938": "s", "\u0939": "h",
+  "\u0958": "q", "\u0959": "kh", "\u095a": "gh", "\u095b": "z",
+  "\u095c": "r", "\u095d": "rh", "\u095e": "f", "\u095f": "y",
+};
+
+const DEVOTIONAL_PHONETIC_LEXICON: Record<string, string> = {
+  "ॐ": "om",
+  "ओम": "om",
+  "श्री": "shri",
+  "श्रीगुरु": "shri guru",
+  "श्रीकृष्ण": "shri krishna",
+  "कृष्ण": "krishna",
+  "कृष्णा": "krishnaa",
+  "हृदय": "hriday",
+  "हृदि": "hridi",
+  "प्रभु": "prabhu",
+  "चरण": "charan",
+  "चरन": "charan",
+  "चरणों": "charanon",
+  "भक्ति": "bhakti",
+  "ज्ञान": "gyaan",
+  "ज्ञानप्रकाशं": "gyaana prakaasham",
+  "ज्योति": "jyoti",
+  "मंदिर": "mandir",
+  "मन्दिर": "mandir",
+  "में": "mein",
+  "मैं": "main",
+  "हैं": "hain",
+  "है": "hai",
+  "हूँ": "hoon",
+  "हुँ": "hun",
+  "नहीं": "nahin",
+  "शान्ति": "shaanti",
+  "शांति": "shaanti",
+  "शान्तिः": "shaantih",
+  "नमो": "namo",
+  "नित्यम्": "nityam",
+  "सत्यम्": "satyam",
+  "शिवम्": "shivam",
+  "शिव": "shiv",
+  "शिवः": "shivah",
+  "देवदेवाय": "devadevaay",
+  "शान्ताय": "shaantaay",
+  "प्रसन्नस्वरूपाय": "prasanna swaroopaay",
+  "दिव्याय": "divyaay",
+  "स्वामी": "swaami",
+  "जय": "jai",
+  "मन": "man",
+  "भव": "bhav",
+  "सागर": "saagar",
+  "जगाओ": "jagaao",
+  "गाओ": "gaao",
+  "लगाओ": "lagaao",
+  "जले": "jale",
+  "दिप": "deep",
+  "दीप": "deep",
+  "सदा": "sadaa",
+  "बरसाएँ": "barsaaen",
+  "जागे": "jaage",
+  "लागे": "laage",
+  "जाए": "jaaye",
+  "आँगन": "aangan",
+  "ऋषि": "rishi",
+};
+
+interface DevaSyllable {
+  onset: string;
+  isCluster: boolean;
+  vowel: string | null; // null = inherent schwa candidate
+  explicitHalant: boolean;
+  coda: string;
+}
+
+function mapConsonantCluster(cluster: string): string {
+  if (cluster === "क्ष") return "ksh";
+  if (cluster === "त्र") return "tr";
+  if (cluster === "ज्ञ") return "gy";
+  if (cluster === "श्र") return "shr";
+  if (cluster === "स्व") return "sw";
+  let out = "";
+  for (const ch of cluster) {
+    out += DEVA_CONSONANTS[ch] || "";
+  }
+  return out;
+}
+
+function transliterateDevaWord(word: string): string {
+  const exact = DEVOTIONAL_PHONETIC_LEXICON[word];
+  if (exact) return exact;
+
+  const chars = Array.from(word);
+  const syllables: DevaSyllable[] = [];
+  let i = 0;
+
+  while (i < chars.length) {
+    const ch = chars[i];
+    if (ch === "\u0950") {
+      syllables.push({ onset: "", isCluster: false, vowel: "om", explicitHalant: false, coda: "" });
+      i += 1;
+      continue;
+    }
+    if (ch === "\u093c") {
+      i += 1;
+      continue;
+    }
+
+    if (DEVA_VOWELS[ch]) {
+      let coda = "";
+      let j = i + 1;
+      while (j < chars.length && ["\u0901", "\u0902", "\u0903"].includes(chars[j])) {
+        if (chars[j] === "\u0901" || chars[j] === "\u0902") coda += "n";
+        else if (chars[j] === "\u0903") coda += "h";
+        j += 1;
+      }
+      syllables.push({ onset: "", isCluster: false, vowel: DEVA_VOWELS[ch], explicitHalant: false, coda });
+      i = j;
+      continue;
+    }
+
+    if (DEVA_CONSONANTS[ch]) {
+      let rawCluster = ch;
+      let consCount = 1;
+      let j = i + 1;
+      let explicitHalant = false;
+      // Combine Nukta if attached
+      if (j < chars.length && chars[j] === "\u093c") {
+        const comb = ch + chars[j];
+        if (DEVA_CONSONANTS[comb]) rawCluster = comb;
+        j += 1;
+      }
+      while (j + 1 < chars.length && chars[j] === "\u094d" && DEVA_CONSONANTS[chars[j + 1]]) {
+        rawCluster += chars[j + 1];
+        consCount += 1;
+        j += 2;
+        if (j < chars.length && chars[j] === "\u093c") j += 1;
+      }
+      if (j < chars.length && chars[j] === "\u094d") {
+        explicitHalant = true;
+        j += 1;
+      }
+      let vowel: string | null = null;
+      if (!explicitHalant && j < chars.length && DEVA_MATRAS[chars[j]]) {
+        vowel = DEVA_MATRAS[chars[j]];
+        j += 1;
+      }
+      let coda = "";
+      while (j < chars.length && ["\u0901", "\u0902", "\u0903"].includes(chars[j])) {
+        if (chars[j] === "\u0902") {
+          const nextC = chars[j + 1] || "";
+          if (!nextC && !vowel) {
+            coda += "m";
+          } else {
+            coda += ["\u092a", "\u092b", "\u092c", "\u092d", "\u092e"].includes(nextC) ? "m" : "n";
+          }
+        } else if (chars[j] === "\u0901") {
+          coda += "n";
+        } else if (chars[j] === "\u0903") {
+          coda += vowel ? "h" : "ah";
+        }
+        j += 1;
+      }
+      syllables.push({
+        onset: mapConsonantCluster(rawCluster),
+        isCluster: consCount > 1,
+        vowel,
+        explicitHalant,
+        coda,
+      });
+      i = j;
+      continue;
+    }
+
+    // Any non-Devanagari character kept cleanly
+    syllables.push({ onset: ch, isCluster: false, vowel: "", explicitHalant: true, coda: "" });
+    i += 1;
+  }
+
+  // Hindi schwa-deletion resolution on inherent 'a' syllables
+  const resolvedVowels: string[] = syllables.map((s) => (s.explicitHalant ? "" : s.vowel ?? "a"));
+  for (let idx = 0; idx < syllables.length; idx += 1) {
+    const s = syllables[idx];
+    if (s.explicitHalant || s.vowel !== null) continue;
+    const isLast = idx === syllables.length - 1;
+    const isFirst = idx === 0;
+
+    if (isLast) {
+      // Keep final -a on Sanskrit -am endings (e.g. shivam) or Sanskrit clusters ending with y/r/l/v/n (krishna, satya) or monosyllables
+      const keepFinalA = s.coda === "m" || (!s.coda && (s.isCluster || isFirst));
+      resolvedVowels[idx] = keepFinalA ? "a" : "";
+      continue;
+    }
+    if (isFirst) {
+      resolvedVowels[idx] = "a";
+      continue;
+    }
+    const prev = syllables[idx - 1];
+    const next = syllables[idx + 1];
+    const prevEndedCleanVowel = !prev.explicitHalant && !prev.coda && resolvedVowels[idx - 1] !== "";
+    const nextStartsSimpleAndHasVowel = !next.isCluster && next.vowel !== null && next.vowel !== "";
+    if (!s.isCluster && !s.coda && prevEndedCleanVowel && nextStartsSimpleAndHasVowel) {
+      resolvedVowels[idx] = "";
+    }
+  }
+
+  let roman = syllables
+    .map((s, idx) => `${s.onset}${resolvedVowels[idx]}${s.coda}`)
+    .join("");
+
+  // Word-final long vowel softening where sung more naturally in Hindustani prosody
+  roman = roman.replace(/ya$/i, "ya").replace(/ah$/i, "ah");
+  return roman;
+}
+
+export function toIndianPhoneticLyrics(rawLyrics: string): string {
+  const lines = String(rawLyrics || "").replace(/\r\n/g, "\n").split("\n");
+  const outLines: string[] = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      if (outLines.length > 0 && outLines[outLines.length - 1] !== "") outLines.push("");
+      continue;
+    }
+
+    const mappedTag = normalizeSectionHeader(trimmed);
+    if (mappedTag) {
+      outLines.push(mappedTag);
+      continue;
+    }
+
+    // Preserve any inline [bracket] tags on a lyric line while transliterating Devanagari segments
+    const converted = trimmed
+      .replace(/॥+/g, " ")
+      .replace(/[।|]+/g, ", ")
+      .replace(/(\[[^\]]+\])|([\u0900-\u097f]+)/g, (match, tag, devaWord) => {
+        if (tag) return normalizeSectionHeader(tag) || tag.toLowerCase();
+        if (devaWord) return transliterateDevaWord(devaWord);
+        return match;
+      })
+      .replace(/\s+,/g, ",")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+
+    if (converted) outLines.push(converted);
+  }
+
+  let joined = outLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!/^\[(chorus|verse|intro|bridge|alaap|chant|outro|inst)/i.test(joined)) {
+    joined = `[chorus]\n${joined}`;
+  }
+  if (!/\[outro\]\s*$/i.test(joined)) {
+    joined = `${joined}\n[outro]\n`;
+  } else if (!joined.endsWith("\n")) {
+    joined = `${joined}\n`;
+  }
+  return joined;
 }
 
 export function prepareDevotionalLyrics(rawLyrics: string, vocalDirection?: string): string {
@@ -279,7 +580,7 @@ export function prepareDevotionalLyrics(rawLyrics: string, vocalDirection?: stri
   }
 
   let result = normalizedLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-  if (!/^\[(chorus|verse|intro|bridge|outro|inst)/i.test(result)) {
+  if (!/^\[(chorus|verse|intro|bridge|alaap|chant|outro|inst)/i.test(result)) {
     result = `[chorus]\n${result}`;
   }
   if (!/\[outro\]\s*$/i.test(result)) {
@@ -297,63 +598,105 @@ function formatDiffRhythmLrc(preparedLyrics: string): string {
   return out;
 }
 
-function builtinPresetDescriptor(refSpec?: string): string {
-  const spec = (refSpec || "").trim().toLowerCase();
-  if (spec === "preset:male") {
-    return "deep resonant Hindustani male classical devotional singer, rich warm baritone, traditional temple bhajan singing";
+function resolveVocalPersona(vocalDirection?: string, refSpec?: string): "male" | "female" | "chorus" | "chant" | "duet" | "instrumental" {
+  const dir = (vocalDirection || "").toLowerCase();
+  const ref = (refSpec || "").toLowerCase();
+  if (dir.includes("instrumental")) return "instrumental";
+  if (ref === "preset:chant" || dir.includes("chant") || dir.includes("mantra")) return "chant";
+  if (ref === "preset:chorus" || dir.includes("chorus") || dir.includes("kirtan")) return "chorus";
+  if (ref === "preset:duet" || dir.includes("duet") || dir.includes("jugalbandi")) return "duet";
+  if (ref === "preset:female" || dir.includes("female")) return "female";
+  return "male";
+}
+
+function builtinPresetDescriptor(refSpec?: string, vocalDirection?: string): string {
+  const persona = resolveVocalPersona(vocalDirection, refSpec);
+  if (persona === "instrumental") return "Instrumental only, bansuri flute, sitar, tanpura, tabla, no vocals";
+  if (persona === "female") {
+    return "warm Indian female playback singer, melodious classical bhajan sur, crystal clear high-register Hindi and Sanskrit diction";
   }
-  if (spec === "preset:female") {
-    return "melodious soulful Indian female classical devotional vocalist, crystal clear high-register sur, temple bhajan singing";
+  if (persona === "chorus") {
+    return "traditional Indian temple kirtan chorus, uplifting congregational bhajan singing, harmonious devotional group vocals";
   }
-  if (spec === "preset:duet") {
-    return "authentic Indian devotional kirtan duet with alternating warm male and sweet female classical vocals in call-and-response harmony";
+  if (persona === "chant") {
+    return "deep meditative Vedic chanting, resonant Indian male baritone mantra recitation, sacred temple acoustics";
   }
-  return "";
+  if (persona === "duet") {
+    return "authentic Indian devotional kirtan duet with alternating warm Indian male and sweet female playback singers in call-and-response harmony";
+  }
+  return "warm Indian male playback singer, deep resonant Hindustani classical devotional baritone, expressive temple bhajan singing";
 }
 
 function composeDevotionalStylePrompt(opts: {
   caption: string;
   vocalStyle?: string;
   musicStyle?: string;
+  languageCode: string;
   languageLabel: string;
   vocalDirection?: string;
   refSpec?: string;
-}): string {
+}): { v15StylePrompt: string; v1StylePrompt: string; negativePrompt: string } {
   const captionClean = opts.caption.trim();
   const baseLower = captionClean.toLowerCase();
-  const parts: string[] = [captionClean];
-
   const musicClean = (opts.musicStyle || "").trim();
+  const persona = resolveVocalPersona(opts.vocalDirection || opts.vocalStyle, opts.refSpec);
+  const isHindiOrDevotional =
+    opts.languageCode === "hi" ||
+    opts.languageCode === "sa" ||
+    /devotional|bhajan|kirtan|aarti|mantra|stotra|sanatan/i.test(`${captionClean} ${musicClean}`);
+
+  // Build ACE-Step v1.5 prompt with locked Indian classical vocal tags first
+  const v15Parts: string[] = [];
+  if (isHindiOrDevotional && persona !== "instrumental") {
+    const singerTag =
+      persona === "female"
+        ? "warm Indian female playback singer"
+        : persona === "chorus"
+          ? "traditional Indian temple kirtan chorus"
+          : persona === "chant"
+            ? "deep meditative Indian Vedic chanter"
+            : persona === "duet"
+              ? "warm Indian male and female playback singers"
+              : "warm Indian male playback singer";
+    v15Parts.push(
+      `authentic Indian Hindi devotional vocals, clear Indian classical pronunciation, expressive bhajan singing, ${singerTag}, bansuri, tabla, tanpura, harmonium`,
+    );
+  }
+  v15Parts.push(captionClean);
   if (musicClean && !baseLower.includes(musicClean.toLowerCase())) {
-    parts.push(musicClean);
+    v15Parts.push(musicClean);
+  }
+  const presetTag = builtinPresetDescriptor(opts.refSpec, opts.vocalDirection || opts.vocalStyle);
+  if (presetTag && !v15Parts.join(", ").toLowerCase().includes(presetTag.toLowerCase())) {
+    v15Parts.push(presetTag);
+  }
+  if (!v15Parts.join(", ").toLowerCase().includes(opts.languageLabel.toLowerCase())) {
+    v15Parts.push(`${opts.languageLabel} devotional song`);
   }
 
-  const presetTag = builtinPresetDescriptor(opts.refSpec);
-  if (presetTag) {
-    parts.push(presetTag);
-  } else {
-    const vocalClean = (opts.vocalStyle || "").trim();
-    if (vocalClean && !baseLower.includes(vocalClean.toLowerCase())) {
-      parts.push(vocalClean === "Instrumental only" ? vocalClean : `${vocalClean} Indian devotional vocals`);
-    }
+  // Build clean v1 fallback prompt for Sukhjitraja/ACE-Step without English negative phrases
+  const v1Parts: string[] = [captionClean];
+  if (musicClean && !baseLower.includes(musicClean.toLowerCase())) {
+    v1Parts.push(musicClean);
+  }
+  if (presetTag) v1Parts.push(presetTag);
+  if (!v1Parts.join(", ").toLowerCase().includes("harmonium")) {
+    v1Parts.push(HINDI_V1_CLASSICAL_TAGS);
+  }
+  if (!v1Parts.join(", ").toLowerCase().includes(opts.languageLabel.toLowerCase())) {
+    v1Parts.push(`${opts.languageLabel} devotional song`);
   }
 
-  const combinedLower = parts.join(", ").toLowerCase();
-  const hasIndianAnchor =
-    combinedLower.includes("hindustani classical bhajan") &&
-    combinedLower.includes("tabla") &&
-    combinedLower.includes("tanpura") &&
-    combinedLower.includes("bansuri") &&
-    combinedLower.includes("harmonium");
-  if (!hasIndianAnchor) {
-    parts.push(HINDI_CLASSICAL_SINGING_TAGS);
-  }
+  const negativePrompt =
+    persona === "instrumental"
+      ? "vocals, singing, speech, spoken word, robotic"
+      : ACESTEP_NEGATIVE_ACCENT_CUES;
 
-  if (!combinedLower.includes(opts.languageLabel.toLowerCase())) {
-    parts.push(`${opts.languageLabel} devotional song`);
-  }
-
-  return parts.filter(Boolean).join(", ");
+  return {
+    v15StylePrompt: Array.from(new Set(v15Parts.filter(Boolean))).join(", "),
+    v1StylePrompt: Array.from(new Set(v1Parts.filter(Boolean))).join(", "),
+    negativePrompt,
+  };
 }
 
 function resolveDurationSeconds(raw: unknown, lyrics: string): number {
@@ -439,7 +782,15 @@ async function resolveReferenceAudioBytes(
   refSpec?: string,
 ): Promise<ResolvedRefAudio | null> {
   const spec = (refSpec || "").trim();
-  if (!spec || spec === "none" || spec === "preset:male" || spec === "preset:female" || spec === "preset:duet") {
+  if (
+    !spec ||
+    spec === "none" ||
+    spec === "preset:male" ||
+    spec === "preset:female" ||
+    spec === "preset:chorus" ||
+    spec === "preset:chant" ||
+    spec === "preset:duet"
+  ) {
     return null;
   }
 
@@ -541,7 +892,10 @@ function buildGradioFileData(
 function buildSpacePayload(opts: {
   spaceId: string;
   stylePrompt: string;
+  v1StylePrompt?: string;
+  negativePrompt?: string;
   lyrics: string;
+  phoneticLyrics?: string;
   durationSeconds: number;
   languageCode: string;
   model: string;
@@ -550,27 +904,29 @@ function buildSpacePayload(opts: {
   refFileData: GradioFileData | null;
 }): { apiName: string; data: unknown[] } {
   const sp = opts.spaceId.toLowerCase();
+  const phoneticLyrics = opts.phoneticLyrics || toIndianPhoneticLyrics(opts.lyrics);
+  const negPrompt = (opts.negativePrompt || ACESTEP_NEGATIVE_ACCENT_CUES).trim();
 
   // Primary: kansasfan/ACE-Step-v1.5 (/generation_wrapper, 49 positional params)
+  // Receives Clean Phonetic Roman Hindi lyrics + tuned guidance/LM CFG + negative accent cues
   if (sp.includes("kansasfan/ace-step-v1.5")) {
     const hasRef = Boolean(opts.refFileData);
     const v15Model = opts.model === "acestep-v15-turbo" ? "acestep-v15-turbo" : "acestep-v15-xl-turbo";
     const fmt = opts.audioFormat === "flac" ? "flac" : "mp3";
-    // kansasfan hosts turbo weights with DiT Inference Steps slider bounded to [1, 20]
     const steps = 18;
     const data: unknown[] = [
       v15Model, // [0] selected_model
       hasRef ? "cover" : "custom", // [1] generation_mode
       null, // [2] simple_query_input
       opts.languageCode, // [3] simple_vocal_language
-      opts.stylePrompt, // [4] Prompt
-      opts.lyrics, // [5] Lyrics
+      opts.stylePrompt, // [4] Prompt (with authentic Indian classical vocal lock)
+      phoneticLyrics, // [5] Lyrics (Phonetic Roman Hindi + preserved structure tags)
       null, // [6] parameter_112
       "", // [7] Key Signature
       "", // [8] Time Signature
       opts.languageCode, // [9] Vocal Language ('hi' | 'sa' | 'en')
       steps, // [10] DiT Inference Steps
-      5.5, // [11] Guidance Scale
+      7.5, // [11] Guidance Scale (tuned higher for crisp Hindi syllable articulation)
       false, // [12] Random Seed
       String(opts.seed), // [13] Seed
       opts.refFileData, // [14] Reference Audio (optional)
@@ -590,12 +946,12 @@ function buildSpacePayload(opts: {
       "ode", // [28] Inference Method
       "", // [29] Custom Timesteps
       fmt, // [30] Audio Format ('mp3' | 'flac')
-      0.85, // [31] LM Temperature
+      0.72, // [31] LM Temperature (lowered for steadier Indian vocal pitch & diction)
       true, // [32] Thinking
-      2.0, // [33] LM CFG Scale
+      2.4, // [33] LM CFG Scale (tuned to anchor Hindi/bhajan melody & lyrics)
       0, // [34] LM Top-K
       0.9, // [35] LM Top-P
-      "NO USER INPUT", // [36] LM Negative Prompt
+      negPrompt, // [36] LM Negative Prompt (western/american accent suppression)
       true, // [37] parameter_160
       true, // [38] parameter_161
       true, // [39] parameter_162
@@ -618,13 +974,15 @@ function buildSpacePayload(opts: {
       apiName: "song",
       data: [
         opts.stylePrompt,
-        opts.lyrics,
+        phoneticLyrics,
         opts.durationSeconds,
         opts.seed,
         JSON.stringify({
           vocal_language: opts.languageCode,
-          guidance_scale: 5.5,
+          guidance_scale: 7.5,
+          lyric_strength: 1.35,
           infer_step: 36,
+          negative_prompt: negPrompt,
           seed: opts.seed,
         }),
       ],
@@ -637,7 +995,7 @@ function buildSpacePayload(opts: {
     return {
       apiName: "infer_music",
       data: [
-        formatDiffRhythmLrc(opts.lyrics),
+        formatDiffRhythmLrc(phoneticLyrics),
         opts.refFileData,
         opts.stylePrompt,
         opts.seed,
@@ -650,31 +1008,31 @@ function buildSpacePayload(opts: {
     };
   }
 
-  // Primary / Hindustani Classical Singing + Cover: Sukhjitraja/ACE-Step (/__call__, 22 positional params)
-  // Pass native normalized Devanagari directly for accurate Hindi & Sanskrit pronunciation
+  // Fallback v1 / Cover: Sukhjitraja/ACE-Step (/__call__, 22 positional params)
+  // Uses native normalized Devanagari + pure Indian classical tags (preserving v1 pronunciation clarity)
   const lyricsWithOutro = opts.lyrics.endsWith("\n") ? opts.lyrics : `${opts.lyrics}\n`;
   const hasRef = Boolean(opts.refFileData);
   return {
     apiName: "__call__",
     data: [
       opts.durationSeconds, // [0] audio_duration
-      opts.stylePrompt, // [1] prompt
+      opts.v1StylePrompt || opts.stylePrompt, // [1] prompt
       lyricsWithOutro, // [2] lyrics
-      32, // [3] infer_step (32-45 range)
-      5.5, // [4] guidance_scale
+      36, // [3] infer_step
+      6.5, // [4] guidance_scale
       "euler", // [5] scheduler_type
       "apg", // [6] cfg_type
       10.0, // [7] omega_scale
       String(opts.seed), // [8] manual_seeds
       0.5, // [9] guidance_interval
       0.0, // [10] guidance_interval_decay
-      3.0, // [11] min_guidance_scale
+      3.5, // [11] min_guidance_scale
       true, // [12] use_erg_tag
       false, // [13] use_erg_lyric
       true, // [14] use_erg_diffusion
       "", // [15] oss_steps
       0.0, // [16] guidance_scale_text
-      0.0, // [17] guidance_scale_lyric
+      1.35, // [17] guidance_scale_lyric
       hasRef, // [18] audio2audio_enable
       hasRef ? 0.55 : 0.5, // [19] ref_audio_strength
       opts.refFileData, // [20] ref_audio_input
@@ -731,7 +1089,10 @@ async function submitChunkToCandidateSpaces(opts: {
           const built = buildSpacePayload({
             spaceId: cand,
             stylePrompt: opts.job.style_prompt,
+            v1StylePrompt: opts.job.v1_style_prompt,
+            negativePrompt: opts.job.negative_prompt,
             lyrics: opts.chunk.lyrics,
+            phoneticLyrics: opts.chunk.phonetic_lyrics,
             durationSeconds: opts.chunk.duration_seconds,
             languageCode: opts.job.language,
             model: opts.job.model,
@@ -1235,10 +1596,12 @@ export async function handleSongsRoutes(
     const refSpecRaw = body.ref_audio ? String(body.ref_audio).trim() : "";
 
     const normalizedLyrics = prepareDevotionalLyrics(rawLyrics, vocalDirection);
-    const stylePrompt = composeDevotionalStylePrompt({
+    const phoneticLyrics = toIndianPhoneticLyrics(rawLyrics);
+    const { v15StylePrompt: stylePrompt, v1StylePrompt, negativePrompt } = composeDevotionalStylePrompt({
       caption,
       vocalStyle: body.vocal_style ? String(body.vocal_style) : undefined,
       musicStyle: body.music_style ? String(body.music_style) : undefined,
+      languageCode,
       languageLabel,
       vocalDirection,
       refSpec: refSpecRaw,
@@ -1257,9 +1620,12 @@ export async function handleSongsRoutes(
         },
         body: JSON.stringify({
           prompt: stylePrompt,
-          lyrics: normalizedLyrics,
+          lyrics: phoneticLyrics,
+          negative_prompt: negativePrompt,
           thinking: true,
           vocal_language: languageCode,
+          guidance_scale: 7.5,
+          lyric_strength: 1.35,
           audio_format: requestedFormat,
           audio_duration: durationSeconds,
           batch_size: 1,
@@ -1272,7 +1638,13 @@ export async function handleSongsRoutes(
       const taskId = payload.data?.task_id;
       if (!taskId) throw new HttpError(502, "ACE-Step returned no task ID.");
       return jsonResponse(
-        { job_id: String(taskId), status: "queued", queue_position: payload.data?.queue_position, provider: "ACE-Step 1.5" },
+        {
+          job_id: String(taskId),
+          status: "queued",
+          queue_position: payload.data?.queue_position,
+          provider: "ACE-Step 1.5",
+          phonetic_lyrics: phoneticLyrics,
+        },
         202,
         request,
         env,
@@ -1292,11 +1664,13 @@ export async function handleSongsRoutes(
 
     const refAudio = await resolveReferenceAudioBytes(env, persistedRefSpec);
     const splitParts = splitLyricsIntoChunks(normalizedLyrics, durationSeconds);
+    const phoneticParts = splitLyricsIntoChunks(phoneticLyrics, durationSeconds);
     const effectiveFormat = splitParts.length > 1 ? "mp3" : requestedFormat;
-    const candidateSpaces = getCandidateSpaces(env, engine, Boolean(refAudio) || splitParts.length > 1);
+    const candidateSpaces = getCandidateSpaces(env, engine, Boolean(refAudio));
     const chunkStates: SongChunkState[] = splitParts.map((part, idx) => ({
       part: idx + 1,
       lyrics: part.lyrics,
+      phonetic_lyrics: phoneticParts[idx]?.lyrics || toIndianPhoneticLyrics(part.lyrics),
       duration_seconds: part.duration_seconds,
       status: "pending",
       candidate_index: 0,
@@ -1309,9 +1683,13 @@ export async function handleSongsRoutes(
       engine,
       model,
       language: languageCode,
+      vocal_direction: vocalDirection,
       audio_format: effectiveFormat,
       style_prompt: stylePrompt,
+      v1_style_prompt: v1StylePrompt,
+      negative_prompt: negativePrompt,
       normalized_lyrics: normalizedLyrics,
+      phonetic_lyrics: phoneticLyrics,
       seed,
       ref_audio_spec: persistedRefSpec,
       total_parts: chunkStates.length,
@@ -1349,7 +1727,9 @@ export async function handleSongsRoutes(
         progress_message: job.progress_message,
         duration_seconds: durationSeconds,
         style_prompt: stylePrompt,
+        negative_prompt: negativePrompt,
         normalized_lyrics: normalizedLyrics,
+        phonetic_lyrics: phoneticLyrics,
         ...(job.error ? { error: job.error } : {}),
       },
       202,
