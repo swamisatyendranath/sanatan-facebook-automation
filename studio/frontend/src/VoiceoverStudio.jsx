@@ -37,6 +37,90 @@ import {
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
+const VOICE_MEDIA_DB = "sanatan-studio-media";
+const VOICE_MEDIA_DB_VERSION = 6;
+const VOICE_MEDIA_STORE = "voiceovers";
+const VOICE_KEYS = {
+  tts: "__voice_studio_tts",
+  cloneAudio: "__voice_studio_clone",
+  extracted: "__voice_studio_extracted",
+  sample: "__voice_studio_sample",
+};
+
+function openVoiceMediaDB() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(VOICE_MEDIA_DB, VOICE_MEDIA_DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains("scene-images")) db.createObjectStore("scene-images", { keyPath: "key" });
+      if (!db.objectStoreNames.contains(VOICE_MEDIA_STORE)) db.createObjectStore(VOICE_MEDIA_STORE, { keyPath: "projectId" });
+      if (!db.objectStoreNames.contains("scene-audio")) db.createObjectStore("scene-audio", { keyPath: "key" });
+      if (!db.objectStoreNames.contains("scene-videos")) db.createObjectStore("scene-videos", { keyPath: "key" });
+      if (!db.objectStoreNames.contains("sound-effects")) db.createObjectStore("sound-effects", { keyPath: "projectId" });
+      if (!db.objectStoreNames.contains("sound-library")) db.createObjectStore("sound-library", { keyPath: "id" });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function saveVoiceMediaRecord(key, payload) {
+  let db;
+  try {
+    db = await openVoiceMediaDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(VOICE_MEDIA_STORE, "readwrite");
+      tx.objectStore(VOICE_MEDIA_STORE).put({ projectId: key, ...payload });
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore IndexedDB quota or private-browsing failures silently.
+  } finally {
+    db?.close();
+  }
+}
+
+async function loadVoiceMediaRecord(key) {
+  let db;
+  try {
+    db = await openVoiceMediaDB();
+    return await new Promise((resolve, reject) => {
+      const req = db.transaction(VOICE_MEDIA_STORE, "readonly").objectStore(VOICE_MEDIA_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+async function deleteVoiceMediaRecord(key) {
+  let db;
+  try {
+    db = await openVoiceMediaDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(VOICE_MEDIA_STORE, "readwrite");
+      tx.objectStore(VOICE_MEDIA_STORE).delete(key);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore cleanup errors.
+  } finally {
+    db?.close();
+  }
+}
+
+function base64ToBlob(base64Data, mimeType = "audio/wav") {
+  const binary = atob(base64Data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mimeType });
+}
+
 const voices = [
   ["Zephyr", "Bright · clear"], ["Puck", "Upbeat · lively"], ["Charon", "Informative · deep"], ["Kore", "Firm · confident"],
   ["Fenrir", "Excitable · energetic"], ["Leda", "Youthful · warm"], ["Orus", "Firm · steady"], ["Aoede", "Breezy · expressive"],
@@ -128,6 +212,9 @@ export default function VoiceoverStudio({ initialSection = "" }) {
   const [extractedUrl, setExtractedUrl] = useState("");
   const [extractedFileName, setExtractedFileName] = useState("");
   const [mp3EncodeBusy, setMp3EncodeBusy] = useState(false);
+  const [ttsOutputMeta, setTtsOutputMeta] = useState(null);
+  const [cloneOutputMeta, setCloneOutputMeta] = useState(null);
+  const [extractedMeta, setExtractedMeta] = useState(null);
   const extractedUrlRef = useRef("");
 
   function updateExtractedObjectUrl(nextUrl) {
@@ -152,14 +239,90 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     return undefined;
   }, [initialSection]);
 
-  useEffect(() => () => {
-    if (extractedUrlRef.current && extractedUrlRef.current.startsWith("blob:")) {
-      try {
-        URL.revokeObjectURL(extractedUrlRef.current);
-      } catch {
-        // Ignore unmount cleanup errors.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [ttsRec, cloneRec, extractedRec, sampleRec] = await Promise.all([
+        loadVoiceMediaRecord(VOICE_KEYS.tts),
+        loadVoiceMediaRecord(VOICE_KEYS.cloneAudio),
+        loadVoiceMediaRecord(VOICE_KEYS.extracted),
+        loadVoiceMediaRecord(VOICE_KEYS.sample),
+      ]);
+      if (!active) return;
+
+      if (ttsRec?.dataUrl) {
+        setAudioUrl(ttsRec.dataUrl);
+        setTtsOutputMeta({
+          fileName: ttsRec.fileName || "voiceover.wav",
+          provider: ttsRec.provider || "Gemini TTS",
+          voiceName: ttsRec.voiceName || "",
+          updatedAt: ttsRec.updatedAt || "",
+          restored: true,
+        });
       }
-    }
+
+      if (cloneRec?.audioBase64) {
+        try {
+          const mime = cloneRec.mimeType || "audio/wav";
+          const blob = base64ToBlob(cloneRec.audioBase64, mime);
+          setCloneAudioBase64(cloneRec.audioBase64);
+          setCloneAudioMime(mime);
+          updateCloneAudioObjectUrl(URL.createObjectURL(blob));
+          setCloneOutputMeta({
+            fileName: cloneRec.fileName || "cloned_voice.wav",
+            provider: cloneRec.provider || "Voice Clone Studio",
+            voiceName: cloneRec.voiceName || "",
+            updatedAt: cloneRec.updatedAt || "",
+            restored: true,
+          });
+        } catch {
+          // Ignore malformed cached audio.
+        }
+      }
+
+      if (extractedRec?.wavBlob) {
+        try {
+          setExtractedWavBlob(extractedRec.wavBlob);
+          setExtractedMp3Blob(extractedRec.mp3Blob || null);
+          setExtractedWavName(extractedRec.wavFileName || "");
+          setExtractedMp3Name(extractedRec.mp3FileName || "");
+          setExtractedFileName(extractedRec.displayFileName || extractedRec.mp3FileName || extractedRec.wavFileName || "Extracted audio preview");
+          updateExtractedObjectUrl(URL.createObjectURL(extractedRec.wavBlob));
+          setExtractedMeta({
+            sourceFileName: extractedRec.sourceFileName || "",
+            wavFileName: extractedRec.wavFileName || "",
+            mp3FileName: extractedRec.mp3FileName || "",
+            updatedAt: extractedRec.updatedAt || "",
+            restored: true,
+          });
+        } catch {
+          // Ignore invalid cached blob.
+        }
+      }
+
+      if (sampleRec?.blob) {
+        try {
+          const restoredFile = new File([sampleRec.blob], sampleRec.fileName || "voice_sample.wav", {
+            type: sampleRec.mimeType || sampleRec.blob.type || "audio/wav",
+          });
+          setCloneFile(restoredFile);
+          if (sampleRec.voiceName) setCloneVoiceName(sampleRec.voiceName);
+        } catch {
+          // Ignore File construction errors on restricted browsers.
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+      if (extractedUrlRef.current && extractedUrlRef.current.startsWith("blob:")) {
+        try {
+          URL.revokeObjectURL(extractedUrlRef.current);
+        } catch {
+          // Ignore unmount cleanup errors.
+        }
+      }
+    };
   }, []);
 
   async function handleExtractAudio(event, fileOverride = null) {
@@ -176,18 +339,38 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     setExtractedWavName("");
     setExtractedMp3Name("");
     setExtractedFileName("");
+    setExtractedMeta(null);
     try {
       const result = await extractAudioBlobsFromFile(targetFile, status => setExtractStatusText(status));
+      const displayName = result.mp3Blob ? result.mp3FileName : result.wavFileName;
+      const nowIso = new Date().toISOString();
       setExtractedWavBlob(result.wavBlob);
       setExtractedMp3Blob(result.mp3Blob);
       setExtractedWavName(result.wavFileName);
       setExtractedMp3Name(result.mp3FileName);
-      setExtractedFileName(result.mp3Blob ? result.mp3FileName : result.wavFileName);
+      setExtractedFileName(displayName);
       updateExtractedObjectUrl(URL.createObjectURL(result.wavBlob));
+      setExtractedMeta({
+        sourceFileName: targetFile.name,
+        wavFileName: result.wavFileName,
+        mp3FileName: result.mp3FileName,
+        updatedAt: nowIso,
+        restored: false,
+      });
+      await saveVoiceMediaRecord(VOICE_KEYS.extracted, {
+        sourceFileName: targetFile.name,
+        wavBlob: result.wavBlob,
+        mp3Blob: result.mp3Blob || null,
+        wavFileName: result.wavFileName,
+        mp3FileName: result.mp3FileName,
+        displayFileName: displayName,
+        sizeBytes: targetFile.size,
+        updatedAt: nowIso,
+      });
       if (result.mp3Blob) {
-        setExtractMessage(`Ready! MP3 (192 kbps) & WAV (16-bit PCM) extracted (${result.mp3FileName}).`);
+        setExtractMessage(`Ready! MP3 (192 kbps) & WAV (16-bit PCM) extracted & cached locally (${result.mp3FileName}). Download MP3 or WAV to keep permanently.`);
       } else {
-        setExtractMessage(`WAV audio extracted (${result.wavFileName}). ${result.mp3Error || "Tap Download MP3 to retry MP3 encoding."}`);
+        setExtractMessage(`WAV audio extracted & cached locally (${result.wavFileName}). ${result.mp3Error || "Tap Download MP3 to retry MP3 encoding."}`);
       }
     } catch (err) {
       setExtractError(err?.message || "Could not extract audio from this media file.");
@@ -237,6 +420,17 @@ export default function VoiceoverStudio({ initialSection = "" }) {
         setExtractStatusText("Encoding 192 kbps MP3…");
         mp3 = await encodeWavBlobToMp3(extractedWavBlob, status => setExtractStatusText(status));
         setExtractedMp3Blob(mp3);
+        if (mp3) {
+          saveVoiceMediaRecord(VOICE_KEYS.extracted, {
+            sourceFileName: extractVideoFile?.name || extractedMeta?.sourceFileName || "",
+            wavBlob: extractedWavBlob,
+            mp3Blob: mp3,
+            wavFileName: extractedWavName,
+            mp3FileName: extractedMp3Name,
+            displayFileName: extractedMp3Name || extractedFileName,
+            updatedAt: new Date().toISOString(),
+          });
+        }
       }
       if (!mp3) throw new Error("MP3 audio could not be encoded in this browser session.");
       const targetName = extractedMp3Name || buildExtractedFileNames(extractVideoFile?.name || "extracted_audio").mp3FileName;
@@ -263,15 +457,62 @@ export default function VoiceoverStudio({ initialSection = "" }) {
       : (extractedMp3Name || buildExtractedFileNames(extractVideoFile?.name || "VoiceRef").mp3FileName);
     const mime = chosenBlob.type || (isWav ? "audio/wav" : "audio/mpeg");
     const refFile = new File([chosenBlob], targetName, { type: mime });
+    const cleanTitle = (extractVideoFile?.name || extractedMeta?.sourceFileName || targetName).replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 64);
+    const nextVoiceName = (cloneVoiceName && cloneVoiceName !== "My Sanatan Voice") ? cloneVoiceName : (cleanTitle || "Extracted Voice");
     setCloneFile(refFile);
-    setCloneVoiceName(curr => {
-      if (curr && curr !== "My Sanatan Voice") return curr;
-      const cleanTitle = (extractVideoFile?.name || targetName).replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 64);
-      return cleanTitle || "Extracted Voice";
+    setCloneVoiceName(nextVoiceName);
+    saveVoiceMediaRecord(VOICE_KEYS.sample, {
+      fileName: targetName,
+      mimeType: mime,
+      sizeBytes: chosenBlob.size,
+      blob: chosenBlob,
+      voiceName: nextVoiceName,
+      updatedAt: new Date().toISOString(),
     });
     setCloneError("");
-    setCloneMessage(`Loaded "${targetName}" into My Clones reference sample! Enter your Hindi script below and tap Clone & generate.`);
+    setCloneMessage(`Loaded "${targetName}" into My Clones reference sample (persisted across reloads)! Download anytime or tap Clone & generate.`);
     document.getElementById("clone-upload-section")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  async function downloadCloneSampleFile() {
+    if (!cloneFile) return;
+    try {
+      await exportMediaFile({
+        blob: cloneFile,
+        fileName: cloneFile.name || "voice_sample.wav",
+        title: cloneVoiceName || cloneFile.name || "Voice Sample",
+        apiBase: API,
+      });
+    } catch (err) {
+      setCloneError(err?.message || "Could not download voice sample.");
+    }
+  }
+
+  async function clearExtractedAudio() {
+    updateExtractedObjectUrl("");
+    setExtractedWavBlob(null);
+    setExtractedMp3Blob(null);
+    setExtractedWavName("");
+    setExtractedMp3Name("");
+    setExtractedFileName("");
+    setExtractedMeta(null);
+    setExtractMessage("");
+    setExtractError("");
+    await deleteVoiceMediaRecord(VOICE_KEYS.extracted);
+  }
+
+  async function clearTtsAudio() {
+    setAudioUrl("");
+    setTtsOutputMeta(null);
+    setMessage("");
+    await deleteVoiceMediaRecord(VOICE_KEYS.tts);
+  }
+
+  async function clearCloneAudio() {
+    updateCloneAudioObjectUrl("");
+    setCloneAudioBase64("");
+    setCloneOutputMeta(null);
+    await deleteVoiceMediaRecord(VOICE_KEYS.cloneAudio);
   }
 
   function buildVoiceFileName(presetId, fallbackPrefix, fallbackSlug, ext = "wav") {
@@ -716,12 +957,19 @@ export default function VoiceoverStudio({ initialSection = "" }) {
           if (!cloneResponse.ok) throw new Error(cloneData.detail || "Voice clone creation failed.");
           voiceId = cloneData.voice?.id;
           if (!voiceId) throw new Error("Voice provider did not return a voice ID.");
-          const newVoice = { id: voiceId, name: cloneData.voice.name || cloneVoiceName.trim() || "My Sanatan Voice", age_category: "custom" };
+          const newVoice = {
+            id: voiceId,
+            name: cloneData.voice.name || cloneVoiceName.trim() || "My Sanatan Voice",
+            age_category: "custom",
+            created_at: cloneData.voice.created_at || new Date().toISOString(),
+            sample_name: cloneData.voice.sample_name || cloneFile.name || "",
+          };
           setCloneVoices(current => [...current.filter(item => item.id !== voiceId), newVoice]);
           setCloneVoiceId(voiceId);
           setCloneVoiceName(newVoice.name);
           setCloneFile(null);
-          setCloneMessage("New voice saved separately. Your previous voice clones are सुरक्षित (saved). Generating narration…");
+          deleteVoiceMediaRecord(VOICE_KEYS.sample);
+          setCloneMessage("New voice profile saved to Studio KV (`voiceclone:profiles`). Generating narration…");
         }
       }
 
@@ -746,16 +994,39 @@ export default function VoiceoverStudio({ initialSection = "" }) {
       if (!speechResponse.ok) throw new Error(speechData.detail || "Cloned voice narration failed.");
       if (!speechData.audio_data) throw new Error("Voice provider returned no audio data.");
 
-      const binary = atob(speechData.audio_data);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       const mimeType = speechData.mime_type || "audio/wav";
-      const audioBlob = new Blob([bytes], { type: mimeType });
+      const audioBlob = base64ToBlob(speechData.audio_data, mimeType);
+      const ext = mimeType.includes("mpeg") ? "mp3" : mimeType.includes("ogg") ? "ogg" : "wav";
+      const targetFileName = buildVoiceFileName(
+        voiceId,
+        "VoiceClone",
+        cloneVoiceName || cloneText.slice(0, 48) || "Narration",
+        ext,
+      );
+      const nowIso = new Date().toISOString();
+      const providerLabel = speechData.provider || "Voice Clone Studio";
       setCloneAudioBase64(speechData.audio_data);
       setCloneAudioMime(mimeType);
       updateCloneAudioObjectUrl(URL.createObjectURL(audioBlob));
+      setCloneOutputMeta({
+        fileName: targetFileName,
+        provider: providerLabel,
+        voiceName: cloneVoiceName || voiceId,
+        updatedAt: nowIso,
+        restored: false,
+      });
+      await saveVoiceMediaRecord(VOICE_KEYS.cloneAudio, {
+        audioBase64: speechData.audio_data,
+        mimeType,
+        fileName: targetFileName,
+        voiceId,
+        voiceName: cloneVoiceName || voiceId,
+        provider: providerLabel,
+        textSnippet: cloneText.trim().slice(0, 80),
+        updatedAt: nowIso,
+      });
       setCloneMessage(
-        `Narration ready via ${speechData.provider || "Voice Clone Studio"}. `
+        `Narration ready via ${providerLabel} (cached locally across reloads). Download now to keep permanently! `
         + (speechData.toddler_articulation ? "Toddler Articulation & natural breath pauses applied without pitch-shift distortion. " : "")
         + (speechData.pronunciation_rules_applied ? `${speechData.pronunciation_rules_applied} pronunciation rule(s) applied.` : "")
       );
@@ -771,7 +1042,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     try {
       const extension = cloneAudioMime.includes("mpeg") ? "mp3" : cloneAudioMime.includes("ogg") ? "ogg" : "wav";
       const activePreset = cloneVoiceId || selectedCuratedPresetId;
-      const fileName = buildVoiceFileName(
+      const fileName = cloneOutputMeta?.fileName || buildVoiceFileName(
         activePreset,
         "VoiceClone",
         cloneVoiceName || cloneText.slice(0, 48) || "Narration",
@@ -857,12 +1128,52 @@ export default function VoiceoverStudio({ initialSection = "" }) {
       });
       const data = await safeParseJson(response);
       if (!response.ok) throw new Error(data.detail || "Voice generation failed.");
-      setAudioUrl("data:" + data.mime_type + ";base64," + data.audio_data);
-      setMessage(`Voice-over ready. Provider: ${data.provider || "Gemini TTS"}.`);
+      const dataUrl = "data:" + (data.mime_type || "audio/wav") + ";base64," + data.audio_data;
+      const targetFileName = buildVoiceFileName(
+        selectedCuratedPresetId,
+        "Voiceover",
+        `${voice}_${textValue.slice(0, 32) || language}`,
+        "wav",
+      );
+      const nowIso = new Date().toISOString();
+      const providerLabel = data.provider || "Gemini TTS";
+      const resolvedVoice = selectedCuratedPresetId ? data.voice || selectedCuratedPresetId : voice;
+      setAudioUrl(dataUrl);
+      setTtsOutputMeta({
+        fileName: targetFileName,
+        provider: providerLabel,
+        voiceName: resolvedVoice,
+        updatedAt: nowIso,
+        restored: false,
+      });
+      await saveVoiceMediaRecord(VOICE_KEYS.tts, {
+        dataUrl,
+        mimeType: data.mime_type || "audio/wav",
+        fileName: targetFileName,
+        voiceName: resolvedVoice,
+        provider: providerLabel,
+        textSnippet: textValue.trim().slice(0, 80),
+        updatedAt: nowIso,
+      });
+      setMessage(`Voice-over ready via ${providerLabel} (cached locally across reloads). Download WAV to keep permanently.`);
     } catch (e) {
       setError(e.message || "Could not generate audio.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function downloadVoicePreview() {
+    if (!voicePreviewUrl) return;
+    try {
+      await exportMediaFile({
+        dataUrl: voicePreviewUrl,
+        fileName: buildVoiceFileName(selectedCuratedPresetId, "Preview", voicePreviewName || voice, "wav"),
+        title: `${voicePreviewName || voice} sample`,
+        apiBase: API,
+      });
+    } catch (err) {
+      setError(err?.message || "Could not download preview sample.");
     }
   }
 
@@ -871,7 +1182,7 @@ export default function VoiceoverStudio({ initialSection = "" }) {
     try {
       await exportMediaFile({
         dataUrl: audioUrl,
-        fileName: buildVoiceFileName(
+        fileName: ttsOutputMeta?.fileName || buildVoiceFileName(
           selectedCuratedPresetId,
           "Voiceover",
           `${voice}_${textValue.slice(0, 32) || language}`,
@@ -956,8 +1267,15 @@ export default function VoiceoverStudio({ initialSection = "" }) {
 
       {extractedUrl && (
         <div className="audio-result">
-          <strong>{extractedFileName || "Extracted audio preview"}</strong>
-          <audio controls controlsList="nodownload" src={extractedUrl} preload="metadata" />
+          <div className="song-label-row" style={{ flexWrap: "wrap", gap: "6px" }}>
+            <strong>{extractedFileName || "Extracted audio preview"}</strong>
+            <span style={{ fontSize: "11px", color: "#9c9489" }}>
+              {extractedWavBlob ? `WAV ${(extractedWavBlob.size / (1024 * 1024)).toFixed(2)} MB` : ""}
+              {extractedMp3Blob ? ` · MP3 ${(extractedMp3Blob.size / (1024 * 1024)).toFixed(2)} MB` : ""}
+              {extractedMeta?.restored ? " · Restored from local cache" : " · Cached locally"}
+            </span>
+          </div>
+          <audio controls src={extractedUrl} preload="metadata" />
           <div className="settings-actions">
             <button
               type="button"
@@ -978,6 +1296,9 @@ export default function VoiceoverStudio({ initialSection = "" }) {
             </button>
             <button type="button" className="secondary-btn" onClick={sendExtractedToVoiceClones}>
               <Send size={14} /> Send to Voice Clones
+            </button>
+            <button type="button" className="song-clear-btn" onClick={clearExtractedAudio} disabled={extractBusy}>
+              <X size={12} /> Clear
             </button>
           </div>
         </div>
@@ -1206,7 +1527,12 @@ export default function VoiceoverStudio({ initialSection = "" }) {
           {voicePreviewUrl && (
             <div className="voice-preview-player">
               <strong>{voicePreviewName} · Voice sample</strong>
-              <audio controls controlsList="nodownload" src={voicePreviewUrl} preload="metadata" />
+              <audio controls src={voicePreviewUrl} preload="metadata" />
+              <div className="settings-actions" style={{ marginTop: "6px" }}>
+                <button type="button" className="secondary-btn" onClick={downloadVoicePreview}>
+                  <Download size={14} /> Download Sample WAV
+                </button>
+              </div>
             </div>
           )}
 
@@ -1267,9 +1593,19 @@ export default function VoiceoverStudio({ initialSection = "" }) {
 
           {audioUrl && (
             <div className="audio-result">
-              <strong>Voice-over preview</strong>
-              <audio controls controlsList="nodownload" src={audioUrl} />
-              <button type="button" className="secondary-btn" onClick={download}><Download size={15} /> Download WAV</button>
+              <div className="song-label-row" style={{ flexWrap: "wrap", gap: "6px" }}>
+                <strong>{ttsOutputMeta?.fileName || "Voice-over preview"}</strong>
+                <span style={{ fontSize: "11px", color: "#9c9489" }}>
+                  {ttsOutputMeta?.provider || "Gemini TTS"}
+                  {ttsOutputMeta?.voiceName ? ` · ${ttsOutputMeta.voiceName}` : ""}
+                  {ttsOutputMeta?.restored ? " · Restored from local cache" : " · Cached locally"}
+                </span>
+              </div>
+              <audio controls src={audioUrl} />
+              <div className="settings-actions">
+                <button type="button" className="secondary-btn" onClick={download}><Download size={15} /> Download WAV</button>
+                <button type="button" className="song-clear-btn" onClick={clearTtsAudio}><X size={12} /> Clear</button>
+              </div>
             </div>
           )}
           {message && <div className="notice">{message}</div>}
@@ -1398,17 +1734,27 @@ export default function VoiceoverStudio({ initialSection = "" }) {
               <p className="clone-intro">Is filter mein koi saved custom clone nahi hai. Upar se All/Toddler chunein ya niche upload karein.</p>
             )}
 
-            {cloneVoices.some(item => item.id === cloneVoiceId) && (
-              <button
-                className="secondary-btn"
-                type="button"
-                onClick={deleteSelectedClone}
-                disabled={cloneDeleteBusy || cloneBusy || cloneProfileLoading}
-              >
-                {cloneDeleteBusy ? <LoaderCircle className="spin" size={15} /> : <Trash2 size={15} />}{" "}
-                {cloneDeleteBusy ? "Deleting…" : "Delete selected saved clone"}
-              </button>
-            )}
+            {cloneVoices.some(item => item.id === cloneVoiceId) && (() => {
+              const activeSavedClone = cloneVoices.find(item => item.id === cloneVoiceId);
+              return (
+                <div style={{ display: "grid", gap: "6px", marginTop: "6px" }}>
+                  <small className="song-field-hint">
+                    Saved in Studio KV (`voiceclone:profiles`) · ID: `{activeSavedClone.id}`
+                    {activeSavedClone.sample_name ? ` · Sample: ${activeSavedClone.sample_name}` : ""}
+                    {activeSavedClone.created_at ? ` · ${new Date(activeSavedClone.created_at).toLocaleDateString()}` : ""}
+                  </small>
+                  <button
+                    className="secondary-btn"
+                    type="button"
+                    onClick={deleteSelectedClone}
+                    disabled={cloneDeleteBusy || cloneBusy || cloneProfileLoading}
+                  >
+                    {cloneDeleteBusy ? <LoaderCircle className="spin" size={15} /> : <Trash2 size={15} />}{" "}
+                    {cloneDeleteBusy ? "Deleting…" : "Delete selected saved clone"}
+                  </button>
+                </div>
+              );
+            })()}
 
             <label id="clone-upload-section" className="field-label" style={{ marginTop: "10px" }}>UPLOAD CUSTOM VOICE OR VIDEO SAMPLE (OPTIONAL)</label>
             <input
@@ -1438,6 +1784,14 @@ export default function VoiceoverStudio({ initialSection = "" }) {
                   }
                   setCloneFile(file);
                   setCloneError("");
+                  saveVoiceMediaRecord(VOICE_KEYS.sample, {
+                    fileName: file.name,
+                    mimeType: file.type || "audio/wav",
+                    sizeBytes: file.size,
+                    blob: file,
+                    voiceName: cloneVoiceName,
+                    updatedAt: new Date().toISOString(),
+                  });
                 }}
                 aria-label="Upload custom voice or video sample"
               />
@@ -1452,9 +1806,23 @@ export default function VoiceoverStudio({ initialSection = "" }) {
               </div>
             </div>
             {cloneFile && (
-              <div className="undo-toast" role="status">
-                <span>Selected sample: {cloneFile.name}</span>
-                <button type="button" className="text-copy-btn" onClick={() => setCloneFile(null)}>Clear</button>
+              <div className="undo-toast" role="status" style={{ flexWrap: "wrap", gap: "8px" }}>
+                <span>Queued sample: {cloneFile.name} ({(cloneFile.size / (1024 * 1024)).toFixed(2)} MB · cached locally)</span>
+                <div className="song-label-actions">
+                  <button type="button" className="text-copy-btn" onClick={downloadCloneSampleFile}>
+                    <Download size={12} /> Download Sample
+                  </button>
+                  <button
+                    type="button"
+                    className="song-clear-btn"
+                    onClick={() => {
+                      setCloneFile(null);
+                      deleteVoiceMediaRecord(VOICE_KEYS.sample);
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
               </div>
             )}
             <p className="clone-intro">
@@ -1615,11 +1983,23 @@ export default function VoiceoverStudio({ initialSection = "" }) {
 
             {cloneAudioUrl && (
               <div className="audio-result">
-                <strong>Generated voice preview</strong>
-                <audio controls controlsList="nodownload" src={cloneAudioUrl} />
-                <button className="secondary-btn" type="button" onClick={downloadClone}>
-                  <Download size={15} /> Save / Share narration
-                </button>
+                <div className="song-label-row" style={{ flexWrap: "wrap", gap: "6px" }}>
+                  <strong>{cloneOutputMeta?.fileName || "Generated voice preview"}</strong>
+                  <span style={{ fontSize: "11px", color: "#9c9489" }}>
+                    {cloneOutputMeta?.provider || "Voice Clone Studio"}
+                    {cloneOutputMeta?.voiceName ? ` · ${cloneOutputMeta.voiceName}` : ""}
+                    {cloneOutputMeta?.restored ? " · Restored from local cache" : " · Cached locally"}
+                  </span>
+                </div>
+                <audio controls src={cloneAudioUrl} />
+                <div className="settings-actions">
+                  <button className="secondary-btn" type="button" onClick={downloadClone}>
+                    <Download size={15} /> Save / Share narration
+                  </button>
+                  <button className="song-clear-btn" type="button" onClick={clearCloneAudio}>
+                    <X size={12} /> Clear
+                  </button>
+                </div>
               </div>
             )}
             {cloneMessage && <div className="notice">{cloneMessage}</div>}
