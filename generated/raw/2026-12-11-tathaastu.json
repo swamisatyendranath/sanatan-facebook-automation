@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-10",
+  "date": "2026-12-11",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Thursday",
-    "name_hi": "गुरुवार",
-    "name_sa": "Guruvāra",
-    "name": "Thursday",
-    "name_local": "गुरुवार"
+    "name_en": "Friday",
+    "name_hi": "शुक्रवार",
+    "name_sa": "Śukravāra",
+    "name": "Friday",
+    "name_local": "शुक्रवार"
   },
   "tithi": {
-    "number": 1,
-    "name": "Pratipada",
+    "number": 2,
+    "name": "Dwitiya",
     "paksha": "Shukla",
-    "full_name": "Shukla Pratipada",
+    "full_name": "Shukla Dwitiya",
     "period": {
-      "start": "2026-12-09 06:21",
-      "end": "2026-12-10 08:46"
+      "start": "2026-12-10 08:46",
+      "end": "2026-12-11 11:23"
     },
-    "name_local": "प्रतिपदा",
+    "name_local": "द्वितीया",
     "paksha_local": "शुक्ल",
-    "full_name_local": "शुक्ल प्रतिपदा"
+    "full_name_local": "शुक्ल द्वितीया"
   },
   "nakshatra": {
-    "number": 19,
-    "name": "Mula",
-    "deity": "Nirriti",
-    "full_name": "Moola",
+    "number": 20,
+    "name": "Purva Ashadha",
+    "deity": "Apas",
+    "full_name": "Purva Ashadha",
     "period": {
-      "start": "2026-12-09 21:00",
-      "end": "2026-12-10 23:58"
+      "start": "2026-12-10 23:58",
+      "end": "2026-12-12 03:04"
     },
-    "name_local": "मूल",
-    "deity_local": "निरृति",
-    "full_name_local": "मूल"
+    "name_local": "पूर्वाषाढ़ा",
+    "deity_local": "आपः",
+    "full_name_local": "पूर्वाषाढ़ा"
   },
   "yoga": {
-    "number": 9,
-    "name": "Shoola",
-    "full_name": "Shula",
+    "number": 10,
+    "name": "Ganda",
+    "full_name": "Ganda",
     "period": {
-      "start": "2026-12-09 08:40",
-      "end": "2026-12-10 09:24"
+      "start": "2026-12-10 09:24",
+      "end": "2026-12-11 10:18"
     },
-    "name_local": "शूल",
-    "full_name_local": "शूल"
+    "name_local": "गण्ड",
+    "full_name_local": "गण्ड"
   },
   "karana": {
-    "number": 2,
-    "type_num": 1,
-    "name": "Bava",
-    "full_name": "Bava",
+    "number": 4,
+    "type_num": 3,
+    "name": "Kaulava",
+    "full_name": "Kaulava",
     "auspicious": true,
     "period": {
-      "start": "2026-12-09 19:32",
-      "end": "2026-12-10 08:46"
+      "start": "2026-12-10 22:03",
+      "end": "2026-12-11 11:23"
     },
-    "name_local": "बव",
-    "full_name_local": "बव"
+    "name_local": "कौलव",
+    "full_name_local": "कौलव"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -92,7 +92,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Vrischika",
     "saura_maasa_num": 8,
-    "sun_longitude_sidereal": 233.97,
+    "sun_longitude_sidereal": 234.98,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -111,8 +111,8 @@
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 1,
-    "illumination": 1.4
+    "phase_index": 2,
+    "illumination": 4.4
   },
   "special_day_flags": {
     "is_ekadashi": false,
@@ -125,19 +125,20 @@
   },
   "next_transitions": {
     "tithi": {
-      "current": "Pratipada",
-      "next": "Dwitiya",
-      "transition_at": "2026-12-10 08:46",
+      "current": "Dwitiya",
+      "next": "Tritiya",
+      "transition_at": "2026-12-11 11:23",
       "source": "Astronomical",
-      "current_local": "प्रतिपदा",
-      "next_local": "द्वितीया"
+      "current_local": "द्वितीया",
+      "next_local": "तृतीया"
     },
     "nakshatra": {
-      "current": "Mula",
-      "next": "Purva Ashadha",
-      "transition_at": "2026-12-10 23:58",
+      "current": "Purva Ashadha",
+      "next": "Uttara Ashadha",
+      "transition_at": "2026-12-12 03:04",
       "source": "Astronomical",
-      "next_local": "पूर्वाषाढ़ा"
+      "current_local": "पूर्वाषाढ़ा",
+      "next_local": "उत्तराषाढ़ा"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",

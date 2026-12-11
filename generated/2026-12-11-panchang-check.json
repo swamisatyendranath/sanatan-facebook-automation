@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-11",
+  "engine": "swisseph",
+  "mismatches": [],
+  "display": {
+    "date_line": "शुक्रवार, 11 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "मार्गशीर्ष शुक्ल पक्ष",
+    "tithi": "द्वितीया",
+    "tithi_sub": "प्रातः 11:23 तक\nतत्पश्चात तृतीया",
+    "nakshatra": "पूर्वाषाढ़ा",
+    "nakshatra_sub": "रात्रि 03:04 तक (12 दिस.)\nतत्पश्चात उत्तराषाढ़ा",
+    "yoga": "गण्ड",
+    "yoga_sub": "प्रातः 10:18 तक\nतत्पश्चात वृद्धि",
+    "karana": "कौलव",
+    "karana_sub": "प्रातः 11:23 तक\nतत्पश्चात तैतिल",
+    "moon_rashi": "धनु",
+    "sunrise": "07:03 AM",
+    "sunset": "05:25 PM",
+    "moonrise": "08:57 AM",
+    "moonset": "07:15 PM",
+    "rahukaal": [
+      "10:56 AM",
+      "12:14 PM"
+    ],
+    "yamaganda": [
+      "02:49 PM",
+      "04:07 PM"
+    ],
+    "gulika": [
+      "08:20 AM",
+      "09:38 AM"
+    ],
+    "abhijit": [
+      "11:53 AM",
+      "12:34 PM"
+    ],
+    "abhijit_note": "",
+    "special": "द्वितीया तिथि ब्रह्मा जी की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.03656886340010401,
+    "waxing": true,
+    "_backend": "swisseph"
+  }
+}

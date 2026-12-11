@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-11",
+  "slot": "panchang",
+  "title": "दैनिक पंचांग: 11 दिसम्बर 2026 | सनातन का रहस्य",
+  "model": "gemini-2.5-flash-preview-tts",
+  "voice": "Charon",
+  "audio": "generated/2026-12-11-panchang-voice.wav",
+  "duration_seconds": 59.09
+}
