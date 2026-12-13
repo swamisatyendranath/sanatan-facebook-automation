@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-12",
+  "date": "2026-12-13",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Saturday",
-    "name_hi": "शनिवार",
-    "name_sa": "Śanivāra",
-    "name": "Saturday",
-    "name_local": "शनिवार"
+    "name_en": "Sunday",
+    "name_hi": "रविवार",
+    "name_sa": "Ravivāra",
+    "name": "Sunday",
+    "name_local": "रविवार"
   },
   "tithi": {
-    "number": 3,
-    "name": "Tritiya",
+    "number": 4,
+    "name": "Chaturthi",
     "paksha": "Shukla",
-    "full_name": "Shukla Tritiya",
+    "full_name": "Shukla Chaturthi",
     "period": {
-      "start": "2026-12-11 11:23",
-      "end": "2026-12-12 14:06"
+      "start": "2026-12-12 14:06",
+      "end": "2026-12-13 16:48"
     },
-    "name_local": "तृतीया",
+    "name_local": "चतुर्थी",
     "paksha_local": "शुक्ल",
-    "full_name_local": "शुक्ल तृतीया"
+    "full_name_local": "शुक्ल चतुर्थी"
   },
   "nakshatra": {
-    "number": 21,
-    "name": "Uttara Ashadha",
-    "deity": "Vishvedevas",
-    "full_name": "Uttara Ashadha",
+    "number": 22,
+    "name": "Shravana",
+    "deity": "Vishnu",
+    "full_name": "Shravana",
     "period": {
-      "start": "2026-12-12 03:04",
-      "end": "2026-12-13 06:12"
+      "start": "2026-12-13 06:12",
+      "end": "2026-12-14 09:12"
     },
-    "name_local": "उत्तराषाढ़ा",
-    "deity_local": "विश्वेदेव",
-    "full_name_local": "उत्तराषाढ़ा"
+    "name_local": "श्रवण",
+    "deity_local": "विष्णु",
+    "full_name_local": "श्रावण"
   },
   "yoga": {
-    "number": 11,
-    "name": "Vriddhi",
-    "full_name": "Vriddhi",
+    "number": 12,
+    "name": "Dhruva",
+    "full_name": "Dhruva",
     "period": {
-      "start": "2026-12-11 10:18",
-      "end": "2026-12-12 11:17"
+      "start": "2026-12-12 11:17",
+      "end": "2026-12-13 12:14"
     },
-    "name_local": "वृद्धि",
-    "full_name_local": "वृद्धि"
+    "name_local": "ध्रुव",
+    "full_name_local": "ध्रुव"
   },
   "karana": {
-    "number": 6,
-    "type_num": 5,
-    "name": "Garaja",
-    "full_name": "Garaja",
-    "auspicious": true,
+    "number": 8,
+    "type_num": 7,
+    "name": "Vishti",
+    "full_name": "Vishti",
+    "auspicious": false,
     "period": {
-      "start": "2026-12-12 00:44",
-      "end": "2026-12-12 14:06"
+      "start": "2026-12-13 03:28",
+      "end": "2026-12-13 16:48"
     },
-    "name_local": "गरज",
-    "full_name_local": "गरज"
+    "name_local": "विष्टि",
+    "full_name_local": "विष्टि"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -92,7 +92,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Vrischika",
     "saura_maasa_num": 8,
-    "sun_longitude_sidereal": 236.0,
+    "sun_longitude_sidereal": 237.02,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -111,34 +111,34 @@
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 3,
-    "illumination": 9.1
+    "phase_index": 4,
+    "illumination": 15.2
   },
   "special_day_flags": {
     "is_ekadashi": false,
     "is_purnima": false,
     "is_amavasya": false,
     "is_panchak": false,
-    "is_bhadra": false,
+    "is_bhadra": true,
     "observance_level": "NORMAL",
     "observance_level_local": "सामान्य"
   },
   "next_transitions": {
     "tithi": {
-      "current": "Tritiya",
-      "next": "Chaturthi",
-      "transition_at": "2026-12-12 14:06",
+      "current": "Chaturthi",
+      "next": "Panchami",
+      "transition_at": "2026-12-13 16:48",
       "source": "Astronomical",
-      "current_local": "तृतीया",
-      "next_local": "चतुर्थी"
+      "current_local": "चतुर्थी",
+      "next_local": "पंचमी"
     },
     "nakshatra": {
-      "current": "Uttara Ashadha",
-      "next": "Shravana",
-      "transition_at": "2026-12-13 06:12",
+      "current": "Shravana",
+      "next": "Dhanishta",
+      "transition_at": "2026-12-14 09:12",
       "source": "Astronomical",
-      "current_local": "उत्तराषाढ़ा",
-      "next_local": "श्रावण"
+      "current_local": "श्रावण",
+      "next_local": "धनिष्ठा"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",
