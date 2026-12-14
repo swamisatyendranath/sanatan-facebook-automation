@@ -109,7 +109,7 @@ export const VIDEO_ENGINE_CHOICES: Record<string, string> = {
 export const CAMERA_MOTION_PROMPTS: Record<string, string> = {
   dolly_push_in: "smooth controlled cinematic dolly push-in towards the subject, rich foreground-to-background parallax",
   pan_left_to_right: "steady graceful horizontal camera pan from left to right across the sacred scene",
-  orbit_around_deity: "slow reverent semicircular camera orbit around the central deity or character",
+  orbit_around_deity: "subtle reverent 15-degree side-arc parallax drift keeping the subject front-facing without awkward twisting",
   crane_tilt_up: "smooth uplifting crane tilt upward from sacred feet or altar towards radiant face and sky",
   gentle_breathing_ambient:
     "steady locked camera, gentle natural breathing motion, flowing cloth, softly flickering diyas and rising incense",
@@ -1180,10 +1180,10 @@ async function enhanceVisualPrompt(env: Env, body: Record<string, unknown>) {
 
   if (keys.length) {
     const systemPrompt =
-      `Expand the user's short sacred/cinematic scene idea (${language}) into a vivid English image generation prompt while strictly preserving every subject, deity/character detail, setting, and mood specified by the user. ` +
+      `Expand the user's short sacred/cinematic scene idea (${language}) into a vivid English image generation prompt while STRICTLY preserving every character appearance lock, skin complexion, ash/tilak/crescent details, location/setting, and specific action pose described in the user idea (never drop or contradict CHARACTER APPEARANCE LOCK traits or location cues). ` +
       `Style: ${preset.label} (${preset.suffix}). Aspect ratio: ${aspectRatio}. ` +
-      `Include rich cinematic depth, sharp natural textures on silk vastram and filigree antique gold temple jewelry, carved sacred stone temple architecture backdrop, warm volumetric diya glow and soft sunlight beams, and strict anatomical precision with well-formed natural hands and five-fingered mudras. ` +
-      `Return strict JSON only with keys: enhanced_prompt (75-165 words), negative_prompt (must exclude malformed hands, extra fingers, distorted anatomy), camera_hint, lighting_notes.`;
+      `Include rich cinematic depth, sharp natural textures on silk vastram and filigree antique gold temple jewelry, authentic setting details, warm volumetric light, and strict anatomical precision with exactly two arms per human/deity character unless explicitly requested otherwise, plus well-formed natural hands and five-fingered mudras. ` +
+      `Return strict JSON only with keys: enhanced_prompt (75-165 words), negative_prompt (must exclude extra arms, four arms, malformed hands, extra fingers, distorted anatomy, cropped face/head), camera_hint, lighting_notes.`;
 
     for (const model of DEFAULT_GEMINI_ENHANCE_MODELS) {
       for (const apiKey of keys) {
@@ -1358,8 +1358,8 @@ function buildDynamicAnimationPrompt(motionPrompt: string, cameraMotion: string,
     livingCues.push("drifting atmospheric dust motes, glowing sacred aura particles, and soft volumetric light shifts");
   }
   const intensityCue = motionStrength >= 0.7
-    ? "expressive fluid lifelike motion across subject and environment, strong 3D foreground parallax"
-    : "smooth continuous cinematic parallax motion across subject and background";
+    ? "expressive fluid lifelike forward-facing motion across subject and environment without abrupt twisting or stiff freeze, strong 3D foreground parallax"
+    : "smooth continuous cinematic parallax motion across subject and background keeping natural forward-facing posture";
   return [baseMotion, camLine, ...livingCues, intensityCue].filter(Boolean).join(". ");
 }
 

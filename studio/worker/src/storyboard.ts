@@ -181,8 +181,9 @@ RULES FOR EACH SCENE (${startNum}..${endNum}):
 - "title": short 3-6 word scene title
 - "duration_sec": integer seconds (${isDoc ? "8 to 14" : "scene 1 = 3-5, others = 6-9"}) matching ~2.2 Hindi words/second
 - "character_ids": array of matching "character_id" slugs from "character_bibles" for every character visible in this scene
-- "visual_prompt": detailed English photorealistic/cinematic prompt strictly framed for ${aspectDesc} in ${styleDesc} (MUST explicitly restate every visible character's canonical costume, complexion, hair/crown or strict no-crown/ascetic clothes, lighting, camera lens; NO embedded text/watermarks)
-- "motion_prompt": vivid image-to-video motion prompt in English combining visible subject life (gentle breathing, blinking or opening eyes, expressive head turn, wind-flowing hair and silk garments), atmospheric motion (drifting snow, incense smoke, glowing aura particles, flickering diya light), and smooth camera parallax movement (never a static zoom alone)
+- "visual_prompt": detailed English photorealistic/cinematic prompt strictly framed for ${aspectDesc} in ${styleDesc} (CRITICAL VISUAL-TO-NARRATION SYNC: every place, action, prop, and pose mentioned in "dialogue_hindi" MUST visibly appear in this exact scene; MUST explicitly restate every visible character's canonical complexion/skin tone, hair/jatā/crown, and costume from character_bibles; strictly 2 arms and 5 fingers per hand; NO embedded text/watermarks)
+- "motion_prompt": vivid image-to-video motion prompt in English combining visible subject life (gentle breathing, blinking or opening eyes, expressive mudra/arm gesture, wind-flowing hair and silk garments), atmospheric motion (drifting snow, incense smoke, glowing aura particles, flickering diya light), and forward-facing camera parallax movement without awkward twisting or turning backs to camera
+- "camera_motion": one of "dolly_push_in" | "gentle_breathing_ambient" | "crane_tilt_up" | "pan_left_to_right" (use "gentle_breathing_ambient" for calm meditation/climax blessings)
 - "dialogue_hindi": authentic, natural, pronounceable ${opts.language} narration/dialogue in Devanagari timed accurately for "duration_sec" at ~2.2 words/sec
 - "has_lip_sync": boolean (true when speaker/deity is speaking on camera in close/medium shot; false for scenic wide shots or off-screen voiceover)
 - "speaker_gender": "male" | "female" | "child"
@@ -430,7 +431,7 @@ function normalizeAndPaceScenes(
       has_lip_sync: hasLipSync,
       speaker_gender: String(sc.speaker_gender || (opts.voicePreset.includes("female") ? "female" : "male")),
       style_preset: opts.visualStyle,
-      camera_motion: hasLipSync ? "gentle_breathing_ambient" : "dolly_push_in",
+      camera_motion: String(sc.camera_motion || "").trim() || (hasLipSync || idx === rawScenes.length - 1 ? "gentle_breathing_ambient" : "dolly_push_in"),
       character_ids: matchedIds.length ? matchedIds : (Array.isArray(sc.character_ids) ? sc.character_ids : []),
       on_screen_text: String(sc.on_screen_text || "").trim(),
       sound_design: String(sc.sound_design || "").trim(),
