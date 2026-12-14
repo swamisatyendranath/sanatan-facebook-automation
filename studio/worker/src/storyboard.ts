@@ -260,11 +260,11 @@ Return ONLY valid JSON (no markdown fences) with keys:
     {
       "character_id": "kebab-case-id",
       "display_name": "name",
-      "tradition_note": "note",
-      "visual_identity": {"face":"...", "complexion":"...", "hair":"...", "crown":"...", "costume":"...", "jewellery":"...", "body":"...", "attributes":"...", "aura":"..."},
-      "fixed_attributes": ["..."],
-      "continuity_rules": ["..."],
-      "negative_constraints": ["..."]
+      "tradition_note": "ENGLISH iconography note",
+      "visual_identity": {"face":"crisp ENGLISH facial traits", "complexion":"ENGLISH skin complexion", "hair":"ENGLISH hair/jata description", "crown":"ENGLISH crown or 'none'", "costume":"ENGLISH attire/fabric description", "jewellery":"ENGLISH ornaments", "body":"ENGLISH build", "attributes":"ENGLISH sacred props", "aura":"ENGLISH light/aura"},
+      "fixed_attributes": ["ENGLISH visual anchor"],
+      "continuity_rules": ["ENGLISH continuity rule"],
+      "negative_constraints": ["ENGLISH exclusions e.g. no golden crown, no royal silk robes"]
     }
   ],
   "scenes": [
@@ -393,14 +393,15 @@ Return ONLY strict JSON:
     {
       "character_id": "kebab-case-id",
       "display_name": "name",
-      "tradition_note": "iconography context",
-      "visual_identity": {"face":"...", "complexion":"...", "hair":"...", "crown":"...", "costume":"...", "jewellery":"...", "body":"...", "attributes":"...", "aura":"..."},
-      "fixed_attributes": ["..."],
-      "continuity_rules": ["..."],
-      "negative_constraints": ["..."]
+      "tradition_note": "ENGLISH iconography context",
+      "visual_identity": {"face":"crisp ENGLISH facial traits", "complexion":"ENGLISH skin tone", "hair":"ENGLISH hair/jata", "crown":"ENGLISH crown or 'none'", "costume":"ENGLISH attire/fabric", "jewellery":"ENGLISH ornaments", "body":"ENGLISH build", "attributes":"ENGLISH props", "aura":"ENGLISH light/aura"},
+      "fixed_attributes": ["ENGLISH visual anchor"],
+      "continuity_rules": ["ENGLISH continuity rule"],
+      "negative_constraints": ["ENGLISH exclusions e.g. no golden crown"]
     }
   ]
-}`;
+}
+IMPORTANT: Write ALL fields inside character_bibles[].visual_identity and negative_constraints in clear ENGLISH visual keywords so image generation models follow exact iconography (e.g. Shiva wears tiger skin & silver crescent in matted jata, NO golden crown) even when narration is in Hindi.`;
 
   try {
     const { plan } = await callGeminiJsonObject(
@@ -481,7 +482,7 @@ function buildCharacterLockLine(bible: Record<string, unknown>): string {
   } else if (isKrishna) {
     extraLock = "golden crown with peacock feather, dark cloud-blue skin, yellow silk pitambara dhoti";
   } else if (isShiva) {
-    extraLock = "ash-fair complexion with subtle blue Neelkanth throat, matted jata bun with glowing crescent moon, tripundra ash marks, third eye, coiled cobra, rudraksha malas, tiger-skin drape";
+    extraLock = "ash-fair complexion with subtle blue Neelkanth throat, matted jata bun with glowing silver crescent moon (NO golden metal crown), white tripundra ash marks, third eye, coiled black cobra around neck, rudraksha malas, tiger-skin wrap (NO royal silk dhoti)";
   } else if (isMohini) {
     extraLock = "enchantingly graceful female appearance, lotus-glow complexion, gold gemstone temple crown, dark wavy hair with jasmine flowers, rich crimson-and-gold silk saree";
   } else if (isBhasmasura) {
@@ -513,20 +514,39 @@ function matchSceneCharacterBibles(
   const matchesText = (bible: Record<string, unknown>, text: string): boolean => {
     const cid = String(bible.character_id || "").trim();
     const cname = String(bible.display_name || "").trim();
-    const cidClean = cid.toLowerCase();
-    const nameTokens = cname
-      .toLowerCase()
+    const cidLower = cid.toLowerCase();
+    const cnameLower = cname.toLowerCase();
+    const idSubTokens = cidLower
+      .split(/[-_\s]+/)
+      .filter((tok) => tok.length >= 4 && !["lord", "shri", "shree", "bhagwan", "asur", "asura", "devi", "form", "roop", "avatar", "vishnu"].includes(tok));
+    const nameTokens = cnameLower
       .split(/[\s,()/]+/)
-      .filter((tok) => tok.length >= 3 && !["lord", "shri", "shree", "bhagwan", "भगवान", "श्री", "देवी"].includes(tok));
+      .filter((tok) => tok.length >= 3 && !["lord", "shri", "shree", "bhagwan", "भगवान", "श्री", "देवी", "रूप", "असुर"].includes(tok));
+    const isShivaBible = cidLower.includes("shiva") || cidLower.includes("mahadev") || cnameLower.includes("शिव") || cnameLower.includes("महादेव");
+    const isMohiniBible = cidLower.includes("mohini") || cnameLower.includes("मोहिनी");
+    const isBhasmaBible = cidLower.includes("bhasmasur") || cnameLower.includes("भस्मासुर");
+    const aliasHit =
+      (isShivaBible && /\b(shiva|mahadev|bholenath)\b|शिव|महादेव|भोलेनाथ/.test(text)) ||
+      (isMohiniBible && /\bmohini\b|मोहिनी/.test(text)) ||
+      (isBhasmaBible && /\bbhasmasur\w*\b|भस्मासुर/.test(text));
     return (
-      (Boolean(cname) && text.includes(cname.toLowerCase())) ||
-      (Boolean(cidClean) && text.includes(cidClean.replace(/-/g, " "))) ||
+      aliasHit ||
+      (Boolean(cnameLower) && text.includes(cnameLower)) ||
+      (Boolean(cidLower) && text.includes(cidLower.replace(/-/g, " "))) ||
+      idSubTokens.some((tok) => text.includes(tok)) ||
       nameTokens.some((tok) => text.includes(tok))
     );
   };
 
   // Prefer characters visibly staged in visual_prompt so off-camera mentions do not inject phantom locks.
   const matchedInVisual = visualLower ? characterBibles.filter((b) => matchesText(b, visualLower)) : [];
+  const isSymbolicOnlyShot =
+    visualLower.length > 0 &&
+    matchedInVisual.length === 0 &&
+    /\b(trishul|trident|lotus|silhouette|cosmic|light descending)\b/.test(visualLower);
+  if (isSymbolicOnlyShot) {
+    return { matchedIds: [], lockBlock: "" };
+  }
   const matchedAny = matchedInVisual.length
     ? matchedInVisual
     : characterBibles.filter((b) => {

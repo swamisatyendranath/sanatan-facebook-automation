@@ -246,6 +246,10 @@ const DEVOTIONAL_ANATOMY_NEGATIVE =
 
 function hasAsceticOrNoCrownCue(text: string): boolean {
   const low = text.toLowerCase();
+  if (low.includes("mohini") || low.includes("silk saree")) {
+    // Scenes featuring Mohini keep rich silk/temple-jewelry texture detail.
+    return false;
+  }
   return [
     "sudama",
     "सुदामा",
@@ -259,6 +263,18 @@ function hasAsceticOrNoCrownCue(text: string): boolean {
     "no jewellery",
     "humble cloth",
     "puffed rice",
+    "tiger skin",
+    "tiger-skin",
+    "vyaghra",
+    "ash-smeared",
+    "tripundra",
+    "matted jata",
+    "no golden metal crown",
+    "bhasmasura",
+    "भस्मासुर",
+    "lord shiva",
+    "mahadev",
+    "महादेव",
   ].some((cue) => low.includes(cue));
 }
 

@@ -1027,18 +1027,36 @@ function App() {
     const negList = Array.isArray(character?.negative_constraints)
       ? character.negative_constraints.filter(Boolean).join(", ")
       : "";
-    const lowAll = `${character?.display_name || ""} ${identity} ${negList}`.toLowerCase();
-    const isHumbleAscetic = ["sudama", "सुदामा", "poor", "torn", "simple white dhoti", "no crown", "no gold"].some(t => lowAll.includes(t));
-    const isNoCrown = isHumbleAscetic || ["bhasmasur", "भस्मासुर"].some(t => lowAll.includes(t));
+    const cidLow = String(character?.character_id || "").toLowerCase();
+    const lowAll = `${cidLow} ${character?.display_name || ""} ${identity} ${negList}`.toLowerCase();
+    const isShivaSheet = cidLow.includes("shiva") || cidLow.includes("mahadev") || lowAll.includes("शिव") || lowAll.includes("महादेव");
+    const isMohiniSheet = cidLow.includes("mohini") || lowAll.includes("mohini") || lowAll.includes("मोहिनी");
+    const isBhasmasuraSheet = cidLow.includes("bhasmasur") || lowAll.includes("भस्मासुर");
+    const isKrishnaSheet = cidLow.includes("krishna") || lowAll.includes("krishna") || lowAll.includes("कृष्ण");
+    const isHumbleAscetic = ["sudama", "सुदामा", "poor", "torn", "simple white dhoti", "no gold"].some(t => lowAll.includes(t));
+    const isNoCrown = isHumbleAscetic || isShivaSheet || isBhasmasuraSheet;
+    const canonicalLock = isShivaSheet
+      ? "CANONICAL ENGLISH LOCK FOR LORD SHIVA: ash-fair complexion with subtle blue Neelkanth throat, matted jata bun with glowing silver crescent moon (NO golden metal crown), white tripundra ash marks, third eye on forehead, coiled black cobra around neck, rudraksha beads, wearing simple tiger-skin waist wrap ONLY (NO royal silk dhoti, NO golden mukut), holding trishul and damaru."
+      : isBhasmasuraSheet
+        ? "CANONICAL ENGLISH LOCK FOR BHASMASURA: dust-covered dark-bronze muscular demon warrior, wild dark matted hair, NO crown, dark rustic tree-bark and worn cloth drape, bone and rudraksha necklace."
+        : isMohiniSheet
+          ? "CANONICAL ENGLISH LOCK FOR MOHINI: enchantingly graceful Indian female celestial dancer, lotus-glow complexion, gold gemstone temple crown, dark wavy hair with jasmine flowers, rich crimson-and-gold silk saree and classical ornaments."
+          : isKrishnaSheet
+            ? "CANONICAL ENGLISH LOCK FOR SHRI KRISHNA: radiant dark cloud-blue complexion, Vaishnava Urdhva Pundra tilak, golden crown with single peacock feather, lustrous yellow silk pitambara dhoti."
+            : "";
     const wardrobeLine = wardrobeParts.length
       ? `${wardrobeParts.join(". ")}.`
       : isHumbleAscetic
         ? "Wearing a simple humble worn white cotton dhoti, NO crown, NO gold jewelry, authentic weathered fabric."
         : "Wearing authentic character-appropriate traditional Indian attire matching the identity bible with detailed natural fabric and realistic skin pores.";
-    const negativeRule = [negList, isHumbleAscetic ? "no crown, no gold jewelry, no royal silk robes" : isNoCrown ? "no crown" : ""]
+    const negativeRule = [
+      negList,
+      isShivaSheet ? "no golden crown, no royal metal mukut, no red or yellow royal silk robes" : "",
+      isHumbleAscetic ? "no crown, no gold jewelry, no royal silk robes" : isNoCrown ? "no crown" : "",
+    ]
       .filter(Boolean)
       .join(", ");
-    return `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. Identity bible: ${identity.slice(0, 720)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Photographed on a real cinematic set with a fitting atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}. ` : ""}Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
+    return `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. ${canonicalLock ? `${canonicalLock} ` : ""}Identity bible: ${identity.slice(0, 620)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Photographed on a real cinematic set with a fitting atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}. ` : ""}Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
   }
 
   function matchCharactersForScene(scene) {
@@ -1048,11 +1066,18 @@ function App() {
     const visualLower = String(scene?.visual_prompt || "").toLowerCase();
     const fullLower = `${scene?.visual_prompt || ""} ${scene?.dialogue_hindi || ""} ${scene?.title || ""}`.toLowerCase();
     const matchesInText = (character, text) => {
-      const cidClean = String(character.character_id || "").toLowerCase().replace(/-/g, " ");
+      const cidLow = String(character.character_id || "").toLowerCase();
       const cname = String(character.display_name || "").toLowerCase();
+      const cidSubTokens = cidLow.split(/[-_\s]+/).filter(tok => tok.length >= 4 && !["lord", "shri", "shree", "bhagwan", "asur", "asura", "devi", "form", "roop", "avatar", "vishnu"].includes(tok));
+      const tokens = cname.split(/[\s,()/]+/).filter(tok => tok.length >= 3 && !["lord", "shri", "shree", "bhagwan", "भगवान", "श्री", "देवी", "रूप", "असुर"].includes(tok));
+      const aliasHit =
+        ((cidLow.includes("shiva") || cidLow.includes("mahadev")) && /\b(shiva|mahadev|bholenath)\b|शिव|महादेव|भोलेनाथ/.test(text)) ||
+        (cidLow.includes("mohini") && /\bmohini\b|मोहिनी/.test(text)) ||
+        (cidLow.includes("bhasmasur") && /\bbhasmasur\w*\b|भस्मासुर/.test(text));
+      if (aliasHit) return true;
       if (cname && text.includes(cname)) return true;
-      if (cidClean && text.includes(cidClean)) return true;
-      const tokens = cname.split(/[\s,()/]+/).filter(tok => tok.length >= 3 && !["lord", "shri", "shree", "bhagwan", "भगवान", "श्री", "देवी"].includes(tok));
+      if (cidLow && text.includes(cidLow.replace(/-/g, " "))) return true;
+      if (cidSubTokens.some(tok => text.includes(tok))) return true;
       return tokens.some(tok => text.includes(tok));
     };
     const matchedInVisual = visualLower ? bibles.filter(character => matchesInText(character, visualLower)) : [];
