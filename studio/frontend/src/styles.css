@@ -583,3 +583,23 @@
 .extract-upload-meta{display:grid;gap:3px;min-width:0;flex:1 1 180px}
 .extract-upload-meta strong{font-size:11px;color:#eee5d6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .extract-upload-meta span{font-size:9px;color:#9d9589;line-height:1.45}
+
+.caption-studio-grid{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:18px;align-items:start}
+.caption-control-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
+.caption-pill-group{display:flex;gap:7px;flex-wrap:wrap}
+.caption-pill-group .gender-choice{flex:1 1 70px;min-height:36px;font-size:11px}
+.caption-pill-group .gender-choice:disabled{opacity:.42;cursor:not-allowed}
+.caption-cue-list{display:grid;gap:8px;max-height:290px;overflow-y:auto;margin-top:6px;padding-right:2px}
+.caption-cue-item{display:grid;gap:6px;padding:9px;border-radius:9px;border:1px solid #2d2922;background:#0f0e0c}
+.caption-cue-times{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.caption-cue-times label{display:inline-flex;align-items:center;gap:5px;font-size:10px;color:#b2a898}
+.caption-cue-times input{width:64px;height:28px;border-radius:6px;border:1px solid #353028;background:#151411;color:#f3ead9;padding:0 6px;font-size:11px}
+.caption-cue-times .song-clear-btn{margin-left:auto}
+.caption-cue-text-input{margin-bottom:0 !important;font-size:12px !important}
+.caption-preview-stage{position:relative;border-radius:12px;overflow:hidden;border:1px solid #2e2a23;background:#070708;display:grid;place-items:center}
+.caption-preview-stage video{display:block;width:100%;max-height:480px;object-fit:contain;background:#000}
+.caption-live-overlay{position:absolute;left:5%;right:5%;bottom:11%;display:flex;justify-content:center;pointer-events:none}
+.caption-live-overlay span{max-width:100%;padding:7px 16px;border-radius:999px;font-size:clamp(12px,1.5vw,16px);font-weight:600;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 6px 22px rgba(0,0,0,.55)}
+.caption-live-overlay.dialogue span{background:rgba(18,14,10,.82);color:#fff5dd;border:1px solid rgba(216,182,111,.72)}
+.caption-live-overlay.narration span{background:rgba(10,10,14,.78);color:#faf7f0;border:1px solid rgba(255,255,255,.26)}
+@media(max-width:960px){.caption-studio-grid{grid-template-columns:1fr}}
