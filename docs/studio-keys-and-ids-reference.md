@@ -11,7 +11,7 @@
 | **Frontend Web App** | GitHub Pages (`studio/frontend`) | `https://swamisatyendranath.github.io/sanatan-facebook-automation/` | `.github/workflows/studio-deploy.yml`, `studio/frontend/vite.config.js` (`base: "/sanatan-facebook-automation/"`) |
 | **Custom Domain (if enabled)** | Cloudflare / DNS CORS Allowed | `https://swamisatyendranath.in` (`www.swamisatyendranath.in`) | `STUDIO_CORS_ORIGINS` in `studio/worker/wrangler.toml` |
 | **Backend API Worker** | Cloudflare Workers (`studio/worker`) | `https://sanatan-studio-backend.swamisatyendranath.workers.dev` | `studio/worker/wrangler.toml` (`name = "sanatan-studio-backend"`, `compatibility_date = "2025-03-01"`) |
-| **Service Worker Shell** | Browser PWA Cache | `sanatan-studio-shell-v66` | `studio/frontend/public/sw.js` |
+| **Service Worker Shell** | Browser PWA Cache | `sanatan-studio-shell-v67` | `studio/frontend/public/sw.js` |
 
 ---
 
