@@ -1375,7 +1375,8 @@ function App() {
         `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
         {
           image_data: imgSrc,
-          motion_prompt: `${motion}. Preserve exact character face, costume and sacred attributes with smooth natural motion.`,
+          motion_prompt: `${motion}. Natural breathing, wind-flowing hair and garments, drifting atmospheric particles and subtle facial life with smooth parallax motion.`,
+          aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
           camera_motion: scene.camera_motion || "dolly_push_in",
           video_engine: projectVideoEngine,
           duration_seconds: requestedDur,
@@ -1627,16 +1628,32 @@ function App() {
       const mimeType = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(type => MediaRecorder.isTypeSupported(type));
       if (!mimeType) throw new Error("This browser has no supported WebM video encoder.");
       stream = canvas.captureStream(24);
+      const hasPerSceneAudios = !voiceoverUrl && loaded.some(entry => Boolean(sceneAudios[String(entry.scene.scene_number)]?.dataUrl));
       let audioElement = null;
       let audioContext = null;
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if ((voiceoverUrl || soundEffects.length) && !AudioContextClass) throw new Error("This browser cannot mix narration and sound effects. Use a recent Chrome browser.");
+      if ((voiceoverUrl || hasPerSceneAudios || soundEffects.length) && !AudioContextClass) throw new Error("This browser cannot mix narration and sound effects. Use a recent Chrome browser.");
       let audioDestination = null;
-      if (voiceoverUrl || soundEffects.length) {
+      if (voiceoverUrl || hasPerSceneAudios || soundEffects.length) {
         audioContext = new AudioContextClass();
         await audioContext.resume();
         audioDestination = audioContext.createMediaStreamDestination();
         audioDestination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
+      }
+      if (hasPerSceneAudios && audioContext) {
+        for (const entry of loaded) {
+          const rec = sceneAudios[String(entry.scene.scene_number)];
+          if (!rec?.dataUrl) {
+            entry.sceneAudioBuffer = null;
+            continue;
+          }
+          try {
+            const bytes = await (await fetch(rec.dataUrl)).arrayBuffer();
+            entry.sceneAudioBuffer = await audioContext.decodeAudioData(bytes);
+          } catch {
+            entry.sceneAudioBuffer = null;
+          }
+        }
       }
       if (voiceoverUrl) {
         audioElement = new Audio(voiceoverUrl);
@@ -1719,7 +1736,14 @@ function App() {
 
       for (let index = 0; index < loaded.length; index++) {
         const entry = loaded[index];
-        const sceneMs = Math.max(2400, (totalMs * plannedWeights[index]) / weightSum);
+        let sceneMs = Math.max(2400, (totalMs * plannedWeights[index]) / weightSum);
+        if (entry.sceneAudioBuffer && audioContext && audioDestination) {
+          sceneMs = Math.max(sceneMs, (entry.sceneAudioBuffer.duration || 0) * 1000);
+          const sceneAudioSrc = audioContext.createBufferSource();
+          sceneAudioSrc.buffer = entry.sceneAudioBuffer;
+          sceneAudioSrc.connect(audioDestination);
+          sceneAudioSrc.start();
+        }
         const rawCaptionSource = captionLanguage === "off"
           ? ""
           : captionLanguage === "english"
@@ -2991,6 +3015,7 @@ function App() {
           <AddCaptionStudio
             storyboardVideoBlob={webmBlob}
             storyboardTitle={selectedPlan?.title || selectedProject?.title || ""}
+            storyboardCaptionScript={(selectedPlan?.scenes || []).map(s => String(s.dialogue_hindi ?? s.narration ?? "").trim()).filter(Boolean).join("\n")}
           />
         )}
         {(active === "voiceover" || active === "extract-audio") && <VoiceoverStudio initialSection={active === "extract-audio" ? "extract-audio" : ""} />}

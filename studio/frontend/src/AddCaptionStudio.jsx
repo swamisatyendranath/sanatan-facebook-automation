@@ -28,7 +28,11 @@ import {
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
-export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboardTitle = "" }) {
+export default function AddCaptionStudio({
+  storyboardVideoBlob = null,
+  storyboardTitle = "",
+  storyboardCaptionScript = "",
+}) {
   const [videoFile, setVideoFile] = useState(null);
   const [videoUrl, setVideoUrl] = useState("");
   const [videoUrlInput, setVideoUrlInput] = useState("");
@@ -49,6 +53,9 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
   const [notice, setNotice] = useState("");
   const [largeFileWarning, setLargeFileWarning] = useState("");
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
+  const [attachedAudioUrl, setAttachedAudioUrl] = useState("");
+  const [attachedAudioDuration, setAttachedAudioDuration] = useState(0);
+  const [voiceBusy, setVoiceBusy] = useState(false);
 
   const [exportBusy, setExportBusy] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
@@ -59,6 +66,7 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
 
   const videoObjectUrlRef = useRef("");
   const previewVideoRef = useRef(null);
+  const attachedAudioRef = useRef(null);
 
   useEffect(() => {
     if (!isPreviewPlaying) return undefined;
@@ -103,6 +111,8 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
     setVideoFile(fileObj);
     setVideoSourceName(fileObj.name);
     setExportedWebmBlob(null);
+    setAttachedAudioUrl("");
+    setAttachedAudioDuration(0);
     setMp4Progress(0);
     setMp4Status("");
     setError("");
@@ -141,6 +151,8 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
       setVideoFile(null);
       setVideoSourceName(cleanName);
       setExportedWebmBlob(null);
+      setAttachedAudioUrl("");
+      setAttachedAudioDuration(0);
       setMp4Progress(0);
       setMp4Status("");
       setLargeFileWarning("");
@@ -222,6 +234,11 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
         sourceMedia = new File([blob], videoSourceName || "remote-video.mp4", { type: blob.type || "video/mp4" });
       }
       const extracted = await extractAudioBlobsFromFile(sourceMedia, msg => setAiStatus(msg));
+      if (extracted.hasAudibleSound === false) {
+        throw new Error(
+          "This video contains silence (no spoken audio track). Type or paste your Hindi/English lines below and click \"Generate & Attach Audio\", or upload a video with speech."
+        );
+      }
       const audioBlob = extracted.mp3Blob || extracted.wavBlob;
       if (!audioBlob) throw new Error("Could not extract audio from this video.");
       if (audioBlob.size > 13.5 * 1024 * 1024) {
@@ -260,6 +277,47 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
     } finally {
       setAiBusy(false);
       setAiStatus("");
+    }
+  }
+
+  async function generateAndAttachVoiceover() {
+    const cleanScript = scriptInput.trim();
+    if (!cleanScript || voiceBusy) return;
+    setVoiceBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const resp = await studioFetch(`${API}/api/voiceover/gemini`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: cleanScript,
+          language: captionLanguage,
+          voice_preset: captionLanguage === "Hindi" ? "male_hindi" : "Aoede",
+          project_title: videoSourceName || storyboardTitle || "CaptionVoiceover",
+        }),
+      });
+      const data = await safeParseJson(resp);
+      if (!resp.ok || !data.audio_data) {
+        throw new Error(data.detail || "Could not generate dialogue/narration audio.");
+      }
+      const audioUrl = `data:${data.mime_type || "audio/wav"};base64,${data.audio_data}`;
+      setAttachedAudioUrl(audioUrl);
+      const measuredDur = await new Promise(resolve => {
+        const el = new Audio(audioUrl);
+        el.onloadedmetadata = () => resolve(Number(el.duration) || 0);
+        el.onerror = () => resolve(0);
+      });
+      setAttachedAudioDuration(measuredDur);
+      const targetDur = Math.max(2, videoDuration || measuredDur || 6);
+      setCues(buildTimedSentenceCues(cleanScript, targetDur, 64));
+      setNotice(
+        `Attached ${captionLanguage} ${captionStyle} audio (${data.provider || "TTS"}${measuredDur ? ` · ${measuredDur.toFixed(1)}s` : ""}) and synced word-by-word captions.`
+      );
+    } catch (err) {
+      setError(err?.message || "Failed to generate speech audio.");
+    } finally {
+      setVoiceBusy(false);
     }
   }
 
@@ -343,14 +401,24 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
       if (!mimeType) throw new Error("No supported WebM encoder found in this browser.");
 
       stream = canvas.captureStream(24);
+      let attachedVoiceSource = null;
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       if (AudioContextClass) {
         try {
           audioContext = new AudioContextClass();
           if (audioContext.state === "suspended") await audioContext.resume();
           const audioDest = audioContext.createMediaStreamDestination();
-          const source = audioContext.createMediaElementSource(vid);
-          source.connect(audioDest);
+          if (attachedAudioUrl) {
+            const voiceBytes = await (await fetch(attachedAudioUrl)).arrayBuffer();
+            const voiceBuf = await audioContext.decodeAudioData(voiceBytes);
+            attachedVoiceSource = audioContext.createBufferSource();
+            attachedVoiceSource.buffer = voiceBuf;
+            attachedVoiceSource.connect(audioDest);
+            vid.muted = true;
+          } else {
+            const source = audioContext.createMediaElementSource(vid);
+            source.connect(audioDest);
+          }
           audioDest.stream.getAudioTracks().forEach(track => stream.addTrack(track));
         } catch {
           // Video may have no audio track or restricted element capture; proceed cleanly.
@@ -367,6 +435,9 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
 
       vid.currentTime = 0;
       recorder.start(250);
+      if (attachedVoiceSource) {
+        attachedVoiceSource.start();
+      }
       await vid.play().catch(() => {
         vid.muted = true;
         return vid.play();
@@ -571,7 +642,12 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
               type="button"
               className="secondary-btn"
               style={{ marginBottom: "12px", width: "100%" }}
-              onClick={() => loadVideoBlobOrFile(storyboardVideoBlob, `${storyboardTitle || "StoryboardDraft"}.webm`)}
+              onClick={() => {
+                loadVideoBlobOrFile(storyboardVideoBlob, `${storyboardTitle || "StoryboardDraft"}.webm`);
+                if (storyboardCaptionScript.trim() && !scriptInput.trim()) {
+                  setScriptInput(storyboardCaptionScript.trim());
+                }
+              }}
             >
               <Film size={15} /> Use Rendered Storyboard Draft
             </button>
@@ -648,12 +724,31 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
               type="button"
               className="secondary-btn"
               onClick={autoTranscribeVideoAudio}
-              disabled={(!videoFile && !videoUrl) || aiBusy || !captionsEnabled}
+              disabled={(!videoFile && !videoUrl) || aiBusy || voiceBusy || !captionsEnabled}
             >
               {aiBusy ? <LoaderCircle className="spin" size={14} /> : <AudioLines size={14} />}
               Auto-Generate from Video Audio ({captionLanguage})
             </button>
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={generateAndAttachVoiceover}
+              disabled={!scriptInput.trim() || voiceBusy || aiBusy}
+              title="Generate spoken Hindi/English dialogue or narration audio for silent animated videos"
+            >
+              {voiceBusy ? <LoaderCircle className="spin" size={14} /> : <AudioLines size={14} />}
+              {voiceBusy ? "Generating Audio…" : `Generate & Attach ${captionLanguage} Audio`}
+            </button>
           </div>
+
+          {attachedAudioUrl && (
+            <div style={{ marginTop: "10px", display: "grid", gap: "4px" }}>
+              <label className="field-label" style={{ margin: 0 }}>
+                ATTACHED {captionLanguage.toUpperCase()} {captionStyle.toUpperCase()} AUDIO{attachedAudioDuration ? ` (${attachedAudioDuration.toFixed(1)}s)` : ""}
+              </label>
+              <audio ref={attachedAudioRef} controls src={attachedAudioUrl} style={{ width: "100%" }} />
+            </div>
+          )}
 
           <div className="song-label-row" style={{ marginTop: "14px", marginBottom: "6px", flexWrap: "wrap", gap: "8px" }}>
             <label className="field-label" style={{ margin: 0 }}>FULL-SENTENCE SCRIPT / CAPTIONS (1 SENTENCE PER LINE)</label>
@@ -782,11 +877,27 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
                     setCues(buildTimedSentenceCues(scriptInput, dur || 12, 64));
                   }
                 }}
-                onPlay={() => setIsPreviewPlaying(true)}
-                onPause={() => setIsPreviewPlaying(false)}
-                onEnded={() => setIsPreviewPlaying(false)}
+                onPlay={e => {
+                  setIsPreviewPlaying(true);
+                  if (attachedAudioRef.current) {
+                    attachedAudioRef.current.currentTime = e.currentTarget.currentTime || 0;
+                    attachedAudioRef.current.play().catch(() => {});
+                  }
+                }}
+                onPause={() => {
+                  setIsPreviewPlaying(false);
+                  if (attachedAudioRef.current) attachedAudioRef.current.pause();
+                }}
+                onEnded={() => {
+                  setIsPreviewPlaying(false);
+                  if (attachedAudioRef.current) attachedAudioRef.current.pause();
+                }}
                 onTimeUpdate={e => setCurrentTime(e.currentTarget.currentTime)}
-                onSeeked={e => setCurrentTime(e.currentTarget.currentTime)}
+                onSeeked={e => {
+                  const t = e.currentTarget.currentTime;
+                  setCurrentTime(t);
+                  if (attachedAudioRef.current) attachedAudioRef.current.currentTime = t;
+                }}
               />
               {captionsEnabled && progressivePreview?.words?.length > 0 && (
                 <div className={`caption-live-overlay ${captionStyle}`}>
