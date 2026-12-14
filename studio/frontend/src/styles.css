@@ -586,8 +586,9 @@
 
 .caption-studio-grid{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:18px;align-items:start}
 .caption-upload-card{display:grid;gap:10px;width:100%;max-width:100%;box-sizing:border-box;border:1px dashed #6b5633;border-radius:11px;background:#11100d;padding:14px}
-.caption-direct-file-input{width:100%;color:#e7dcc7;font-size:12px;cursor:pointer}
-.caption-direct-file-input::file-selector-button{height:38px;margin-right:12px;border:1px solid #d6b36d;border-radius:7px;background:linear-gradient(135deg,#d8b775,#ae8643);color:#17130c;padding:0 15px;font-size:11px;font-weight:700;cursor:pointer}
+.caption-direct-file-input{width:100%;color:#e7dcc7;font-size:12px;min-height:38px}
+.caption-allfiles-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 9px;border-radius:8px;background:#0d0c0a;border:1px solid #29241d;font-size:10px;color:#b2a898}
+.caption-allfiles-row input{color:#e7dcc7;font-size:11px;max-width:100%}
 .caption-upload-debug{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:8px;background:#0e0d0b;border:1px solid #2b261f;font-size:10px;color:#9d9486}
 .caption-upload-debug span{min-width:0;overflow-wrap:anywhere;flex:1 1 200px}
 .caption-url-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

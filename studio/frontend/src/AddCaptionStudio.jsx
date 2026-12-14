@@ -495,26 +495,45 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
           <div className="voice-section-title"><Captions size={17} /><strong>01 · Upload Video &amp; Caption Controls</strong></div>
 
           <div className="caption-upload-card" style={{ marginBottom: "8px" }}>
+            <label htmlFor="caption-video-file-input" className="field-label" style={{ marginBottom: "2px" }}>
+              SELECT VIDEO FILE (STANDARD ANDROID / TABLET PICKER)
+            </label>
             <input
               id="caption-video-file-input"
               ref={fileInputRef}
               type="file"
-              accept="video/*"
+              accept="video/*,audio/*,.mp4,.webm,.mov,.mkv,.avi"
               className="caption-direct-file-input"
               onClick={() => {
-                setPickerDebug(`click: file input clicked at ${new Date().toLocaleTimeString()}`);
+                window.setTimeout(() => {
+                  setPickerDebug(`click: video input clicked at ${new Date().toLocaleTimeString()}`);
+                }, 150);
               }}
               onChange={handleVideoSelect}
               aria-label="Upload video file to add captions"
             />
+            <div className="caption-allfiles-row">
+              <span>If Xiaomi/Android blocks media-only filter, use bare native chooser:</span>
+              <input
+                id="caption-video-allfiles-input"
+                type="file"
+                onClick={() => {
+                  window.setTimeout(() => {
+                    setPickerDebug(`click: bare all-files input clicked at ${new Date().toLocaleTimeString()}`);
+                  }, 150);
+                }}
+                onChange={handleVideoSelect}
+                aria-label="Choose any video file without MIME filter"
+              />
+            </div>
             <div className="extract-upload-meta">
-              <strong>{videoSourceName || "Choose a video file above (all video sizes supported)"}</strong>
+              <strong>{videoSourceName || "No video selected yet"}</strong>
               <span>
                 {videoFile
                   ? `${(videoFile.size / (1024 * 1024)).toFixed(2)} MB${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
                   : videoUrl
                     ? `URL loaded${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
-                    : "Direct native browser file picker (accept=video/*)"}
+                    : "Supports MP4, WebM, MOV, MKV, AVI (including >300 MB files)"}
               </span>
             </div>
           </div>
