@@ -1,6 +1,6 @@
 /**
- * Clean single-line full-sentence caption splitter and canvas overlay renderer.
- * Displays one readable sentence/phrase at a time (never word-by-word).
+ * Clean single-line sentence caption splitter and pure-text word-by-word canvas renderer.
+ * Builds each sentence progressively word-by-word in sync with audio/timing without any box backdrop.
  */
 
 export function normalizeCaptionText(rawText) {
@@ -116,58 +116,132 @@ export function drawRoundedRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-export function drawSingleLineCaption(ctx, rawLine, { width, height, captionStyle = "narration" }) {
-  const text = normalizeCaptionText(rawLine).replace(/\n+/g, " ");
-  if (!text || !width || !height) return;
+export function getProgressiveCueWords(cueOrText, currentSec = null) {
+  const isCueObj = cueOrText && typeof cueOrText === "object";
+  const rawText = isCueObj ? cueOrText.text : cueOrText;
+  const fullText = normalizeCaptionText(rawText).replace(/\n+/g, " ");
+  if (!fullText) {
+    return { fullText: "", words: [], activeIndex: -1, visibleCount: 0, totalWords: 0 };
+  }
+
+  const allWords = fullText.split(/\s+/).filter(Boolean);
+  if (!allWords.length) {
+    return { fullText: "", words: [], activeIndex: -1, visibleCount: 0, totalWords: 0 };
+  }
+
+  if (
+    isCueObj
+    && currentSec !== null
+    && currentSec !== undefined
+    && Number.isFinite(Number(currentSec))
+    && Number.isFinite(Number(cueOrText.start_sec))
+    && Number.isFinite(Number(cueOrText.end_sec))
+  ) {
+    const start = Number(cueOrText.start_sec);
+    const end = Number(cueOrText.end_sec);
+    const duration = Math.max(0.15, end - start);
+    const progress = Math.max(0, Math.min(1, (Number(currentSec) - start) / duration));
+    const visibleCount = Math.max(1, Math.min(allWords.length, Math.floor(progress * allWords.length) + 1));
+    return {
+      fullText,
+      words: allWords.slice(0, visibleCount),
+      activeIndex: visibleCount - 1,
+      visibleCount,
+      totalWords: allWords.length,
+    };
+  }
+
+  return {
+    fullText,
+    words: allWords,
+    activeIndex: -1,
+    visibleCount: allWords.length,
+    totalWords: allWords.length,
+  };
+}
+
+export function drawSingleLineCaption(
+  ctx,
+  rawLine,
+  { width, height, captionStyle = "narration", cue = null, currentSec = null }
+) {
+  const progressive = getProgressiveCueWords(cue || rawLine, currentSec);
+  const fullText = progressive.fullText;
+  const visibleWords = progressive.words;
+  if (!fullText || !visibleWords.length || !width || !height) return;
 
   const isPortrait = height > width;
   const isDialogue = String(captionStyle || "").toLowerCase().includes("dial");
-  const maxBoxWidth = Math.round(width * (isPortrait ? 0.90 : 0.86));
-  const horizontalPad = Math.max(18, Math.round(width * 0.022));
-  const maxTextWidth = maxBoxWidth - horizontalPad * 2;
+  const maxTextWidth = Math.round(width * (isPortrait ? 0.88 : 0.84));
 
-  let fontSize = isPortrait ? Math.round(width * 0.043) : Math.round(width * 0.029);
-  const minFontSize = isPortrait ? 18 : 19;
+  // Size font against full sentence so words never jump or resize mid-sentence.
+  let fontSize = isPortrait ? Math.round(width * 0.045) : Math.round(width * 0.031);
+  const minFontSize = isPortrait ? 18 : 20;
   const fontFamily = "'Noto Sans Devanagari', 'DM Sans', system-ui, sans-serif";
 
   ctx.save();
   while (fontSize > minFontSize) {
-    ctx.font = `600 ${fontSize}px ${fontFamily}`;
-    if (ctx.measureText(text).width <= maxTextWidth) break;
+    ctx.font = `700 ${fontSize}px ${fontFamily}`;
+    if (ctx.measureText(fullText).width <= maxTextWidth * 0.94) break;
     fontSize -= 1;
   }
-  ctx.font = `600 ${fontSize}px ${fontFamily}`;
 
-  const measuredWidth = Math.min(maxTextWidth, ctx.measureText(text).width);
-  const boxWidth = Math.min(maxBoxWidth, Math.ceil(measuredWidth + horizontalPad * 2));
-  const boxHeight = Math.round(fontSize * 1.95);
-  const centerY = isPortrait ? Math.round(height * 0.86) : Math.round(height * 0.895);
-  const boxX = Math.round((width - boxWidth) / 2);
-  const boxY = Math.round(centerY - boxHeight / 2);
+  const activeScale = 1.07;
+  const activeFontSize = Math.round(fontSize * activeScale);
+  const baseFont = `700 ${fontSize}px ${fontFamily}`;
+  const activeFont = `800 ${activeFontSize}px ${fontFamily}`;
 
-  // Subtle bottom readability gradient behind caption pill
-  const gradHeight = Math.round(height * 0.24);
-  const shade = ctx.createLinearGradient(0, height - gradHeight, 0, height);
-  shade.addColorStop(0, "rgba(0,0,0,0)");
-  shade.addColorStop(1, "rgba(0,0,0,0.48)");
-  ctx.fillStyle = shade;
-  ctx.fillRect(0, height - gradHeight, width, gradHeight);
+  ctx.font = baseFont;
+  const spaceWidth = Math.max(4, ctx.measureText(" ").width * 1.05);
+  const wordLayouts = visibleWords.map((word, idx) => {
+    const isActive = idx === progressive.activeIndex;
+    ctx.font = isActive ? activeFont : baseFont;
+    return {
+      word,
+      isActive,
+      font: isActive ? activeFont : baseFont,
+      fontSize: isActive ? activeFontSize : fontSize,
+      width: ctx.measureText(word).width,
+    };
+  });
 
-  // Clean frosted dark pill backdrop
-  drawRoundedRectPath(ctx, boxX, boxY, boxWidth, boxHeight, Math.round(boxHeight / 2));
-  ctx.fillStyle = isDialogue ? "rgba(18, 14, 10, 0.80)" : "rgba(10, 10, 14, 0.76)";
-  ctx.fill();
-  ctx.lineWidth = 1.4;
-  ctx.strokeStyle = isDialogue ? "rgba(216, 182, 111, 0.72)" : "rgba(255, 255, 255, 0.24)";
-  ctx.stroke();
+  const totalLineWidth = wordLayouts.reduce((sum, item, idx) => (
+    sum + item.width + (idx > 0 ? spaceWidth : 0)
+  ), 0);
+  const fitScale = totalLineWidth > maxTextWidth ? maxTextWidth / totalLineWidth : 1;
+  const centerY = isPortrait ? Math.round(height * 0.87) : Math.round(height * 0.90);
 
-  // Single centered full sentence line
+  let cursorX = (width - totalLineWidth * fitScale) / 2;
+
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
-  ctx.shadowBlur = 6;
-  ctx.shadowOffsetY = 1;
-  ctx.fillStyle = isDialogue ? "#fff5dd" : "#faf7f0";
-  ctx.fillText(text, width / 2, centerY + 1, maxTextWidth);
+  ctx.lineJoin = "round";
+  ctx.miterLimit = 2;
+
+  for (const item of wordLayouts) {
+    const scaledWidth = item.width * fitScale;
+    const wordCenterX = cursorX + scaledWidth / 2;
+    const renderFontSize = Math.max(14, Math.round(item.fontSize * fitScale));
+    ctx.font = `${item.isActive ? 800 : 700} ${renderFontSize}px ${fontFamily}`;
+
+    // Pure text only (no background pill/box): thick dark outline + deep shadow for crisp readability.
+    ctx.shadowColor = "rgba(0, 0, 0, 0.94)";
+    ctx.shadowBlur = Math.max(6, Math.round(renderFontSize * 0.26));
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2;
+    ctx.lineWidth = Math.max(3.5, Math.round(renderFontSize * 0.22));
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.94)";
+    ctx.strokeText(item.word, wordCenterX, centerY);
+
+    ctx.shadowBlur = 2;
+    ctx.shadowOffsetY = 1;
+    ctx.fillStyle = item.isActive
+      ? "#ffd97d"
+      : (isDialogue ? "#fff8e8" : "#ffffff");
+    ctx.fillText(item.word, wordCenterX, centerY);
+
+    cursorX += scaledWidth + spaceWidth * fitScale;
+  }
+
   ctx.restore();
 }

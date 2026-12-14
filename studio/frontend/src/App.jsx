@@ -1770,6 +1770,8 @@ function App() {
                 width,
                 height,
                 captionStyle: effectiveCaptionStyle,
+                cue: activeCue,
+                currentSec: elapsedMs / 1000,
               });
             }
           }

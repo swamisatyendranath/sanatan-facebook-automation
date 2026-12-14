@@ -8,6 +8,7 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  Upload,
   WandSparkles,
   X,
 } from "lucide-react";
@@ -22,6 +23,7 @@ import {
   buildTimedSentenceCues,
   drawSingleLineCaption,
   findActiveCaptionCue,
+  getProgressiveCueWords,
 } from "./captionRenderer.js";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -46,7 +48,7 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [largeFileWarning, setLargeFileWarning] = useState("");
-  const [pickerDebug, setPickerDebug] = useState("Ready · Choose a video file or paste a direct video URL below");
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
 
   const [exportBusy, setExportBusy] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
@@ -57,7 +59,19 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
 
   const videoObjectUrlRef = useRef("");
   const previewVideoRef = useRef(null);
-  const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!isPreviewPlaying) return undefined;
+    let rafId = 0;
+    const syncTime = () => {
+      if (previewVideoRef.current) {
+        setCurrentTime(previewVideoRef.current.currentTime || 0);
+      }
+      rafId = requestAnimationFrame(syncTime);
+    };
+    rafId = requestAnimationFrame(syncTime);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPreviewPlaying]);
 
   function setObjectVideoUrl(nextUrl) {
     if (videoObjectUrlRef.current && videoObjectUrlRef.current.startsWith("blob:") && videoObjectUrlRef.current !== nextUrl) {
@@ -108,16 +122,9 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
     try {
       const file = event.target.files?.[0] || null;
       event.target.value = "";
-      if (!file) {
-        setPickerDebug(`change: no file selected (cancelled) at ${new Date().toLocaleTimeString()}`);
-        return;
-      }
-      setPickerDebug(
-        `change: selected "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB · ${file.type || "video"})`
-      );
+      if (!file) return;
       loadVideoBlobOrFile(file, file.name);
     } catch (err) {
-      setPickerDebug(`error: ${err?.message || String(err)}`);
       setError(err?.message || "Could not read selected video file.");
     }
   }
@@ -143,11 +150,8 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
       setVideoDimensions({ width: 0, height: 0 });
       setObjectVideoUrl(parsed.toString());
       setNotice(`Loaded video URL: ${cleanName}`);
-      setPickerDebug(`url: loaded "${cleanName}" cleanly`);
     } catch (err) {
-      const msg = err?.message || "Invalid video URL.";
-      setError(msg);
-      setPickerDebug(`error: ${msg}`);
+      setError(err?.message || "Invalid video URL.");
     }
   }
 
@@ -278,6 +282,17 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
     return findActiveCaptionCue(cues, currentTime);
   }, [captionsEnabled, cues, currentTime]);
 
+  const progressivePreview = useMemo(() => {
+    if (!captionsEnabled) return null;
+    if (activePreviewCue?.text) {
+      return getProgressiveCueWords(activePreviewCue, currentTime);
+    }
+    if (currentTime === 0 && cues[0]?.text) {
+      return getProgressiveCueWords(cues[0], 0);
+    }
+    return null;
+  }, [captionsEnabled, activePreviewCue, cues, currentTime]);
+
   async function renderAndDownloadCaptionedWebm() {
     if (!videoUrl || exportBusy) return;
     if (captionsEnabled && !cues.some(c => String(c.text || "").trim())) {
@@ -367,7 +382,13 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
           if (captionsEnabled) {
             const cue = findActiveCaptionCue(cues, vid.currentTime);
             if (cue?.text) {
-              drawSingleLineCaption(ctx, cue.text, { width, height, captionStyle });
+              drawSingleLineCaption(ctx, cue.text, {
+                width,
+                height,
+                captionStyle,
+                cue,
+                currentSec: vid.currentTime,
+              });
             }
           }
           setExportProgress(Math.min(99, Math.round((vid.currentTime / totalSec) * 100)));
@@ -494,51 +515,32 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
         <div className="form-panel">
           <div className="voice-section-title"><Captions size={17} /><strong>01 · Upload Video &amp; Caption Controls</strong></div>
 
-          <div className="caption-upload-card" style={{ marginBottom: "8px" }}>
-            <label htmlFor="caption-video-file-input" className="field-label" style={{ marginBottom: "2px" }}>
-              SELECT VIDEO FILE (STANDARD ANDROID / TABLET PICKER)
-            </label>
+          <label className="field-label">VIDEO FILE (.MP4, .WEBM, .MOV, .MKV, .AVI)</label>
+          <div className="extract-upload-dropzone" style={{ marginBottom: "10px" }}>
             <input
-              id="caption-video-file-input"
-              ref={fileInputRef}
               type="file"
               accept="video/*,audio/*,.mp4,.webm,.mov,.mkv,.avi"
-              className="caption-direct-file-input"
-              onClick={() => {
-                window.setTimeout(() => {
-                  setPickerDebug(`click: video input clicked at ${new Date().toLocaleTimeString()}`);
-                }, 150);
-              }}
+              className="extract-upload-overlay-input"
+              onClick={e => { e.currentTarget.value = ""; }}
               onChange={handleVideoSelect}
               aria-label="Upload video file to add captions"
             />
-            <div className="caption-allfiles-row">
-              <span>If Xiaomi/Android blocks media-only filter, use bare native chooser:</span>
-              <input
-                id="caption-video-allfiles-input"
-                type="file"
-                onClick={() => {
-                  window.setTimeout(() => {
-                    setPickerDebug(`click: bare all-files input clicked at ${new Date().toLocaleTimeString()}`);
-                  }, 150);
-                }}
-                onChange={handleVideoSelect}
-                aria-label="Choose any video file without MIME filter"
-              />
-            </div>
-            <div className="extract-upload-meta">
-              <strong>{videoSourceName || "No video selected yet"}</strong>
-              <span>
-                {videoFile
-                  ? `${(videoFile.size / (1024 * 1024)).toFixed(2)} MB${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
-                  : videoUrl
-                    ? `URL loaded${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
-                    : "Supports MP4, WebM, MOV, MKV, AVI (including >300 MB files)"}
+            <div className="extract-upload-visual">
+              <span className="primary-btn extract-upload-pill">
+                <Upload size={15} />
+                Upload Video
               </span>
+              <div className="extract-upload-meta">
+                <strong>{videoSourceName || "Tap Upload Video to choose a video file"}</strong>
+                <span>
+                  {videoFile
+                    ? `${(videoFile.size / (1024 * 1024)).toFixed(2)} MB${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""} · Tap again to switch`
+                    : videoUrl
+                      ? `URL loaded${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
+                      : "Supports MP4, WebM, MOV, MKV, AVI (including >300 MB files)"}
+                </span>
+              </div>
             </div>
-          </div>
-          <div className="caption-upload-debug" style={{ marginBottom: "10px" }}>
-            <span>Status: {pickerDebug}</span>
           </div>
           <div className="caption-url-row" style={{ marginBottom: "12px" }}>
             <input
@@ -780,12 +782,22 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
                     setCues(buildTimedSentenceCues(scriptInput, dur || 12, 64));
                   }
                 }}
+                onPlay={() => setIsPreviewPlaying(true)}
+                onPause={() => setIsPreviewPlaying(false)}
+                onEnded={() => setIsPreviewPlaying(false)}
                 onTimeUpdate={e => setCurrentTime(e.currentTarget.currentTime)}
                 onSeeked={e => setCurrentTime(e.currentTarget.currentTime)}
               />
-              {captionsEnabled && (activePreviewCue?.text || cues[0]?.text) && (
+              {captionsEnabled && progressivePreview?.words?.length > 0 && (
                 <div className={`caption-live-overlay ${captionStyle}`}>
-                  <span>{activePreviewCue?.text || (currentTime === 0 ? cues[0]?.text : "")}</span>
+                  {progressivePreview.words.map((word, idx) => (
+                    <span
+                      key={`${activePreviewCue?.id || "preview"}-${idx}-${word}`}
+                      className={`caption-live-word${idx === progressivePreview.activeIndex ? " active" : ""}`}
+                    >
+                      {word}
+                    </span>
+                  ))}
                 </div>
               )}
             </div>
