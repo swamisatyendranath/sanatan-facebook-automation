@@ -1029,12 +1029,13 @@ function App() {
       : "";
     const lowAll = `${character?.display_name || ""} ${identity} ${negList}`.toLowerCase();
     const isHumbleAscetic = ["sudama", "सुदामा", "poor", "torn", "simple white dhoti", "no crown", "no gold"].some(t => lowAll.includes(t));
+    const isNoCrown = isHumbleAscetic || ["bhasmasur", "भस्मासुर"].some(t => lowAll.includes(t));
     const wardrobeLine = wardrobeParts.length
       ? `${wardrobeParts.join(". ")}.`
       : isHumbleAscetic
         ? "Wearing a simple humble worn white cotton dhoti, NO crown, NO gold jewelry, authentic weathered fabric."
         : "Wearing authentic character-appropriate traditional Indian attire matching the identity bible with detailed natural fabric and realistic skin pores.";
-    const negativeRule = [negList, isHumbleAscetic ? "no crown, no gold jewelry, no royal silk robes" : ""]
+    const negativeRule = [negList, isHumbleAscetic ? "no crown, no gold jewelry, no royal silk robes" : isNoCrown ? "no crown" : ""]
       .filter(Boolean)
       .join(", ");
     return `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. Identity bible: ${identity.slice(0, 720)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Photographed on a real cinematic set with a fitting atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}. ` : ""}Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
@@ -1044,14 +1045,20 @@ function App() {
     const bibles = selectedPlan?.character_bibles || [];
     if (!bibles.length) return [];
     const ids = Array.isArray(scene?.character_ids) ? scene.character_ids : [];
-    const text = `${scene?.visual_prompt || ""} ${scene?.dialogue_hindi || ""} ${scene?.title || ""}`.toLowerCase();
-    const matched = bibles.filter(character => {
-      if (ids.includes(character.character_id)) return true;
+    const visualLower = String(scene?.visual_prompt || "").toLowerCase();
+    const fullLower = `${scene?.visual_prompt || ""} ${scene?.dialogue_hindi || ""} ${scene?.title || ""}`.toLowerCase();
+    const matchesInText = (character, text) => {
+      const cidClean = String(character.character_id || "").toLowerCase().replace(/-/g, " ");
       const cname = String(character.display_name || "").toLowerCase();
       if (cname && text.includes(cname)) return true;
-      const tokens = cname.split(/[\s,()/]+/).filter(tok => tok.length >= 3 && !["lord", "shri", "shree", "bhagwan", "भगवान", "श्री"].includes(tok));
+      if (cidClean && text.includes(cidClean)) return true;
+      const tokens = cname.split(/[\s,()/]+/).filter(tok => tok.length >= 3 && !["lord", "shri", "shree", "bhagwan", "भगवान", "श्री", "देवी"].includes(tok));
       return tokens.some(tok => text.includes(tok));
-    });
+    };
+    const matchedInVisual = visualLower ? bibles.filter(character => matchesInText(character, visualLower)) : [];
+    const matched = matchedInVisual.length
+      ? matchedInVisual
+      : bibles.filter(character => ids.includes(character.character_id) || matchesInText(character, fullLower));
     return matched.length ? matched : bibles.slice(0, 2);
   }
 
@@ -1192,7 +1199,7 @@ function App() {
     if (String(scenesVal) !== "auto" && Number(scenesVal) >= 3) {
       clips = Math.round(Number(scenesVal));
     } else if (!isDoc) {
-      clips = Math.max(5, Math.min(8, Math.round(dur / 7)));
+      clips = Math.max(5, Math.min(20, Math.round(dur / (dur >= 90 ? 9 : 7.5))));
     } else if (dur <= 150) {
       clips = Math.max(11, Math.min(14, Math.round(dur / 10)));
     } else if (dur <= 210) {
@@ -1234,6 +1241,7 @@ function App() {
           scenes: storySceneCount === "auto" ? "auto" : Number(storySceneCount),
           scene_count: storySceneCount === "auto" ? "auto" : Number(storySceneCount),
           target_duration_seconds: Number(storyTargetDuration) || (preview.isDoc ? 240 : 45),
+          story_driven: preview.isDoc || Number(storyTargetDuration) >= 90 || storySceneCount === "auto",
           visual_style: storyVisualStyle,
           voice_preset: storyVoicePreset,
           format: preview.isDoc ? "youtube" : "reel",
@@ -2052,7 +2060,10 @@ function App() {
             { value: 30, label: "30 seconds" },
             { value: 45, label: "45 seconds (Optimal)" },
             { value: 60, label: "60 seconds" },
-            { value: 90, label: "90 seconds" },
+            { value: 90, label: "90 seconds (Story-Driven)" },
+            { value: 120, label: "120 seconds (2 min Story)" },
+            { value: 150, label: "150 seconds (2.5 min Story)" },
+            { value: 180, label: "180 seconds (3 min Full Story)" },
           ];
 
     return (

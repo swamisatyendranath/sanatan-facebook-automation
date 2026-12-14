@@ -425,11 +425,20 @@ async function tryQwenImageEdit(
   }
   const gradioRatio = opts.aspectRatio === "4:5" ? "3:4" : opts.aspectRatio;
   const decodedRefs = opts.referenceImages.slice(0, 4).map((ref) => decodeBase64ImageDataUrl(ref));
-  const primaryLabel = opts.referenceLabels?.[0]?.trim() || "this character";
-  const editPrompt = `Preserve ONLY the exact facial identity, skin tone, hair/headwear, and canonical costume of ${primaryLabel} from the reference portrait, while placing them in a COMPLETELY NEW dynamic pose, framing, and brand-new environment matching the scene below (DO NOT keep the neutral/studio/previous backdrop or static standing pose from the reference): ${opts.fullPrompt}`;
+  const cleanLabels = (opts.referenceLabels || []).map((l) => String(l || "").trim()).filter(Boolean);
+  const primaryLabel = cleanLabels[0] || "this character";
+  const allLabels = cleanLabels.length >= 2 ? cleanLabels.join(" and ") : primaryLabel;
+  const editPrompt =
+    decodedRefs.length >= 2
+      ? `Preserve ONLY the exact facial identity, complexion, hair/headwear, and canonical costume of EACH referenced character (${allLabels}) from their portraits while placing ALL referenced characters as clearly separated distinct individuals in a COMPLETELY NEW dynamic pose, framing, and brand-new environment matching the scene below (DO NOT keep neutral studio backdrops, static standing poses, or merge outfits): ${opts.fullPrompt}`
+      : `Preserve ONLY the exact facial identity, skin tone, hair/headwear, and canonical costume of ${primaryLabel} from the reference portrait, while placing them in a COMPLETELY NEW dynamic pose, framing, and brand-new environment matching the scene below (DO NOT keep the neutral/studio/previous backdrop or static standing pose from the reference): ${opts.fullPrompt}`;
+  const candidateSpaces =
+    decodedRefs.length >= 2
+      ? DEFAULT_QWEN_IMAGE_EDIT_SPACES.filter((s) => s.toLowerCase().includes("qwen-image-2-1-turbo") || s.toLowerCase().includes("qwen-qwen-image-2-1-turbo"))
+      : DEFAULT_QWEN_IMAGE_EDIT_SPACES;
   const errors: string[] = [];
 
-  for (const sp of DEFAULT_QWEN_IMAGE_EDIT_SPACES) {
+  for (const sp of candidateSpaces) {
     const base = spaceUrl(sp);
     const isQwen21Turbo = sp.toLowerCase().includes("qwen-image-2-1-turbo") || sp.toLowerCase().includes("qwen-qwen-image-2-1-turbo");
     try {
@@ -1057,12 +1066,13 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
 
   const hasSingleRef = referenceImages.length === 1;
   const hasMultiRef = referenceImages.length >= 2;
+  const hasAnyRef = hasSingleRef || hasMultiRef;
   const runners: Array<[string, (fb: boolean) => Promise<Record<string, unknown>>]> = [];
   const addQwen = (spaces = DEFAULT_QWEN_IMAGE_SPACES) =>
     (!referenceImages.length || hasMultiRef) &&
     runners.push(["Qwen-Image (HF ZeroGPU)", (fb) => tryQwenImage(env, { fullPrompt, aspectRatio, width, height, guidance, seed, spaces, session: hfSession, fallbackUsed: fb })]);
   const addQwenEdit = () =>
-    hasSingleRef &&
+    hasAnyRef &&
     runners.push(["Qwen-Image-Edit (HF ZeroGPU)", (fb) => tryQwenImageEdit(env, { fullPrompt, aspectRatio, referenceImages, referenceLabels, width, height, guidance, seed, session: hfSession, fallbackUsed: fb })]);
   const addNvidia = () =>
     nvidiaReady &&
@@ -1099,7 +1109,10 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addPol();
   } else if (choice === "nvidia") {
     addNvidia();
-    if (hfReady) addQwen(["Qwen/Qwen-Image", "Qwen/Qwen-Image-2512", "multimodalart/Qwen-Image-Fast"]);
+    if (hfReady) {
+      if (hasAnyRef) addQwenEdit();
+      else addQwen(["Qwen/Qwen-Image", "Qwen/Qwen-Image-2512", "multimodalart/Qwen-Image-Fast"]);
+    }
     if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     addGeminiSafety();
     addCf();
@@ -1107,35 +1120,38 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addGeminiSafety();
     addImagen3();
     if (hfReady) {
-      if (hasSingleRef) addQwenEdit();
+      if (hasAnyRef) addQwenEdit();
       else addQwen(["Qwen/Qwen-Image", "Qwen/Qwen-Image-2512", "multimodalart/Qwen-Image-Fast"]);
     }
     addCf();
   } else if (choice === "qwen_image_2512") {
-    if (hasSingleRef) addQwenEdit();
+    if (hasAnyRef) addQwenEdit();
     else addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
+    if (hfReady && hasMultiRef) addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]);
     if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     addGeminiSafety();
     addCf();
   } else if (choice === "qwen_image") {
-    if (hasSingleRef) addQwenEdit();
+    if (hasAnyRef) addQwenEdit();
     else addQwen(DEFAULT_QWEN_IMAGE_SPACES);
-    if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     addGeminiSafety();
     addCf();
+    if (hfReady && hasMultiRef) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+    if (hfReady && !hasSingleRef) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
   } else {
     // Auto High-Quality Priority:
-    // - 1 Character Ref: 1) Qwen-Image-Edit (keeps character face/costume, replaces pose & scene) -> 2) Gemini Image -> 3) Cloudflare Workers AI
-    // - 2+ Character Refs or Text-only: 1) Qwen-Image (avoids merging outfits/dropping 2nd char) -> 2) FLUX.1-dev -> 3) NVIDIA NIM (text-only) -> 4) Imagen 3 (text-only) / Gemini Image -> 5) Cloudflare Workers AI
+    // - 1+ Character Ref: 1) Qwen-Image-Edit / Qwen-2.1-Turbo (keeps referenced character face/costume, replaces pose & scene) -> 2) Gemini Image (multi-ref inlineData) -> 3) Cloudflare FLUX.2-dev Ref Edit -> 4) Qwen/FLUX text safety net if multi-ref
+    // - Text-only: 1) Qwen-Image -> 2) FLUX.1-dev -> 3) NVIDIA NIM -> 4) Imagen 3 / Gemini Image -> 5) Cloudflare Workers AI
     if (hasSingleRef) {
       if (hfReady) addQwenEdit();
       addGeminiSafety();
       addCf();
     } else if (hasMultiRef) {
-      if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
-      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
+      if (hfReady) addQwenEdit();
       addGeminiSafety();
       addCf();
+      if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     } else {
       if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
       if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
