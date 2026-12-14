@@ -44,6 +44,7 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
   const [aiStatus, setAiStatus] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [largeFileWarning, setLargeFileWarning] = useState("");
   const [pickerDebug, setPickerDebug] = useState("Ready · Tap Upload Video above (accept=video/*)");
 
   const [exportBusy, setExportBusy] = useState(false);
@@ -83,12 +84,20 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
     const fileObj = fileOrBlob instanceof File
       ? fileOrBlob
       : new File([fileOrBlob], fileName, { type: fileOrBlob?.type || "video/webm" });
+    const sizeMb = (fileObj.size / (1024 * 1024)).toFixed(2);
     setVideoFile(fileObj);
     setExportedWebmBlob(null);
     setMp4Progress(0);
     setMp4Status("");
     setError("");
-    setNotice(`Loaded "${fileObj.name}" (${(fileObj.size / (1024 * 1024)).toFixed(2)} MB).`);
+    if (fileObj.size > 300 * 1024 * 1024) {
+      setLargeFileWarning(
+        `Large video (${sizeMb} MB): Live preview and single-line captions work directly, though AI audio extraction or in-browser WebM/MP4 encoding may take longer or hit mobile/tablet browser memory limits on very large files.`
+      );
+    } else {
+      setLargeFileWarning("");
+    }
+    setNotice(`Loaded "${fileObj.name}" (${sizeMb} MB).`);
     setCurrentTime(0);
     setObjectVideoUrl(URL.createObjectURL(fileObj));
   }
@@ -103,24 +112,20 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
     setPickerDebug(
       `Selected "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB · ${file.type || "video"}) · input reset OK`
     );
-    if (file.size > 300 * 1024 * 1024) {
-      setError("Video file exceeds 300 MB browser limit.");
-      return;
-    }
     loadVideoBlobOrFile(file, file.name);
   }
 
   function handleBackupDirectClick() {
     const el = fileInputRef.current;
     if (!el) {
-      setPickerDebug("Backup click failed: fileInputRef.current is null.");
+      setPickerDebug("Click failed: fileInputRef.current is null.");
       return;
     }
     try {
       el.click();
-      setPickerDebug("Backup .click() called cleanly · inputRef=true");
+      setPickerDebug(`Direct .click() triggered at ${new Date().toLocaleTimeString()} · inputRef=true`);
     } catch (err) {
-      setPickerDebug(`Backup .click() threw error: ${err?.message || String(err)}`);
+      setPickerDebug(`Direct .click() error: ${err?.message || String(err)}`);
     }
   }
 
@@ -478,26 +483,48 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
             />
             <label htmlFor="caption-video-file-input" className="caption-upload-box">
               <span className="caption-upload-visual">
-                <span className="primary-btn caption-upload-btn">
+                <button
+                  type="button"
+                  className="primary-btn caption-upload-btn"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleBackupDirectClick();
+                  }}
+                >
                   <Upload size={15} /> Upload Video
-                </span>
+                </button>
                 <span className="extract-upload-meta">
                   <strong>{videoFile ? videoFile.name : "Tap Upload Video to choose a video file"}</strong>
                   <span>
                     {videoFile
                       ? `${(videoFile.size / (1024 * 1024)).toFixed(2)} MB${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
-                      : "Native Android/Tablet gallery & file picker (accept=video/* · max 300 MB)"}
+                      : "Native Android/Tablet gallery & file picker (accept=video/* · all video sizes supported)"}
                   </span>
                 </span>
               </span>
             </label>
           </div>
-          <div className="caption-upload-debug" style={{ marginBottom: "12px" }}>
+          <div className="caption-upload-debug" style={{ marginBottom: "10px" }}>
             <span>Picker status: {pickerDebug}</span>
-            <button type="button" className="text-copy-btn" onClick={handleBackupDirectClick}>
-              Direct Picker Fallback
-            </button>
+            <div className="caption-upload-debug-actions">
+              <button type="button" className="text-copy-btn" onClick={handleBackupDirectClick}>
+                Direct Picker Fallback
+              </button>
+              <input
+                type="file"
+                accept="video/*"
+                className="caption-inline-native-input"
+                onChange={handleVideoSelect}
+                aria-label="Choose video via browser native file control"
+              />
+            </div>
           </div>
+          {largeFileWarning && (
+            <div className="notice" role="status" style={{ marginTop: 0, marginBottom: "12px", borderColor: "#8a5a18", background: "#24190a", color: "#f7c56e" }}>
+              {largeFileWarning}
+            </div>
+          )}
 
           {storyboardVideoBlob && (
             <button
