@@ -30,8 +30,26 @@ const STYLE_LABELS: Record<string, string> = {
   divine_watercolor: "Divine Watercolor",
 };
 
+export interface StoryArcBlueprint {
+  premise: string;
+  setup: string;
+  escalation_turning_point: string;
+  climax: string;
+  resolution: string;
+  recommended_duration_seconds: number;
+  required_characters: string[];
+}
+
+export interface ContinuityAuditReport {
+  required_characters: string[];
+  character_scene_map: Record<string, number[]>;
+  missing_characters_from_scenes: string[];
+  all_required_characters_tracked: boolean;
+}
+
 interface StoryboardSchedule {
   productionMode: ProductionMode;
+  durationMode: "story_driven" | "fixed";
   format: "reel" | "youtube";
   aspectRatio: "9:16" | "16:9";
   resolution: "1080x1920" | "1920x1080";
@@ -51,12 +69,23 @@ export function computeStoryboardSchedule(body: Record<string, unknown>): Storyb
   const resolution = isDocumentary ? "1920x1080" : "1080x1920";
   const canvaPreset = isDocumentary ? "thumbnail" : "shorts";
 
-  const rawTargetDuration = Number(
-    body.target_duration_seconds ?? body.duration_seconds ?? body.target_duration_sec ?? (isDocumentary ? 180 : 45),
-  );
+  const rawDurationToken = body.target_duration_seconds ?? body.duration_seconds ?? body.target_duration_sec;
+  const rawDurationStr = String(rawDurationToken ?? "").trim().toLowerCase();
+  const isStoryDrivenDuration =
+    body.story_driven === true ||
+    String(body.duration_mode || "").trim().toLowerCase() === "story_driven" ||
+    rawDurationStr === "auto" ||
+    rawDurationStr === "story" ||
+    rawDurationStr === "story_driven" ||
+    (rawDurationToken === undefined && String(body.scenes ?? body.scene_count ?? "auto").trim().toLowerCase() === "auto");
+
+  const durationMode: "story_driven" | "fixed" = isStoryDrivenDuration ? "story_driven" : "fixed";
+  const rawTargetDuration = Number(rawDurationToken ?? (isDocumentary ? 180 : isStoryDrivenDuration ? 90 : 45));
+  const maxShortsCap = 180;
+  const defaultFallbackDur = isDocumentary ? 180 : isStoryDrivenDuration ? 90 : 45;
   const targetDurationSeconds = isDocumentary
-    ? Math.max(60, Math.min(720, Math.round(Number.isFinite(rawTargetDuration) ? rawTargetDuration : 180)))
-    : Math.max(20, Math.min(120, Math.round(Number.isFinite(rawTargetDuration) ? rawTargetDuration : 45)));
+    ? Math.max(60, Math.min(720, Math.round(Number.isFinite(rawTargetDuration) && rawTargetDuration > 0 ? rawTargetDuration : defaultFallbackDur)))
+    : Math.max(20, Math.min(maxShortsCap, Math.round(Number.isFinite(rawTargetDuration) && rawTargetDuration > 0 ? rawTargetDuration : defaultFallbackDur)));
 
   const rawScenes = body.scenes ?? body.scene_count;
   const isAutoScenes =
@@ -68,8 +97,10 @@ export function computeStoryboardSchedule(body: Record<string, unknown>): Storyb
   let clipCount: number;
   if (isAutoScenes) {
     if (!isDocumentary) {
-      // YouTube Shorts / Reels: 5 to 8 fast-paced clips (~6-8s/clip, opening with 3-5s hook)
-      clipCount = Math.max(5, Math.min(8, Math.round(targetDurationSeconds / 7)));
+      // Shorts / story-driven vertical: scale cleanly from 5 clips (~30-45s) up to 20 clips (~180s / 3 min)
+      const clipSpan = durationMode === "story_driven" ? 9 : 7.5;
+      const minAuto = durationMode === "story_driven" ? 6 : 5;
+      clipCount = Math.max(minAuto, Math.min(20, Math.round(targetDurationSeconds / clipSpan)));
     } else {
       // Full Documentary (~10-12s/clip): ~12-16 for 2-3m, ~22-30 for 5m, ~35-45 for 8-10m
       if (targetDurationSeconds <= 150) {
@@ -90,6 +121,7 @@ export function computeStoryboardSchedule(body: Record<string, unknown>): Storyb
 
   return {
     productionMode,
+    durationMode,
     format,
     aspectRatio,
     resolution,
@@ -121,6 +153,8 @@ function buildStoryboardPrompt(opts: {
   visualStyle: string;
   voicePreset: string;
   language: string;
+  storyArcHint?: StoryArcBlueprint | null;
+  characterBiblesHint?: Array<Record<string, unknown>>;
   batchRange?: { startScene: number; endScene: number; chaptersHint: string };
 }): string {
   const { schedule } = opts;
@@ -132,7 +166,7 @@ function buildStoryboardPrompt(opts: {
   const locks: string[] = [];
   if (["shiva", "mahadev", "shiv", "शिव", "महादेव", "शंकर", "नीलकंठ"].some((t) => topicLower.includes(t))) {
     locks.push(`SHAIVA ICONOGRAPHY LOCK:
-Depict one consistent traditional form of Lord Shiva: calm ascetic face, matted jata hair with crescent moon, tripundra ash marks, third eye, rudraksha beads, coiled serpent around neck, trishula and damaru. Keep exact face, costume, marks, and attributes consistent across every scene.`);
+Depict one consistent traditional form of Lord Shiva: calm ascetic ash-toned face, matted jata hair with crescent moon, tripundra ash marks, third eye, rudraksha beads, coiled serpent around neck, trishula and damaru. Keep exact face, costume, marks, and attributes consistent across every scene.`);
   }
   if (["krishna", "shri krishna", "कान्हा", "कृष्ण", "श्रीकृष्ण", "द्वारकाधीश", "dwarka", "mathura", "vrindavan", "sudama", "सुदामा"].some((t) => topicLower.includes(t))) {
     locks.push(`VAISHNAVA / SHRI KRISHNA ICONOGRAPHY LOCK:
@@ -150,44 +184,62 @@ Depict Sudama strictly as a lean, humble, weathered poor ascetic Brahmin — mod
   const startNum = opts.batchRange?.startScene ?? 1;
   const endNum = opts.batchRange?.endScene ?? schedule.clipCount;
 
-  const pacingRule = isDoc
-    ? `DOCUMENTARY PACING (${schedule.targetDurationSeconds}s total, ~${Math.round(schedule.avgClipSeconds)}s/clip, ~2.2 Hindi words/sec):
-- Structure the narrative arc cleanly across 5 chapters: 1) Introduction / Hook, 2) Historical / Scriptural Context, 3) Core Katha, 4) Divine Climax, 5) Spiritual Takeaway.
-- Each scene's "dialogue_hindi" must have ~20 to 28 natural Hindi Devanagari words (~9-12s spoken at ~2.2 Hindi words/sec).`
+  const pacingRule = isDoc || schedule.durationMode === "story_driven"
+    ? `STORY-DRIVEN FULL ARC PACING (~${schedule.targetDurationSeconds}s total, up to 180s narrative depth, ~${Math.round(schedule.avgClipSeconds)}s/clip, ~2.2 ${opts.language} words/sec):
+- Build a complete, unhurried mythological narrative arc across 4 story phases: Setup / Origin -> Escalation / Turning Point -> Climax -> Resolution / Moral Grace.
+- NEVER rush or compress critical story beats. Size each scene's "duration_sec" (6s to 15s) naturally to its dramatic moment and spoken narration (~13 to 32 natural words per scene at ~2.2 words/sec).`
     : `SHORTS / REELS PACING (${schedule.targetDurationSeconds}s total, ~${Math.round(schedule.avgClipSeconds)}s/clip, ~2.2 Hindi words/sec):
-- Scene 1 MUST be a gripping 3-5 second visual & verbal hook (~7-11 Hindi words).
-- Scenes 2..${schedule.clipCount} are fast-paced 6-8 second beats (~13-18 Hindi words each at ~2.2 Hindi words/sec).`;
+- Scene 1 MUST be a gripping 4-6 second visual & verbal hook (~8-13 Hindi words).
+- Scenes 2..${schedule.clipCount} are clear story beats scaled naturally (~6-10 seconds each, ~13-22 Hindi words per scene) so viewers follow every event smoothly.`;
 
   const rangeInstruction = opts.batchRange
     ? `Generate ONLY scenes ${startNum} through ${endNum} (exactly ${batchCount} scenes, numbered ${startNum}..${endNum}) of this ${schedule.clipCount}-scene production. Focus chapters: ${opts.batchRange.chaptersHint}.`
-    : `Break down the user's single story idea into exactly ${schedule.clipCount} sequential cinematic scenes numbered 1..${schedule.clipCount}.`;
+    : `Construct a complete, viewer-friendly story_arc FIRST (setup, escalation/turning point, climax, resolution, required_characters), then break it down into ${schedule.clipCount} sequential scenes numbered 1..${schedule.clipCount}.`;
+
+  const lockedArcContext = opts.storyArcHint
+    ? `\nLOCKED STORY ARC BLUEPRINT (FOLLOW STRICTLY):\n${JSON.stringify(opts.storyArcHint)}`
+    : "";
+  const lockedBiblesContext = opts.characterBiblesHint?.length
+    ? `\nLOCKED CHARACTER BIBLES (PRESERVE EXACT CHARACTER IDS & VISUAL TRAITS):\n${JSON.stringify(opts.characterBiblesHint)}`
+    : "";
 
   return `You are an expert Indian devotional film director and storyboard writer for Sanatan AI Video Studio.
 ${rangeInstruction}
 
 USER STORY PROMPT: ${opts.prompt}
-PRODUCTION MODE: ${isDoc ? "Full Documentary (16:9)" : "YouTube Shorts / Reels (9:16)"}
-TARGET TOTAL DURATION: ${schedule.targetDurationSeconds} seconds
+PRODUCTION MODE: ${isDoc ? "Full Documentary (16:9)" : `Vertical Narrative (${schedule.aspectRatio})`}
+DURATION MODE: ${schedule.durationMode === "story_driven" ? `Story-Driven Full Arc (up to ~180s, targeting ~${schedule.targetDurationSeconds}s)` : `Target ~${schedule.targetDurationSeconds}s`}
 LOCKED ASPECT RATIO: ${aspectDesc}
 VISUAL STYLE: ${styleDesc}
 PRIMARY VOICE PRESET: ${opts.voicePreset}
 SPOKEN LANGUAGE: ${opts.language}
-${iconographyGuidance}
+${iconographyGuidance}${lockedArcContext}${lockedBiblesContext}
 ${pacingRule}
+
+RULES FOR CHARACTER TRACKING & CONTINUITY:
+- Identify EVERY recurring or story-critical character in "story_arc.required_characters" (kebab-case character_id slugs) and give each an entry in "character_bibles".
+- Ensure NO required character or crucial plot beat disappears mid-story: every scene MUST declare "character_ids" and visibly stage those characters.
 
 RULES FOR EACH SCENE (${startNum}..${endNum}):
 - "scene_number": integer (${startNum}..${endNum})
-- "chapter": chapter label (e.g. "${isDoc ? "Introduction / Hook" : "Visual Hook"}")
-- "title": short 3-6 word scene title
-- "duration_sec": integer seconds (${isDoc ? "8 to 14" : "scene 1 = 3-5, others = 6-9"}) matching ~2.2 Hindi words/second
-- "character_ids": array of matching "character_id" slugs from "character_bibles" for every character visible in this scene (include ALL interacting characters when 2 characters share a scene!)
-- "visual_prompt": detailed English photorealistic/cinematic prompt strictly framed for ${aspectDesc} in ${styleDesc}. CRITICAL RULES: (1) VISUAL-TO-NARRATION SYNC: every place, action, prop, and pose mentioned in "dialogue_hindi" MUST visibly appear in this exact scene (e.g., wide snow-capped Himalayan mountain peaks when Himalaya is mentioned; distinct left/right spatial placement when 2 characters appear together, never omit either character); (2) SCENE VARIATION: vary camera distance (wide/medium/close-up), character pose, and background environment cleanly across consecutive scenes instead of repeating the same temple pillars or standing pose; (3) CANONICAL IDENTITY: explicitly restate each visible character's complexion, hair/jatā/crown, and costume; strictly 2 arms and 5 fingers per hand; wide headroom above crown/head; NO embedded text/watermarks
-- "motion_prompt": vivid image-to-video motion prompt in English combining visible subject life (gentle breathing, blinking or opening eyes, expressive mudra/arm gesture, wind-flowing hair and silk garments), atmospheric motion (drifting snow, incense smoke, glowing aura particles, flickering diya light), and forward-facing camera parallax movement without awkward twisting or turning backs to camera
-- "camera_motion": one of "dolly_push_in" | "gentle_breathing_ambient" | "crane_tilt_up" | "pan_left_to_right" (use "gentle_breathing_ambient" for calm meditation/climax blessings)
-- "dialogue_hindi": authentic, natural, pronounceable ${opts.language} narration/dialogue in Devanagari timed accurately for "duration_sec" at ~2.2 words/sec
-- "has_lip_sync": boolean (true when speaker/deity is speaking on camera in close/medium shot; false for scenic wide shots or off-screen voiceover)
+- "chapter": narrative beat / chapter label (e.g. "Setup", "Escalation & Turning Point", "Divine Climax", "Peaceful Resolution")
+- "title": clear 3-7 word scene title
+- "duration_sec": integer seconds sized naturally to the beat and spoken line (no cramped rushing)
+- "character_ids": array of ALL "character_id" slugs from "character_bibles" visible in this scene
+- "narration_or_dialogue": clear, natural, viewer-friendly ${opts.language} narration/dialogue in Devanagari (or English if requested) timed cleanly to "duration_sec"
+- "dialogue_hindi": same spoken script line for compatibility
+- "visual_prompt": detailed English photorealistic/cinematic prompt strictly framed for ${aspectDesc} in ${styleDesc}. CRITICAL RULES:
+  (1) SINGLE UNDIVIDED CAMERA FRAME: depict ONE single clear visual moment in ONE continuous photograph (NEVER combine two sequential actions/panels or split top/bottom frames; NEVER obstruct a climax character's face or raised hand behind another character or thick smoke).
+  (2) VISUAL-TO-NARRATION SYNC: every place, action, prop, and pose mentioned in "narration_or_dialogue" MUST visibly appear in this exact scene (e.g. open snowy Himalayan mountains when Himalaya is spoken; foreground/background depth framing in ${schedule.aspectRatio} so both interacting characters remain fully visible and uncropped).
+  (3) SCENE VARIATION: vary shot scale (wide/medium/close-up), character pose, and environment across consecutive scenes.
+  (4) ANATOMICAL & IDENTITY CLARITY: restate canonical complexion, hair/jatā/crown, and costume; strictly 2 arms and 5 fingers per hand; generous headroom; NO text/watermarks.
+- "transition_from_prev": explicit visual/camera/action bridge connecting cleanly from scene ${startNum === 1 ? "(opening fade-in from ambient mist)" : "N-1"} into this scene
+- "transition_to_next": explicit visual/camera/action bridge leading smoothly out of this scene into the next beat (or final calm fade-out)
+- "motion_prompt": vivid image-to-video kinetic motion prompt in English (breathing, eye gaze, expressive mudra/gesture, wind-blown hair/robes, atmospheric smoke/snow/aura particles, forward-facing camera parallax without awkward twists)
+- "camera_motion": one of "dolly_push_in" | "gentle_breathing_ambient" | "crane_tilt_up" | "pan_left_to_right"
+- "has_lip_sync": boolean
 - "speaker_gender": "male" | "female" | "child"
-- "on_screen_text": concise Devanagari overlay phrase (3-6 words)
+- "on_screen_text": concise overlay phrase (3-6 words)
 - "sound_design": ambient/musical cue
 
 Return ONLY valid JSON (no markdown fences) with keys:
@@ -195,6 +247,15 @@ Return ONLY valid JSON (no markdown fences) with keys:
   "title": "string",
   "hook": "string",
   "intro": "string",
+  "story_arc": {
+    "premise": "string",
+    "setup": "string",
+    "escalation_turning_point": "string",
+    "climax": "string",
+    "resolution": "string",
+    "recommended_duration_seconds": ${schedule.targetDurationSeconds},
+    "required_characters": ["kebab-case-id"]
+  },
   "character_bibles": [
     {
       "character_id": "kebab-case-id",
@@ -209,14 +270,18 @@ Return ONLY valid JSON (no markdown fences) with keys:
   "scenes": [
     {
       "scene_number": ${startNum},
-      "chapter": "${isDoc ? "Introduction / Hook" : "Visual Hook"}",
+      "chapter": "${isDoc ? "Introduction / Hook" : "Setup"}",
       "title": "string",
-      "duration_sec": ${isDoc ? 10 : 4},
+      "duration_sec": ${isDoc ? 10 : 7},
       "character_ids": ["kebab-case-id"],
-      "visual_prompt": "string",
-      "motion_prompt": "string",
+      "narration_or_dialogue": "string",
       "dialogue_hindi": "string",
-      "has_lip_sync": true,
+      "visual_prompt": "string",
+      "transition_from_prev": "string",
+      "transition_to_next": "string",
+      "motion_prompt": "string",
+      "camera_motion": "dolly_push_in",
+      "has_lip_sync": false,
       "speaker_gender": "male",
       "on_screen_text": "string",
       "sound_design": "string"
@@ -230,9 +295,10 @@ Return ONLY valid JSON (no markdown fences) with keys:
 }`;
 }
 
-async function callGeminiStoryboardJson(
+async function callGeminiJsonObject(
   env: Env,
   geminiPrompt: string,
+  validator: (parsed: Record<string, unknown>) => boolean,
   preferredKeyIndex = 0,
 ): Promise<{ plan: Record<string, unknown>; modelUsed: string }> {
   const keys = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
@@ -285,16 +351,106 @@ async function callGeminiStoryboardJson(
         const endIdx = cleanedJson.lastIndexOf("}");
         const jsonSlice = startIdx >= 0 && endIdx > startIdx ? cleanedJson.slice(startIdx, endIdx + 1) : cleanedJson;
         const parsed = JSON.parse(jsonSlice) as Record<string, unknown>;
-        if (parsed && Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
+        if (parsed && validator(parsed)) {
           return { plan: parsed, modelUsed: model };
         }
-        lastErr = "Generated storyboard plan is missing scenes.";
+        lastErr = "Generated storyboard payload failed validation.";
       } catch (err) {
         lastErr = err instanceof Error ? err.message : String(err);
       }
     }
   }
   throw new HttpError(502, lastErr);
+}
+
+async function planMythologyStoryArc(
+  env: Env,
+  opts: { prompt: string; schedule: StoryboardSchedule; language: string; visualStyle: string },
+): Promise<{ storyArc: StoryArcBlueprint; characterBibles: Array<Record<string, unknown>>; idealClipCount: number; idealDurationSec: number } | null> {
+  const maxDur = opts.schedule.productionMode === "documentary" ? 360 : 180;
+  const minDur = opts.schedule.productionMode === "documentary" ? 60 : 40;
+  const plannerPrompt = `You are a master Indian mythological storyteller and continuity director.
+Design the FULL narrative arc FIRST so viewers understand every motivation, turning point, climax, and moral without rushing.
+
+USER STORY IDEA: ${opts.prompt}
+SPOKEN LANGUAGE: ${opts.language}
+FORMAT: ${opts.schedule.aspectRatio} (${opts.schedule.productionMode})
+ALLOWED DURATION RANGE: ${minDur} to ${maxDur} seconds (use 60-180s when the story needs rich multi-character beats).
+
+Return ONLY strict JSON:
+{
+  "story_arc": {
+    "premise": "1-sentence core spiritual premise",
+    "setup": "Opening situation, character motivations, initial devotion/boon",
+    "escalation_turning_point": "How conflict arises and forces a turning point",
+    "climax": "Decisive confrontation or divine intervention",
+    "resolution": "Peace restored and closing devotional grace",
+    "recommended_duration_seconds": 90,
+    "ideal_scene_count": 10,
+    "required_characters": ["kebab-case-id"]
+  },
+  "character_bibles": [
+    {
+      "character_id": "kebab-case-id",
+      "display_name": "name",
+      "tradition_note": "iconography context",
+      "visual_identity": {"face":"...", "complexion":"...", "hair":"...", "crown":"...", "costume":"...", "jewellery":"...", "body":"...", "attributes":"...", "aura":"..."},
+      "fixed_attributes": ["..."],
+      "continuity_rules": ["..."],
+      "negative_constraints": ["..."]
+    }
+  ]
+}`;
+
+  try {
+    const { plan } = await callGeminiJsonObject(
+      env,
+      plannerPrompt,
+      (p) => Boolean(p.story_arc && typeof p.story_arc === "object"),
+      0,
+    );
+    const arcObj = plan.story_arc as Record<string, unknown>;
+    const rawRecDur = Number(arcObj.recommended_duration_seconds || opts.schedule.targetDurationSeconds || 90);
+    const idealDurationSec = Math.max(minDur, Math.min(maxDur, Math.round(Number.isFinite(rawRecDur) ? rawRecDur : 90)));
+    const rawCount = Number(arcObj.ideal_scene_count || Math.round(idealDurationSec / 9));
+    const idealClipCount = Math.max(4, Math.min(20, Math.round(Number.isFinite(rawCount) ? rawCount : 8)));
+    const characterBibles = Array.isArray(plan.character_bibles)
+      ? (plan.character_bibles as Array<Record<string, unknown>>)
+      : [];
+    const reqChars = Array.isArray(arcObj.required_characters)
+      ? arcObj.required_characters.map((c) => String(c || "").trim()).filter(Boolean)
+      : characterBibles.map((b) => String(b.character_id || "").trim()).filter(Boolean);
+
+    return {
+      storyArc: {
+        premise: String(arcObj.premise || opts.prompt.slice(0, 140)).trim(),
+        setup: String(arcObj.setup || "").trim(),
+        escalation_turning_point: String(arcObj.escalation_turning_point || "").trim(),
+        climax: String(arcObj.climax || "").trim(),
+        resolution: String(arcObj.resolution || "").trim(),
+        recommended_duration_seconds: idealDurationSec,
+        required_characters: reqChars,
+      },
+      characterBibles,
+      idealClipCount,
+      idealDurationSec,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function callGeminiStoryboardJson(
+  env: Env,
+  geminiPrompt: string,
+  preferredKeyIndex = 0,
+): Promise<{ plan: Record<string, unknown>; modelUsed: string }> {
+  return callGeminiJsonObject(
+    env,
+    geminiPrompt,
+    (parsed) => Array.isArray(parsed.scenes) && parsed.scenes.length > 0,
+    preferredKeyIndex,
+  );
 }
 
 function buildCharacterLockLine(bible: Record<string, unknown>): string {
@@ -315,12 +471,21 @@ function buildCharacterLockLine(bible: Record<string, unknown>): string {
     : [];
   const isSudama = idLower.includes("sudama") || nameLower.includes("sudama") || nameLower.includes("सुदामा");
   const isKrishna = idLower.includes("krishna") || nameLower.includes("krishna") || nameLower.includes("कृष्ण");
+  const isShiva = idLower.includes("shiva") || idLower.includes("mahadev") || nameLower.includes("शिव") || nameLower.includes("महादेव");
+  const isMohini = idLower.includes("mohini") || nameLower.includes("मोहिनी");
+  const isBhasmasura = idLower.includes("bhasmasur") || nameLower.includes("भस्मासुर");
 
   let extraLock = "";
   if (isSudama) {
     extraLock = "MUST wear ONLY simple worn/torn white cotton dhoti & plain cloth, NO crown, NO gold jewelry";
   } else if (isKrishna) {
     extraLock = "golden crown with peacock feather, dark cloud-blue skin, yellow silk pitambara dhoti";
+  } else if (isShiva) {
+    extraLock = "ash-fair complexion with subtle blue Neelkanth throat, matted jata bun with glowing crescent moon, tripundra ash marks, third eye, coiled cobra, rudraksha malas, tiger-skin drape";
+  } else if (isMohini) {
+    extraLock = "enchantingly graceful female appearance, lotus-glow complexion, gold gemstone temple crown, dark wavy hair with jasmine flowers, rich crimson-and-gold silk saree";
+  } else if (isBhasmasura) {
+    extraLock = "dust-covered dark-bronze muscular demon warrior, wild dark matted hair, NO crown, dark rustic tree-bark/cloth wrap, bone & rudraksha necklace";
   }
 
   const parts = [
@@ -342,27 +507,34 @@ function matchSceneCharacterBibles(
   const explicitIds = Array.isArray(scene.character_ids)
     ? scene.character_ids.map((id) => String(id || "").trim()).filter(Boolean)
     : [];
+  const visualLower = visualPrompt.toLowerCase();
   const combinedText = `${visualPrompt} ${dialogueHindi} ${String(scene.title || "")}`.toLowerCase();
 
-  const matched: Array<Record<string, unknown>> = [];
-  for (const bible of characterBibles) {
+  const matchesText = (bible: Record<string, unknown>, text: string): boolean => {
     const cid = String(bible.character_id || "").trim();
     const cname = String(bible.display_name || "").trim();
     const cidClean = cid.toLowerCase();
     const nameTokens = cname
       .toLowerCase()
       .split(/[\s,()/]+/)
-      .filter((tok) => tok.length >= 3 && !["lord", "shri", "shree", "bhagwan", "भगवान", "श्री"].includes(tok));
+      .filter((tok) => tok.length >= 3 && !["lord", "shri", "shree", "bhagwan", "भगवान", "श्री", "देवी"].includes(tok));
+    return (
+      (Boolean(cname) && text.includes(cname.toLowerCase())) ||
+      (Boolean(cidClean) && text.includes(cidClean.replace(/-/g, " "))) ||
+      nameTokens.some((tok) => text.includes(tok))
+    );
+  };
 
-    const byId = cid && explicitIds.includes(cid);
-    const byName =
-      (cname && combinedText.includes(cname.toLowerCase())) ||
-      (cidClean && combinedText.includes(cidClean.replace(/-/g, " "))) ||
-      nameTokens.some((tok) => combinedText.includes(tok));
-    if (byId || byName) matched.push(bible);
-  }
+  // Prefer characters visibly staged in visual_prompt so off-camera mentions do not inject phantom locks.
+  const matchedInVisual = visualLower ? characterBibles.filter((b) => matchesText(b, visualLower)) : [];
+  const matchedAny = matchedInVisual.length
+    ? matchedInVisual
+    : characterBibles.filter((b) => {
+        const cid = String(b.character_id || "").trim();
+        return (cid && explicitIds.includes(cid)) || matchesText(b, combinedText);
+      });
 
-  const activeBibles = matched.length ? matched : characterBibles.slice(0, 2);
+  const activeBibles = matchedAny.length ? matchedAny : characterBibles.slice(0, 2);
   const matchedIds = Array.from(
     new Set(activeBibles.map((b) => String(b.character_id || "").trim()).filter(Boolean)),
   );
@@ -373,30 +545,34 @@ function matchSceneCharacterBibles(
   return { matchedIds, lockBlock };
 }
 
-function normalizeAndPaceScenes(
+export function normalizeAndPaceScenes(
   rawScenes: Array<Record<string, unknown>>,
   opts: {
     schedule: StoryboardSchedule;
     visualStyle: string;
     voicePreset: string;
     characterBibles?: Array<Record<string, unknown>>;
+    requiredCharacters?: string[];
   },
 ) {
   const isDoc = opts.schedule.productionMode === "documentary";
-  const minClip = isDoc ? 7 : 3;
-  const maxClip = isDoc ? 15 : 9;
+  const isStoryDriven = opts.schedule.durationMode === "story_driven";
+  const minClip = isDoc ? 7 : isStoryDriven ? 6 : 4;
+  const maxClip = isDoc ? 16 : isStoryDriven ? 15 : 12;
   const bibles = Array.isArray(opts.characterBibles) ? opts.characterBibles : [];
+  const requiredSet = new Set((opts.requiredCharacters || []).map((c) => String(c || "").trim()).filter(Boolean));
 
-  return rawScenes.map((sc, idx) => {
+  const initial = rawScenes.map((sc, idx) => {
     const sceneNum = idx + 1;
-    const dialogueHindi = String(sc.dialogue_hindi || sc.narration || "").trim();
-    const wordCount = dialogueHindi ? dialogueHindi.split(/\s+/).filter(Boolean).length : 0;
-    const speechEstimatedSec = wordCount > 0 ? Math.round(wordCount / 2.2) : 0;
-    const modelSec = Number(sc.duration_sec || sc.duration_seconds || (isDoc ? 10 : idx === 0 ? 4 : 7));
+    const spokenText = String(sc.narration_or_dialogue || sc.dialogue_hindi || sc.narration || "").trim();
+    const wordCount = spokenText ? spokenText.split(/\s+/).filter(Boolean).length : 0;
+    // Consistent Hindi devotional cadence (~1.95 words/sec) plus 1s breathing cushion so dialogue never clips at cuts.
+    const speechEstimatedSec = wordCount > 0 ? Math.ceil(wordCount / 1.95) + 1 : 0;
+    const modelSec = Number(sc.duration_sec || sc.duration_seconds || (isDoc ? 10 : isStoryDriven ? 8 : idx === 0 ? 5 : 7));
 
-    let durationSec = speechEstimatedSec > 0 ? Math.round((speechEstimatedSec * 0.65) + (modelSec * 0.35)) : Math.round(modelSec);
-    if (!isDoc && idx === 0) {
-      durationSec = Math.max(3, Math.min(5, durationSec));
+    let durationSec = speechEstimatedSec > 0 ? Math.max(speechEstimatedSec, Math.round((speechEstimatedSec * 0.7) + (modelSec * 0.3))) : Math.round(modelSec);
+    if (!isDoc && !isStoryDriven && idx === 0) {
+      durationSec = Math.max(4, Math.min(7, durationSec));
     } else {
       durationSec = Math.max(minClip, Math.min(maxClip, durationSec));
     }
@@ -404,11 +580,17 @@ function normalizeAndPaceScenes(
     const motionPrompt = String(
       sc.motion_prompt || sc.animation_prompt || "subtle cinematic camera push-in, natural ambient motion",
     ).trim();
-    const hasLipSync = typeof sc.has_lip_sync === "boolean" ? sc.has_lip_sync : idx % 2 === 0;
+    const cameraMotion =
+      String(sc.camera_motion || "").trim() ||
+      (idx === rawScenes.length - 1 ? "gentle_breathing_ambient" : "dolly_push_in");
+    const hasLipSync = typeof sc.has_lip_sync === "boolean" ? sc.has_lip_sync : false;
     const chapter = String(sc.chapter || "").trim() || defaultChapterForIndex(idx, rawScenes.length, isDoc);
+    const title = String(sc.title || `Clip ${sceneNum}`).trim();
 
     const rawVisualPrompt = String(sc.visual_prompt || "").trim();
-    const { matchedIds, lockBlock } = matchSceneCharacterBibles(sc, rawVisualPrompt, dialogueHindi, bibles);
+    const { matchedIds, lockBlock } = matchSceneCharacterBibles(sc, rawVisualPrompt, spokenText, bibles);
+    const characterIds = matchedIds.length ? matchedIds : (Array.isArray(sc.character_ids) ? sc.character_ids.map(String) : []);
+    const requiredCharactersPresent = characterIds.filter((id) => !requiredSet.size || requiredSet.has(id));
     const lockedVisualPrompt =
       lockBlock && !rawVisualPrompt.includes("CHARACTER APPEARANCE LOCK:")
         ? `${rawVisualPrompt}${rawVisualPrompt ? " " : ""}${lockBlock}`
@@ -417,7 +599,7 @@ function normalizeAndPaceScenes(
     return {
       scene_number: sceneNum,
       chapter,
-      title: String(sc.title || `Clip ${sceneNum}`).trim(),
+      title,
       duration_sec: durationSec,
       duration_seconds: durationSec,
       word_count: wordCount,
@@ -426,17 +608,102 @@ function normalizeAndPaceScenes(
       visual_prompt: lockedVisualPrompt,
       motion_prompt: motionPrompt,
       animation_prompt: motionPrompt,
-      dialogue_hindi: dialogueHindi,
-      narration: dialogueHindi,
+      narration_or_dialogue: spokenText,
+      dialogue_hindi: spokenText,
+      narration: spokenText,
+      transition_from_prev: String(sc.transition_from_prev || "").trim(),
+      transition_to_next: String(sc.transition_to_next || "").trim(),
       has_lip_sync: hasLipSync,
       speaker_gender: String(sc.speaker_gender || (opts.voicePreset.includes("female") ? "female" : "male")),
       style_preset: opts.visualStyle,
-      camera_motion: String(sc.camera_motion || "").trim() || (hasLipSync || idx === rawScenes.length - 1 ? "gentle_breathing_ambient" : "dolly_push_in"),
-      character_ids: matchedIds.length ? matchedIds : (Array.isArray(sc.character_ids) ? sc.character_ids : []),
+      camera_motion: cameraMotion,
+      character_ids: characterIds,
+      required_characters_present: requiredCharactersPresent,
       on_screen_text: String(sc.on_screen_text || "").trim(),
       sound_design: String(sc.sound_design || "").trim(),
     };
   });
+
+  return initial.map((scene, idx) => {
+    const prev = idx > 0 ? initial[idx - 1] : null;
+    const next = idx < initial.length - 1 ? initial[idx + 1] : null;
+    const transitionFromPrev =
+      scene.transition_from_prev ||
+      (prev
+        ? `Smooth visual cut from Scene ${prev.scene_number} (${prev.title}) via ${prev.camera_motion.replace(/_/g, " ")} into ${scene.title}, keeping active character appearance continuity.`
+        : `Gentle atmospheric fade-in from sacred mist into Scene 1 (${scene.title}).`);
+    const transitionToNext =
+      scene.transition_to_next ||
+      (next
+        ? `Motivated ${scene.camera_motion.replace(/_/g, " ")} motion bridge leading smoothly from ${scene.title} into Scene ${next.scene_number} (${next.title}).`
+        : `Serene hold on divine grace followed by slow reverent fade-out.`);
+    return {
+      ...scene,
+      transition_from_prev: transitionFromPrev,
+      transition_to_next: transitionToNext,
+    };
+  });
+}
+
+export function auditRequiredCharacters(
+  requiredCharacters: string[],
+  characterBibles: Array<Record<string, unknown>>,
+  scenes: Array<{ scene_number: number; character_ids: string[] }>,
+): ContinuityAuditReport {
+  const normalizedRequired = Array.from(
+    new Set(
+      [
+        ...requiredCharacters,
+        ...characterBibles.map((b) => String(b.character_id || "").trim()),
+      ].filter(Boolean),
+    ),
+  );
+  const characterSceneMap: Record<string, number[]> = {};
+  for (const cid of normalizedRequired) {
+    characterSceneMap[cid] = scenes
+      .filter((sc) => Array.isArray(sc.character_ids) && sc.character_ids.includes(cid))
+      .map((sc) => sc.scene_number);
+  }
+  const missingFromScenes = normalizedRequired.filter((cid) => !characterSceneMap[cid]?.length);
+  return {
+    required_characters: normalizedRequired,
+    character_scene_map: characterSceneMap,
+    missing_characters_from_scenes: missingFromScenes,
+    all_required_characters_tracked: missingFromScenes.length === 0,
+  };
+}
+
+export function normalizeStoryArcBlueprint(
+  rawPlan: Record<string, unknown>,
+  characterBibles: Array<Record<string, unknown>>,
+  normalizedScenes: Array<{ duration_sec: number; chapter: string; title: string; character_ids: string[] }>,
+  fallbackPrompt = "",
+): StoryArcBlueprint {
+  const rawArc = (rawPlan.story_arc && typeof rawPlan.story_arc === "object" ? rawPlan.story_arc : {}) as Record<string, unknown>;
+  const reqFromArc = Array.isArray(rawArc.required_characters)
+    ? rawArc.required_characters.map((c) => String(c || "").trim()).filter(Boolean)
+    : [];
+  const reqFromBibles = characterBibles.map((b) => String(b.character_id || "").trim()).filter(Boolean);
+  const reqFromScenes = normalizedScenes.flatMap((s) => s.character_ids || []);
+  const requiredCharacters = Array.from(new Set([...reqFromArc, ...reqFromBibles, ...reqFromScenes].filter(Boolean)));
+  const totalSec = normalizedScenes.reduce((sum, s) => sum + Number(s.duration_sec || 0), 0);
+  const rawRecDur = Number(rawArc.recommended_duration_seconds || totalSec || 60);
+
+  return {
+    premise: String(rawArc.premise || rawPlan.intro || rawPlan.title || fallbackPrompt.slice(0, 140)).trim(),
+    setup: String(rawArc.setup || normalizedScenes[0]?.title || "Opening character and world setup").trim(),
+    escalation_turning_point: String(
+      rawArc.escalation_turning_point || normalizedScenes[Math.floor(normalizedScenes.length / 2)]?.title || "Core conflict escalation",
+    ).trim(),
+    climax: String(
+      rawArc.climax || normalizedScenes[Math.max(0, normalizedScenes.length - 2)]?.title || "Decisive climax",
+    ).trim(),
+    resolution: String(
+      rawArc.resolution || normalizedScenes[normalizedScenes.length - 1]?.title || "Peace restored",
+    ).trim(),
+    recommended_duration_seconds: Math.max(20, Math.round(Number.isFinite(rawRecDur) ? rawRecDur : totalSec)),
+    required_characters: requiredCharacters,
+  };
 }
 
 async function callGeminiCaptionsJson(
@@ -520,13 +787,36 @@ export async function handleStoryboardRoutes(
       throw new HttpError(422, "Story prompt is required (minimum 3 characters).");
     }
 
-    const schedule = computeStoryboardSchedule(body);
+    let schedule = computeStoryboardSchedule(body);
     const visualStyle = String(body.visual_style || "photorealistic_mythology").trim();
     const voicePreset = String(body.voice_preset || "male_hindi").trim();
     const language: "Hindi" | "English" | "Hinglish" =
       body.language === "English" || body.language === "Hinglish" ? body.language : "Hindi";
     const requestedProjectId = String(body.project_id || "").trim();
     const saveProject = body.save_project !== false;
+
+    let storyArcHint: StoryArcBlueprint | null = null;
+    let characterBiblesHint: Array<Record<string, unknown>> = [];
+    if (schedule.durationMode === "story_driven" && body.enable_story_arc_pass !== false) {
+      const arcPlan = await planMythologyStoryArc(env, { prompt, schedule, language, visualStyle });
+      if (arcPlan) {
+        storyArcHint = arcPlan.storyArc;
+        characterBiblesHint = arcPlan.characterBibles;
+        if (schedule.scenesMode === "auto") {
+          schedule = {
+            ...schedule,
+            targetDurationSeconds: arcPlan.idealDurationSec,
+            clipCount: arcPlan.idealClipCount,
+            avgClipSeconds: Math.max(4, Math.round((arcPlan.idealDurationSec / arcPlan.idealClipCount) * 10) / 10),
+          };
+        } else {
+          schedule = {
+            ...schedule,
+            targetDurationSeconds: Math.max(schedule.targetDurationSeconds, arcPlan.idealDurationSec),
+          };
+        }
+      }
+    }
 
     let mergedPlan: Record<string, unknown>;
     let modelUsed = (env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
@@ -539,6 +829,8 @@ export async function handleStoryboardRoutes(
         visualStyle,
         voicePreset,
         language,
+        storyArcHint,
+        characterBiblesHint,
       });
       const res = await callGeminiStoryboardJson(env, geminiPrompt, 0);
       mergedPlan = res.plan;
@@ -553,6 +845,8 @@ export async function handleStoryboardRoutes(
         visualStyle,
         voicePreset,
         language,
+        storyArcHint,
+        characterBiblesHint,
         batchRange: {
           startScene: 1,
           endScene: mid,
@@ -565,6 +859,8 @@ export async function handleStoryboardRoutes(
         visualStyle,
         voicePreset,
         language,
+        storyArcHint,
+        characterBiblesHint,
         batchRange: {
           startScene: mid + 1,
           endScene: schedule.clipCount,
@@ -586,21 +882,34 @@ export async function handleStoryboardRoutes(
       rawScenes = [...part1.slice(0, mid), ...part2.slice(0, schedule.clipCount - mid)];
     }
 
-    const characterBibles = Array.isArray(mergedPlan.character_bibles)
+    const returnedBibles = Array.isArray(mergedPlan.character_bibles)
       ? (mergedPlan.character_bibles as Array<Record<string, unknown>>)
       : [];
+    const characterBibles = returnedBibles.length ? returnedBibles : characterBiblesHint;
+    const rawRequiredChars = storyArcHint?.required_characters?.length
+      ? storyArcHint.required_characters
+      : characterBibles.map((b) => String(b.character_id || "").trim()).filter(Boolean);
 
     const normalizedScenes = normalizeAndPaceScenes(rawScenes, {
       schedule,
       visualStyle,
       voicePreset,
       characterBibles,
+      requiredCharacters: rawRequiredChars,
     });
+
+    const storyArc = normalizeStoryArcBlueprint(
+      storyArcHint ? { ...mergedPlan, story_arc: { ...(mergedPlan.story_arc as Record<string, unknown> || {}), ...storyArcHint } } : mergedPlan,
+      characterBibles,
+      normalizedScenes,
+      prompt,
+    );
+    const continuityReport = auditRequiredCharacters(storyArc.required_characters, characterBibles, normalizedScenes);
 
     const totalDuration = normalizedScenes.reduce((sum, s) => sum + s.duration_seconds, 0);
     const title = String(mergedPlan.title || prompt.slice(0, 80)).trim();
     const fullNarration =
-      normalizedScenes.map((s) => s.dialogue_hindi).filter(Boolean).join(" ") ||
+      normalizedScenes.map((s) => s.narration_or_dialogue).filter(Boolean).join(" ") ||
       String(mergedPlan.full_narration || "").trim();
 
     const avgActualSec = normalizedScenes.length
@@ -609,6 +918,7 @@ export async function handleStoryboardRoutes(
 
     const autoPlanSummary = {
       production_mode: schedule.productionMode,
+      duration_mode: schedule.durationMode,
       aspect_ratio: schedule.aspectRatio,
       resolution: schedule.resolution,
       canva_preset: schedule.canvaPreset,
@@ -624,12 +934,16 @@ export async function handleStoryboardRoutes(
     const plan = {
       ...mergedPlan,
       title,
-      hook: String(mergedPlan.hook || normalizedScenes[0]?.dialogue_hindi || "").trim(),
+      hook: String(mergedPlan.hook || normalizedScenes[0]?.narration_or_dialogue || "").trim(),
       intro: String(mergedPlan.intro || "").trim(),
+      story_arc: storyArc,
+      continuity_report: continuityReport,
+      character_bibles: characterBibles,
       full_narration: fullNarration,
       visual_style: visualStyle,
       voice_preset: voicePreset,
       production_mode: schedule.productionMode,
+      duration_mode: schedule.durationMode,
       aspect_ratio: schedule.aspectRatio,
       canva_preset: schedule.canvaPreset,
       auto_plan: autoPlanSummary,
@@ -676,10 +990,14 @@ export async function handleStoryboardRoutes(
       {
         title,
         hook: plan.hook,
+        story_arc: storyArc,
+        continuity_report: continuityReport,
+        character_bibles: characterBibles,
         full_narration: fullNarration,
         visual_style: visualStyle,
         voice_preset: voicePreset,
         production_mode: schedule.productionMode,
+        duration_mode: schedule.durationMode,
         aspect_ratio: schedule.aspectRatio,
         canva_preset: schedule.canvaPreset,
         auto_plan: autoPlanSummary,

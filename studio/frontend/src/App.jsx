@@ -1694,7 +1694,7 @@ function App() {
         }
       }
       if (audioElement && audioContext) await audioElement.play();
-      const plannedWeights = loaded.map(entry => Math.max(2.4, Number(entry.scene.duration_seconds) || 4));
+      const plannedWeights = loaded.map(entry => Math.max(2.4, Number(entry.scene.duration_sec || entry.scene.duration_seconds) || 6));
       const weightSum = plannedWeights.reduce((acc, v) => acc + v, 0) || loaded.length;
       const totalMs = audioElement?.duration && Number.isFinite(audioElement.duration)
         ? Math.max(loaded.length * 2400, audioElement.duration * 1000)
@@ -1737,77 +1737,125 @@ function App() {
         }
       }
 
-      for (let index = 0; index < loaded.length; index++) {
-        const entry = loaded[index];
-        let sceneMs = Math.max(2400, (totalMs * plannedWeights[index]) / weightSum);
-        if (entry.sceneAudioBuffer && audioContext && audioDestination) {
-          sceneMs = Math.max(sceneMs, (entry.sceneAudioBuffer.duration || 0) * 1000);
-          const sceneAudioSrc = audioContext.createBufferSource();
-          sceneAudioSrc.buffer = entry.sceneAudioBuffer;
-          sceneAudioSrc.connect(audioDestination);
-          sceneAudioSrc.start();
-        }
-        const rawCaptionSource = captionLanguage === "off"
-          ? ""
-          : captionLanguage === "english"
-            ? (englishCaptionByScene[String(entry.scene.scene_number)] || entry.scene.dialogue_english || entry.scene.on_screen_text || entry.scene.dialogue_hindi || entry.scene.narration || "")
-            : (entry.scene.dialogue_hindi ?? entry.scene.narration ?? entry.scene.on_screen_text ?? "");
-        const sceneCaptionCues = captionLanguage === "off"
-          ? []
-          : buildTimedSentenceCues(rawCaptionSource, sceneMs / 1000, 64);
-        const effectiveCaptionStyle = captionStyle === "auto"
-          ? (entry.scene.has_lip_sync ? "dialogue" : "narration")
-          : captionStyle;
+      const CROSSFADE_MS = 380;
+      const AUDIO_LEAD_IN_SEC = 0.22;
+      const AUDIO_TAIL_PAD_MS = 480;
+      const sceneAudioSources = [];
+      let prestartedVideoEntry = null;
 
-        if (entry.video) {
-          entry.video.currentTime = 0;
-          await entry.video.play().catch(() => {});
+      const drawEntryVisual = (targetEntry, targetT, alpha = 1) => {
+        if (!targetEntry || alpha <= 0) return;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+        if (targetEntry.video && targetEntry.video.readyState >= 2 && targetEntry.video.videoWidth > 0) {
+          const vw = targetEntry.video.videoWidth;
+          const vh = targetEntry.video.videoHeight;
+          const vScale = Math.max(width / vw, height / vh);
+          const dw = vw * vScale;
+          const dh = vh * vScale;
+          ctx.drawImage(targetEntry.video, (width - dw) / 2, (height - dh) / 2, dw, dh);
+        } else if (targetEntry.img) {
+          const img = targetEntry.img;
+          const scale = Math.max(width / img.width, height / img.height) * (1.02 + 0.08 * targetT);
+          const dw = img.width * scale, dh = img.height * scale;
+          ctx.drawImage(img, (width - dw) / 2 - (targetT - 0.5) * 24, (height - dh) / 2, dw, dh);
         }
-        const start = performance.now();
-        while (performance.now() - start < sceneMs) {
-          const elapsedMs = performance.now() - start;
-          const t = Math.min(1, elapsedMs / sceneMs);
-          ctx.fillStyle = "#080707"; ctx.fillRect(0, 0, width, height);
-          if (entry.video && entry.video.readyState >= 2 && entry.video.videoWidth > 0) {
-            const vw = entry.video.videoWidth;
-            const vh = entry.video.videoHeight;
-            const vScale = Math.max(width / vw, height / vh);
-            const dw = vw * vScale;
-            const dh = vh * vScale;
-            ctx.drawImage(entry.video, (width - dw) / 2, (height - dh) / 2, dw, dh);
-          } else if (entry.img) {
-            const img = entry.img;
-            const scale = Math.max(width / img.width, height / img.height) * (1.02 + 0.08 * t);
-            const dw = img.width * scale, dh = img.height * scale;
-            ctx.drawImage(img, (width - dw) / 2 - (t - 0.5) * 24, (height - dh) / 2, dw, dh);
+        ctx.restore();
+      };
+
+      try {
+        for (let index = 0; index < loaded.length; index++) {
+          const entry = loaded[index];
+          const nextEntry = index + 1 < loaded.length ? loaded[index + 1] : null;
+          let sceneMs = Math.max(2400, (totalMs * plannedWeights[index]) / weightSum);
+          if (entry.sceneAudioBuffer && audioContext && audioDestination) {
+            sceneMs = Math.max(sceneMs, (entry.sceneAudioBuffer.duration || 0) * 1000 + Math.round(AUDIO_LEAD_IN_SEC * 1000) + AUDIO_TAIL_PAD_MS);
+            const sceneAudioSrc = audioContext.createBufferSource();
+            sceneAudioSrc.buffer = entry.sceneAudioBuffer;
+            sceneAudioSrc.connect(audioDestination);
+            sceneAudioSrc.start(audioContext.currentTime + AUDIO_LEAD_IN_SEC);
+            sceneAudioSources.push(sceneAudioSrc);
           }
-          if (showWatermark && watermarkText.trim()) {
-            ctx.save();
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.font = "600 18px sans-serif";
-            ctx.fillStyle = "#d8b66f";
-            ctx.fillText(watermarkText.trim().slice(0, 48), width / 2, 54);
-            ctx.restore();
-          }
-          if (captionLanguage !== "off" && sceneCaptionCues.length) {
-            const activeCue = findActiveCaptionCue(sceneCaptionCues, elapsedMs / 1000);
-            if (activeCue?.text) {
-              drawSingleLineCaption(ctx, activeCue.text, {
-                width,
-                height,
-                captionStyle: effectiveCaptionStyle,
-                cue: activeCue,
-                currentSec: elapsedMs / 1000,
-              });
+          const rawCaptionSource = captionLanguage === "off"
+            ? ""
+            : captionLanguage === "english"
+              ? (englishCaptionByScene[String(entry.scene.scene_number)] || entry.scene.dialogue_english || entry.scene.on_screen_text || entry.scene.dialogue_hindi || entry.scene.narration || "")
+              : (entry.scene.dialogue_hindi ?? entry.scene.narration ?? entry.scene.on_screen_text ?? "");
+          const captionWindowSec = Math.max(
+            1.5,
+            sceneMs / 1000 - (entry.sceneAudioBuffer ? AUDIO_LEAD_IN_SEC + AUDIO_TAIL_PAD_MS / 1000 : 0.25)
+          );
+          const sceneCaptionCues = captionLanguage === "off"
+            ? []
+            : buildTimedSentenceCues(rawCaptionSource, captionWindowSec, 64);
+          const effectiveCaptionStyle = captionStyle === "auto"
+            ? (entry.scene.has_lip_sync ? "dialogue" : "narration")
+            : captionStyle;
+
+          if (entry.video) {
+            if (prestartedVideoEntry !== entry) {
+              entry.video.currentTime = 0;
+              await entry.video.play().catch(() => {});
             }
           }
-          if (Math.round(t * 100) % 10 === 0) setRenderProgress(Math.round(((index + t) / loaded.length) * 100));
-          await new Promise(resolve => requestAnimationFrame(resolve));
+          prestartedVideoEntry = null;
+
+          const start = performance.now();
+          while (performance.now() - start < sceneMs) {
+            const elapsedMs = performance.now() - start;
+            const remainingMs = Math.max(0, sceneMs - elapsedMs);
+            const t = Math.min(1, elapsedMs / sceneMs);
+            const inCrossfade = Boolean(nextEntry) && remainingMs <= CROSSFADE_MS;
+
+            if (inCrossfade && nextEntry.video && prestartedVideoEntry !== nextEntry) {
+              prestartedVideoEntry = nextEntry;
+              nextEntry.video.currentTime = 0;
+              nextEntry.video.play().catch(() => {});
+            }
+
+            ctx.fillStyle = "#080707"; ctx.fillRect(0, 0, width, height);
+            if (inCrossfade) {
+              const fadeProgress = Math.max(0, Math.min(1, 1 - remainingMs / CROSSFADE_MS));
+              drawEntryVisual(nextEntry, fadeProgress * 0.04, 1);
+              drawEntryVisual(entry, t, 1 - fadeProgress);
+            } else {
+              const openingAlpha = index === 0 && elapsedMs < 180 ? Math.max(0, Math.min(1, elapsedMs / 180)) : 1;
+              drawEntryVisual(entry, t, openingAlpha);
+            }
+
+            if (showWatermark && watermarkText.trim()) {
+              ctx.save();
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              ctx.font = "600 18px sans-serif";
+              ctx.fillStyle = "#d8b66f";
+              ctx.fillText(watermarkText.trim().slice(0, 48), width / 2, 54);
+              ctx.restore();
+            }
+            if (captionLanguage !== "off" && sceneCaptionCues.length) {
+              const speechSec = entry.sceneAudioBuffer
+                ? Math.max(0, elapsedMs / 1000 - AUDIO_LEAD_IN_SEC)
+                : elapsedMs / 1000;
+              const activeCue = findActiveCaptionCue(sceneCaptionCues, speechSec);
+              if (activeCue?.text) {
+                drawSingleLineCaption(ctx, activeCue.text, {
+                  width,
+                  height,
+                  captionStyle: effectiveCaptionStyle,
+                  cue: activeCue,
+                  currentSec: speechSec,
+                });
+              }
+            }
+            if (Math.round(t * 100) % 10 === 0) setRenderProgress(Math.round(((index + t) / loaded.length) * 100));
+            await new Promise(resolve => requestAnimationFrame(resolve));
+          }
+          if (entry.video) {
+            entry.video.pause();
+          }
         }
-        if (entry.video) {
-          entry.video.pause();
-        }
+      } finally {
+        sceneAudioSources.forEach(src => { try { src.stop(); } catch { /* ignore */ } });
       }
       if (audioElement) audioElement.pause();
       recorder.stop(); await stopped;

@@ -15,7 +15,13 @@ import { handleCanvaRoutes } from "./canva.js";
 import { handleMediaRoutes } from "./media.js";
 import { handleVoiceRoutes } from "./voice.js";
 import { handleSongsRoutes } from "./songs.js";
-import { handleStoryboardRoutes } from "./storyboard.js";
+import {
+  auditRequiredCharacters,
+  computeStoryboardSchedule,
+  handleStoryboardRoutes,
+  normalizeAndPaceScenes,
+  normalizeStoryArcBlueprint,
+} from "./storyboard.js";
 
 const KV_PROJECTS_INDEX = "projects:index";
 
@@ -65,8 +71,8 @@ function enforceStudioAccessGuard(request: Request, env: Env, url: URL): Respons
 
 function buildGeminiPrompt(project: ProjectRecord): string {
   const language = project.language;
-  const duration = Number(project.duration_seconds || 60);
-  const sceneCount = Math.max(4, Math.min(14, Math.round(duration / 12)));
+  const duration = Math.max(20, Math.min(360, Number(project.duration_seconds || 90)));
+  const sceneCount = Math.max(4, Math.min(20, Math.round(duration / 9)));
   const aspect = project.format === "reel" ? "9:16 vertical" : "16:9 horizontal";
   const topicLower = `${project.title} ${project.topic}`.toLowerCase();
 
@@ -79,24 +85,33 @@ Depict one consistent, reverent traditional form of Lord Shiva: calm ascetic fac
   }
 
   return `You are the senior scriptwriter and documentary storyboard director for Sanatan AI Video Studio.
-Create a premium, emotionally engaging devotional/mythological video production plan.
+Create a complete, viewer-friendly, emotionally engaging devotional/mythological story arc and production plan.
 PROJECT TITLE: ${project.title}
 TOPIC: ${project.topic}
 LANGUAGE: ${language}
-TARGET DURATION: ${duration} seconds
+TARGET DURATION: ${duration} seconds (story-driven pacing up to ~180s for full narrative arcs)
 FORMAT: ${aspect}
 VISUAL STYLE: ${project.style}
-VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Create a single photorealistic live-action film frame, as if photographed on location for a premium Indian mythological feature film. Show believable human performers with natural anatomy, real skin texture, individual hair, physically crafted textiles and metal ornaments, practical sets/locations, motivated natural or practical lighting, real lens depth and restrained film color. No cartoon, anime, illustration, painting, plastic CGI, collage, split panels, lettering or watermark.
+VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Create a single photorealistic live-action film frame, as if photographed on location for a premium Indian mythological feature film. Show believable human performers with natural anatomy (strictly two arms and five fingers per hand), real skin texture, individual hair, physically crafted textiles and metal ornaments, practical sets/locations, motivated natural or practical lighting, real lens depth and restrained film color. No cartoon, anime, illustration, painting, plastic CGI, collage, split panels, lettering or watermark.
 ICONOGRAPHY ACCURACY IS ESSENTIAL: Follow established Hindu scriptural and widely recognized traditional iconography for the named deity. Never put title text inside the generated image.
 ${iconographyGuidance}
-Create approximately ${sceneCount} scenes whose durations add up to about ${duration} seconds.
-Write all spoken narration and on-screen text in ${language}. Keep narration natural, pronounceable, and suitable for a warm, dignified Indian male narrator. Begin with a strong hook in the first few seconds.
-Before writing scenes, identify every recurring principal character and create a detailed reusable character bible.
+First construct "story_arc" (setup, escalation_turning_point, climax, resolution, required_characters) so NO required character or plot beat disappears mid-story, then write approximately ${sceneCount} scenes totaling about ${duration} seconds.
+Write all spoken narration/dialogue in ${language}. Keep narration natural, clear, and viewer-friendly.
+Before writing scenes, create a reusable character bible for EVERY character in "story_arc.required_characters".
 Return ONLY valid JSON with exactly these keys:
 {
  "title": "string",
  "hook": "string",
  "intro": "string",
+ "story_arc": {
+  "premise": "string",
+  "setup": "string",
+  "escalation_turning_point": "string",
+  "climax": "string",
+  "resolution": "string",
+  "recommended_duration_seconds": ${duration},
+  "required_characters": ["stable-kebab-case-id"]
+ },
  "full_narration": "complete narration string",
  "character_bibles": [
   {
@@ -112,10 +127,13 @@ Return ONLY valid JSON with exactly these keys:
  "scenes": [
   {
    "scene_number": 1,
-   "duration_seconds": 8,
-   "narration": "spoken line",
+   "title": "string",
+   "duration_sec": 8,
+   "narration_or_dialogue": "spoken line matching visual action and setting",
    "character_ids": ["stable-kebab-case-id"],
-   "visual_prompt": "detailed still-image prompt repeating character identity traits",
+   "visual_prompt": "detailed still-image prompt repeating character identity traits and matching spoken location/action",
+   "transition_from_prev": "explicit visual/camera/action bridge from previous scene",
+   "transition_to_next": "explicit visual/camera/action bridge to next scene",
    "animation_prompt": "detailed image-to-video motion prompt",
    "on_screen_text": "short overlay text",
    "sound_design": "music and sound effects direction"
@@ -273,11 +291,40 @@ async function handleProjectRoutes(request: Request, env: Env, url: URL): Promis
           const data = (await resp.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
           const textOut = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
           const cleanedJson = textOut.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
-          const plan = JSON.parse(cleanedJson) as Record<string, unknown>;
-          if (!plan || !Array.isArray(plan.scenes) || !plan.scenes.length) {
+          const rawPlan = JSON.parse(cleanedJson) as Record<string, unknown>;
+          if (!rawPlan || !Array.isArray(rawPlan.scenes) || !rawPlan.scenes.length) {
             lastErr = "The generated plan is missing its scene list.";
             continue;
           }
+          const schedule = computeStoryboardSchedule({
+            production_mode: project.format === "youtube" ? "documentary" : "shorts",
+            target_duration_seconds: project.duration_seconds,
+            scenes: rawPlan.scenes.length,
+            story_driven: true,
+          });
+          const characterBibles = Array.isArray(rawPlan.character_bibles)
+            ? (rawPlan.character_bibles as Array<Record<string, unknown>>)
+            : [];
+          const normalizedScenes = normalizeAndPaceScenes(
+            rawPlan.scenes as Array<Record<string, unknown>>,
+            {
+              schedule,
+              visualStyle: project.style || "photorealistic_mythology",
+              voicePreset: "male_hindi",
+              characterBibles,
+            },
+          );
+          const storyArc = normalizeStoryArcBlueprint(rawPlan, characterBibles, normalizedScenes, project.topic);
+          const continuityReport = auditRequiredCharacters(storyArc.required_characters, characterBibles, normalizedScenes);
+          const plan = {
+            ...rawPlan,
+            story_arc: storyArc,
+            continuity_report: continuityReport,
+            scenes: normalizedScenes,
+            full_narration:
+              normalizedScenes.map((s) => s.narration_or_dialogue).filter(Boolean).join(" ") ||
+              String(rawPlan.full_narration || "").trim(),
+          };
           const createdAt = new Date().toISOString();
           await kvPutJson(env.STUDIO_KV, `plan:${projectId}`, { plan, created_at: createdAt });
           projects[projectIdx] = { ...project, status: "script_ready" };
