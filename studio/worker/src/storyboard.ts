@@ -2,6 +2,7 @@ import {
   Env,
   HttpError,
   ProjectRecord,
+  arrayBufferToBase64,
   jsonResponse,
   kvGetJson,
   kvPutJson,
@@ -437,6 +438,70 @@ function normalizeAndPaceScenes(
   });
 }
 
+async function callGeminiCaptionsJson(
+  env: Env,
+  parts: Array<Record<string, unknown>>,
+  hasAudio = false,
+): Promise<{ result: Record<string, unknown>; modelUsed: string }> {
+  const keys = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
+  if (!keys.length) throw new HttpError(503, "GEMINI_API_KEY / GEMINI_API_KEYS is not configured.");
+  const configuredModel = (env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+  const models = Array.from(
+    new Set(
+      hasAudio
+        ? ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-flash-latest", configuredModel]
+        : [configuredModel, "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-latest"],
+    ),
+  );
+
+  let lastErr = "Gemini caption formatting failed.";
+  for (const model of models) {
+    for (const apiKey of keys) {
+      try {
+        const generationConfig: Record<string, unknown> = {
+          temperature: 0.25,
+          responseMimeType: "application/json",
+          maxOutputTokens: 8192,
+        };
+        if (!model.includes("lite")) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts }],
+              generationConfig,
+            }),
+            signal: AbortSignal.timeout(45_000),
+          },
+        );
+        if (!resp.ok) {
+          lastErr = `Gemini HTTP ${resp.status}: ${(await resp.text()).slice(0, 180)}`;
+          if (resp.status === 400 || resp.status === 404 || resp.status === 503) break;
+          continue;
+        }
+        const data = (await resp.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+        const textOut = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
+        const cleanedJson = textOut.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+        const startIdx = cleanedJson.indexOf("{");
+        const endIdx = cleanedJson.lastIndexOf("}");
+        const jsonSlice = startIdx >= 0 && endIdx > startIdx ? cleanedJson.slice(startIdx, endIdx + 1) : cleanedJson;
+        const parsed = JSON.parse(jsonSlice) as Record<string, unknown>;
+        if (parsed && (Array.isArray(parsed.cues) || Array.isArray(parsed.items))) {
+          return { result: parsed, modelUsed: model };
+        }
+        lastErr = "Caption response did not include cues or items.";
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+      }
+    }
+  }
+  throw new HttpError(502, lastErr);
+}
+
 export async function handleStoryboardRoutes(
   request: Request,
   env: Env,
@@ -626,6 +691,113 @@ export async function handleStoryboardRoutes(
       request,
       env,
     );
+  }
+
+  if (url.pathname === "/api/captions/prepare" && request.method.toUpperCase() === "POST") {
+    const contentType = (request.headers.get("Content-Type") || "").toLowerCase();
+    if (contentType.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const mediaEntry = form.get("audio") || form.get("media") || form.get("file");
+      if (!mediaEntry || typeof mediaEntry === "string") {
+        throw new HttpError(400, "Audio file is required to transcribe video captions.");
+      }
+      const mediaFile = mediaEntry as File;
+      const bytes = new Uint8Array(await mediaFile.arrayBuffer());
+      if (!bytes.byteLength || bytes.byteLength > 14 * 1024 * 1024) {
+        throw new HttpError(413, "Uploaded audio for caption transcription must be between 1 byte and 14 MB.");
+      }
+      const targetLanguage = String(form.get("target_language") || "Hindi").toLowerCase().includes("eng")
+        ? "English"
+        : "Hindi";
+      const captionStyle = String(form.get("caption_style") || "dialogue").toLowerCase().includes("narr")
+        ? "narration"
+        : "dialogue";
+      const durationSec = Math.max(1, Math.min(3600, Number(form.get("duration_seconds") || 30)));
+      const mimeType = mediaFile.type || (mediaFile.name.endsWith(".mp3") ? "audio/mpeg" : "audio/wav");
+
+      const prompt =
+        `Listen carefully to this ${durationSec.toFixed(1)}s audio track and produce clean single-line subtitles in ${targetLanguage}.\n` +
+        `STYLE MODE: ${captionStyle} (${captionStyle === "dialogue" ? "natural spoken dialogue lines" : "storytelling narration lines"}).\n` +
+        `RULES:\n` +
+        `1. Show ONE full readable sentence or complete phrase per cue (about 6–12 words max). NEVER output word-by-word tokens.\n` +
+        `2. Output language MUST be pure ${targetLanguage === "Hindi" ? "Hindi Devanagari (natural spelling, clean spacing)" : "natural concise English"}.\n` +
+        `3. Timestamps (start_sec, end_sec) must stay within 0 and ${durationSec.toFixed(2)}, non-overlapping, covering the spoken audio accurately.\n` +
+        `Return ONLY strict JSON:\n` +
+        `{"cues":[{"start_sec":0,"end_sec":3.5,"text":"string"}]}`;
+
+      const { result, modelUsed } = await callGeminiCaptionsJson(
+        env,
+        [
+          { text: prompt },
+          { inlineData: { mimeType, data: arrayBufferToBase64(bytes) } },
+        ],
+        true,
+      );
+      const rawCues = Array.isArray(result.cues) ? result.cues : [];
+      const cues = rawCues
+        .map((c) => {
+          const obj = (c || {}) as Record<string, unknown>;
+          const start = Math.max(0, Number(obj.start_sec ?? obj.start ?? 0) || 0);
+          const end = Math.max(start + 0.6, Math.min(durationSec, Number(obj.end_sec ?? obj.end ?? start + 3) || start + 3));
+          const text = String(obj.text || "").replace(/\s+/g, " ").trim();
+          return text ? { start_sec: Number(start.toFixed(2)), end_sec: Number(end.toFixed(2)), text } : null;
+        })
+        .filter(Boolean);
+
+      return jsonResponse({ cues, language: targetLanguage, style: captionStyle, model: modelUsed }, 200, request, env);
+    }
+
+    const body = (await request.json()) as {
+      items?: Array<{ id?: string | number; text?: string }>;
+      text?: string;
+      target_language?: string;
+      caption_style?: string;
+      duration_seconds?: number;
+    };
+    const targetLanguage = String(body.target_language || "Hindi").toLowerCase().includes("eng")
+      ? "English"
+      : "Hindi";
+    const captionStyle = String(body.caption_style || "narration").toLowerCase().includes("diag") ||
+      String(body.caption_style || "").toLowerCase().includes("dial")
+      ? "dialogue"
+      : "narration";
+    const items = Array.isArray(body.items)
+      ? body.items
+          .map((item, idx) => ({ id: String(item.id ?? idx + 1), text: String(item.text || "").trim() }))
+          .filter((item) => item.text)
+      : [];
+    const singleText = String(body.text || "").trim();
+
+    if (!items.length && !singleText) {
+      throw new HttpError(400, "Provide text or scene items to prepare captions.");
+    }
+
+    if (items.length) {
+      const prompt =
+        `Convert and format these video script items into clean ${targetLanguage} captions (${captionStyle} tone).\n` +
+        `RULES:\n` +
+        `1. Keep the exact same item "id" values.\n` +
+        `2. Use natural ${targetLanguage === "Hindi" ? "Hindi Devanagari" : "English"} full sentences cleanly punctuated for one-line subtitles.\n` +
+        `3. Preserve exact meaning.\n` +
+        `INPUT ITEMS:\n${JSON.stringify(items)}\n\n` +
+        `Return ONLY strict JSON:\n{"items":[{"id":"1","text":"string"}]}`;
+      const { result, modelUsed } = await callGeminiCaptionsJson(env, [{ text: prompt }], false);
+      const outItems = Array.isArray(result.items) ? result.items : [];
+      return jsonResponse({ items: outItems, language: targetLanguage, style: captionStyle, model: modelUsed }, 200, request, env);
+    }
+
+    const durationSec = Math.max(2, Math.min(3600, Number(body.duration_seconds || 20)));
+    const prompt =
+      `Format or translate this ${captionStyle} script into clean timed single-line ${targetLanguage} captions over ${durationSec.toFixed(1)} seconds.\n` +
+      `RULES:\n` +
+      `1. Each cue MUST be one readable full sentence or complete clause (6–12 words max). NEVER split word-by-word.\n` +
+      `2. Output language: ${targetLanguage === "Hindi" ? "natural Hindi Devanagari" : "natural concise English"}.\n` +
+      `3. Distribute timestamps (start_sec, end_sec) smoothly from 0 to ${durationSec.toFixed(2)}.\n` +
+      `SCRIPT:\n${singleText.slice(0, 6000)}\n\n` +
+      `Return ONLY strict JSON:\n{"cues":[{"start_sec":0,"end_sec":3.5,"text":"string"}]}`;
+    const { result, modelUsed } = await callGeminiCaptionsJson(env, [{ text: prompt }], false);
+    const cues = Array.isArray(result.cues) ? result.cues : [];
+    return jsonResponse({ cues, language: targetLanguage, style: captionStyle, model: modelUsed }, 200, request, env);
   }
 
   return null;

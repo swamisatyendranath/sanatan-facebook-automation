@@ -3,6 +3,12 @@ import VoiceoverStudio from "./VoiceoverStudio.jsx";
 import SoundEffectsPanel from "./SoundEffectsPanel.jsx";
 import SongsStudio from "./SongsStudio.jsx";
 import VisualAnimationStudio from "./VisualAnimationStudio.jsx";
+import AddCaptionStudio from "./AddCaptionStudio.jsx";
+import {
+  buildTimedSentenceCues,
+  drawSingleLineCaption,
+  findActiveCaptionCue,
+} from "./captionRenderer.js";
 import {
   CANVA_DESIGN_PRESETS,
   CanvaImportModal,
@@ -35,7 +41,7 @@ import {
   unicodeSafeSlug,
 } from "./studioApi.js";
 import {
-  ArrowLeft, AudioLines, ChevronDown, Clapperboard, Cloud, CloudOff, Film, FolderOpen, Image, Layers3,
+  ArrowLeft, AudioLines, Captions, ChevronDown, Clapperboard, Cloud, CloudOff, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, RefreshCw, RotateCcw, Save, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
   CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn, ExternalLink, Palette
 } from "lucide-react";
@@ -376,6 +382,8 @@ function App() {
   const [projectVideoEngine, setProjectVideoEngine] = useState("auto_cinematic");
   const [showWatermark, setShowWatermark] = useState(false);
   const [watermarkText, setWatermarkText] = useState("SANATAN STUDIO");
+  const [captionLanguage, setCaptionLanguage] = useState("hindi");
+  const [captionStyle, setCaptionStyle] = useState("auto");
   const [planDirty, setPlanDirty] = useState(false);
   const [planSaving, setPlanSaving] = useState(false);
   const [planSavedNote, setPlanSavedNote] = useState("");
@@ -868,6 +876,8 @@ function App() {
         if (loaded.video_engine) setProjectVideoEngine(loaded.video_engine);
         if (typeof loaded.show_watermark === "boolean") setShowWatermark(loaded.show_watermark);
         if (loaded.watermark_text) setWatermarkText(loaded.watermark_text);
+        if (loaded.caption_language) setCaptionLanguage(loaded.caption_language);
+        if (loaded.caption_style) setCaptionStyle(loaded.caption_style);
       }
     } catch (error) { setPlanError(error.message || "Could not load the saved plan."); }
   }
@@ -886,6 +896,8 @@ function App() {
         video_engine: projectVideoEngine,
         show_watermark: showWatermark,
         watermark_text: watermarkText,
+        caption_language: captionLanguage,
+        caption_style: captionStyle,
       };
       const res = await studioFetch(`${API}/api/projects/${selectedProject.id}/plan`, {
         method: "PATCH",
@@ -1667,16 +1679,67 @@ function App() {
       const totalMs = audioElement?.duration && Number.isFinite(audioElement.duration)
         ? Math.max(loaded.length * 2400, audioElement.duration * 1000)
         : weightSum * 1000;
+
+      // Resolve Hindi or English full-sentence captions per scene if enabled.
+      const englishCaptionByScene = {};
+      if (captionLanguage === "english") {
+        const toTranslate = loaded
+          .map(entry => {
+            const existingEn = String(entry.scene.caption_english || entry.scene.dialogue_english || "").trim();
+            if (existingEn) {
+              englishCaptionByScene[String(entry.scene.scene_number)] = existingEn;
+              return null;
+            }
+            const raw = String(entry.scene.dialogue_hindi ?? entry.scene.narration ?? entry.scene.on_screen_text ?? "").trim();
+            return raw ? { id: String(entry.scene.scene_number), text: raw } : null;
+          })
+          .filter(Boolean);
+        if (toTranslate.length) {
+          try {
+            const capRes = await studioFetch(`${API}/api/captions/prepare`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                items: toTranslate,
+                target_language: "English",
+                caption_style: captionStyle === "dialogue" ? "dialogue" : "narration",
+              }),
+            });
+            const capData = await safeParseJson(capRes);
+            if (capRes.ok && Array.isArray(capData.items)) {
+              capData.items.forEach(item => {
+                if (item?.id && item?.text) englishCaptionByScene[String(item.id)] = String(item.text).trim();
+              });
+            }
+          } catch {
+            // Fall back smoothly if translation service is temporarily unreachable.
+          }
+        }
+      }
+
       for (let index = 0; index < loaded.length; index++) {
         const entry = loaded[index];
         const sceneMs = Math.max(2400, (totalMs * plannedWeights[index]) / weightSum);
+        const rawCaptionSource = captionLanguage === "off"
+          ? ""
+          : captionLanguage === "english"
+            ? (englishCaptionByScene[String(entry.scene.scene_number)] || entry.scene.dialogue_english || entry.scene.on_screen_text || entry.scene.dialogue_hindi || entry.scene.narration || "")
+            : (entry.scene.dialogue_hindi ?? entry.scene.narration ?? entry.scene.on_screen_text ?? "");
+        const sceneCaptionCues = captionLanguage === "off"
+          ? []
+          : buildTimedSentenceCues(rawCaptionSource, sceneMs / 1000, 64);
+        const effectiveCaptionStyle = captionStyle === "auto"
+          ? (entry.scene.has_lip_sync ? "dialogue" : "narration")
+          : captionStyle;
+
         if (entry.video) {
           entry.video.currentTime = 0;
           await entry.video.play().catch(() => {});
         }
         const start = performance.now();
         while (performance.now() - start < sceneMs) {
-          const t = Math.min(1, (performance.now() - start) / sceneMs);
+          const elapsedMs = performance.now() - start;
+          const t = Math.min(1, elapsedMs / sceneMs);
           ctx.fillStyle = "#080707"; ctx.fillRect(0, 0, width, height);
           if (entry.video && entry.video.readyState >= 2 && entry.video.videoWidth > 0) {
             const vw = entry.video.videoWidth;
@@ -1691,29 +1754,24 @@ function App() {
             const dw = img.width * scale, dh = img.height * scale;
             ctx.drawImage(img, (width - dw) / 2 - (t - 0.5) * 24, (height - dh) / 2, dw, dh);
           }
-          const sceneText = String(entry.scene.on_screen_text || "").trim();
-          const shade = ctx.createLinearGradient(0, height - 300, 0, height);
-          shade.addColorStop(0, "rgba(0,0,0,0)");
-          shade.addColorStop(0.35, "rgba(0,0,0,0.62)");
-          shade.addColorStop(1, "rgba(0,0,0,0.88)");
-          ctx.fillStyle = shade; ctx.fillRect(0, height - 300, width, 300);
-          ctx.textAlign = "center"; ctx.textBaseline = "middle";
           if (showWatermark && watermarkText.trim()) {
-            ctx.font = "600 18px sans-serif"; ctx.fillStyle = "#d8b66f";
+            ctx.save();
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.font = "600 18px sans-serif";
+            ctx.fillStyle = "#d8b66f";
             ctx.fillText(watermarkText.trim().slice(0, 48), width / 2, 54);
+            ctx.restore();
           }
-          if (sceneText) {
-            ctx.font = "600 30px 'Noto Sans Devanagari', sans-serif";
-            ctx.fillStyle = "#fff4df";
-            const words = sceneText.split(/\s+/);
-            const lines = []; let line = "";
-            for (const word of words) {
-              const candidate = line ? line + " " + word : word;
-              if (candidate.length > 27 && line) { lines.push(line); line = word; }
-              else line = candidate;
+          if (captionLanguage !== "off" && sceneCaptionCues.length) {
+            const activeCue = findActiveCaptionCue(sceneCaptionCues, elapsedMs / 1000);
+            if (activeCue?.text) {
+              drawSingleLineCaption(ctx, activeCue.text, {
+                width,
+                height,
+                captionStyle: effectiveCaptionStyle,
+              });
             }
-            if (line) lines.push(line);
-            lines.slice(0, 3).forEach((caption, lineIndex) => ctx.fillText(caption, width / 2, height - 145 + lineIndex * 42, width - 70));
           }
           if (Math.round(t * 100) % 10 === 0) setRenderProgress(Math.round(((index + t) / loaded.length) * 100));
           await new Promise(resolve => requestAnimationFrame(resolve));
@@ -1893,6 +1951,7 @@ function App() {
     { id: "storyboard", label: "Storyboard & Lip-Sync", icon: Clapperboard },
     { id: "projects", label: "My projects", icon: FolderOpen },
     { id: "visuals", label: "Visual & Animation Studio", icon: Sparkles },
+    { id: "captions", label: "Add Caption", icon: Captions },
     { id: "pipeline", label: "Production pipeline", icon: Layers3 },
     { id: "voiceover", label: "Voice-over Studio", icon: Mic2 },
     { id: "extract-audio", label: "Extract Video Audio", icon: Film },
@@ -2474,6 +2533,36 @@ function App() {
                 )}
               </label>
               <label className="vs-inline-select">
+                <span>Captions</span>
+                <select
+                  value={captionLanguage}
+                  onChange={e => {
+                    setCaptionLanguage(e.target.value);
+                    setPlanDirty(true);
+                  }}
+                >
+                  <option value="hindi">On · Hindi (Single-Line)</option>
+                  <option value="english">On · English (Single-Line)</option>
+                  <option value="off">Off (No Captions)</option>
+                </select>
+              </label>
+              {captionLanguage !== "off" && (
+                <label className="vs-inline-select">
+                  <span>Caption Style</span>
+                  <select
+                    value={captionStyle}
+                    onChange={e => {
+                      setCaptionStyle(e.target.value);
+                      setPlanDirty(true);
+                    }}
+                  >
+                    <option value="auto">Dialogue &amp; Narration (Auto)</option>
+                    <option value="dialogue">Dialogue Style</option>
+                    <option value="narration">Narration Style</option>
+                  </select>
+                </label>
+              )}
+              <label className="vs-inline-select">
                 <span>Canva Preset</span>
                 <select value={canvaPreset} onChange={e => setCanvaPreset(e.target.value)}>
                   {CANVA_DESIGN_PRESETS.map(cp => <option key={cp.id} value={cp.id}>{cp.label}</option>)}
@@ -2896,6 +2985,12 @@ function App() {
         </section>}
 
         {active === "visuals" && <VisualAnimationStudio mediaStatus={mediaStatus} />}
+        {active === "captions" && (
+          <AddCaptionStudio
+            storyboardVideoBlob={webmBlob}
+            storyboardTitle={selectedPlan?.title || selectedProject?.title || ""}
+          />
+        )}
         {(active === "voiceover" || active === "extract-audio") && <VoiceoverStudio initialSection={active === "extract-audio" ? "extract-audio" : ""} />}
         {active === "songs" && <SongsStudio />}
 

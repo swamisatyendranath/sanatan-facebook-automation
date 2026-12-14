@@ -11,7 +11,7 @@
 | **Frontend Web App** | GitHub Pages (`studio/frontend`) | `https://swamisatyendranath.github.io/sanatan-facebook-automation/` | `.github/workflows/studio-deploy.yml`, `studio/frontend/vite.config.js` (`base: "/sanatan-facebook-automation/"`) |
 | **Custom Domain (if enabled)** | Cloudflare / DNS CORS Allowed | `https://swamisatyendranath.in` (`www.swamisatyendranath.in`) | `STUDIO_CORS_ORIGINS` in `studio/worker/wrangler.toml` |
 | **Backend API Worker** | Cloudflare Workers (`studio/worker`) | `https://sanatan-studio-backend.swamisatyendranath.workers.dev` | `studio/worker/wrangler.toml` (`name = "sanatan-studio-backend"`, `compatibility_date = "2025-03-01"`) |
-| **Service Worker Shell** | Browser PWA Cache | `sanatan-studio-shell-v60` | `studio/frontend/public/sw.js` |
+| **Service Worker Shell** | Browser PWA Cache | `sanatan-studio-shell-v61` | `studio/frontend/public/sw.js` |
 
 ---
 
@@ -100,6 +100,7 @@ All secrets below are synced from `studio/backend/.env` (untracked) when running
 - `GET /health` -> Worker & KV health check (`200 OK`)
 - `GET /api/media/status` & `GET /api/media/tokens-status` -> Active image/video config + 5 HF token readiness
 - `POST /api/storyboard/generate-story` -> Auto-paced Gemini storyboard + `character_bibles` + costume locks
+- `POST /api/captions/prepare` -> Clean single-line full-sentence Hindi/English caption preparation & video audio transcription
 - `POST /api/projects/:id/scenes/:n/image` & `POST /api/studio/images/generate` -> `Qwen-Image` / `Qwen-Image-Edit` / fallback image generation
 - `POST /api/studio/animate` & `POST /api/studio/lipsync` -> Async LTX-2.5 / Wan 2.2 / Lip-Sync jobs
 - `GET /api/songs/status`, `GET /api/songs/voice-presets`, `POST /api/songs/generate` -> ACE-Step 1.5 Phonetic Hindi & Devotional Songs
