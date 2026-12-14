@@ -54,6 +54,7 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
 
   const videoObjectUrlRef = useRef("");
   const previewVideoRef = useRef(null);
+  const fileInputRef = useRef(null);
 
   function setObjectVideoUrl(nextUrl) {
     if (videoObjectUrlRef.current && videoObjectUrlRef.current.startsWith("blob:") && videoObjectUrlRef.current !== nextUrl) {
@@ -89,6 +90,17 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
     setNotice(`Loaded "${fileObj.name}" (${(fileObj.size / (1024 * 1024)).toFixed(2)} MB).`);
     setCurrentTime(0);
     setObjectVideoUrl(URL.createObjectURL(fileObj));
+  }
+
+  function openVideoPicker() {
+    const input = fileInputRef.current;
+    if (!input) return;
+    try {
+      input.value = "";
+    } catch {
+      // ignore read-only reset issues
+    }
+    input.click();
   }
 
   function handleVideoSelect(event) {
@@ -437,21 +449,41 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
         <div className="form-panel">
           <div className="voice-section-title"><Captions size={17} /><strong>01 · Upload Video &amp; Caption Controls</strong></div>
 
-          <div className="extract-upload-dropzone" style={{ marginBottom: "12px" }}>
+          <div
+            className="caption-upload-box"
+            role="button"
+            tabIndex={0}
+            onClick={(e) => {
+              if (e.target.closest("button")) return;
+              openVideoPicker();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                openVideoPicker();
+              }
+            }}
+            style={{ marginBottom: "12px" }}
+          >
             <input
+              ref={fileInputRef}
               type="file"
               accept="video/*,.mp4,.webm,.mov,.mkv,.avi"
-              className="extract-upload-overlay-input"
-              onClick={e => { e.currentTarget.value = ""; }}
+              className="caption-hidden-file-input"
               onChange={handleVideoSelect}
               aria-label="Upload video file to add captions"
+              tabIndex={-1}
             />
-            <div className="extract-upload-visual">
-              <span className="primary-btn extract-upload-pill">
+            <div className="caption-upload-visual">
+              <button
+                type="button"
+                className="primary-btn caption-upload-btn"
+                onClick={openVideoPicker}
+              >
                 <Upload size={15} /> Upload Video
-              </span>
+              </button>
               <div className="extract-upload-meta">
-                <strong>{videoFile ? videoFile.name : "Tap to choose MP4, WebM, MOV, or MKV"}</strong>
+                <strong>{videoFile ? videoFile.name : "Tap Upload Video to choose MP4, WebM, MOV, or MKV"}</strong>
                 <span>
                   {videoFile
                     ? `${(videoFile.size / (1024 * 1024)).toFixed(2)} MB${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
