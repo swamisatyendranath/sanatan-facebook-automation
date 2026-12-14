@@ -8,7 +8,6 @@ import {
   Plus,
   Sparkles,
   Trash2,
-  Upload,
   WandSparkles,
   X,
 } from "lucide-react";
@@ -30,6 +29,8 @@ const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboardTitle = "" }) {
   const [videoFile, setVideoFile] = useState(null);
   const [videoUrl, setVideoUrl] = useState("");
+  const [videoUrlInput, setVideoUrlInput] = useState("");
+  const [videoSourceName, setVideoSourceName] = useState("");
   const [videoDuration, setVideoDuration] = useState(0);
   const [videoDimensions, setVideoDimensions] = useState({ width: 0, height: 0 });
   const [currentTime, setCurrentTime] = useState(0);
@@ -45,7 +46,7 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [largeFileWarning, setLargeFileWarning] = useState("");
-  const [pickerDebug, setPickerDebug] = useState("Ready · Tap Upload Video above (accept=video/*)");
+  const [pickerDebug, setPickerDebug] = useState("Ready · Choose a video file or paste a direct video URL below");
 
   const [exportBusy, setExportBusy] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
@@ -86,6 +87,7 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
       : new File([fileOrBlob], fileName, { type: fileOrBlob?.type || "video/webm" });
     const sizeMb = (fileObj.size / (1024 * 1024)).toFixed(2);
     setVideoFile(fileObj);
+    setVideoSourceName(fileObj.name);
     setExportedWebmBlob(null);
     setMp4Progress(0);
     setMp4Status("");
@@ -103,29 +105,49 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
   }
 
   function handleVideoSelect(event) {
-    const file = event.target.files?.[0] || null;
-    event.target.value = "";
-    if (!file) {
-      setPickerDebug(`Picker closed without file (inputRef=${Boolean(fileInputRef.current)})`);
-      return;
+    try {
+      const file = event.target.files?.[0] || null;
+      event.target.value = "";
+      if (!file) {
+        setPickerDebug(`change: no file selected (cancelled) at ${new Date().toLocaleTimeString()}`);
+        return;
+      }
+      setPickerDebug(
+        `change: selected "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB · ${file.type || "video"})`
+      );
+      loadVideoBlobOrFile(file, file.name);
+    } catch (err) {
+      setPickerDebug(`error: ${err?.message || String(err)}`);
+      setError(err?.message || "Could not read selected video file.");
     }
-    setPickerDebug(
-      `Selected "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB · ${file.type || "video"}) · input reset OK`
-    );
-    loadVideoBlobOrFile(file, file.name);
   }
 
-  function handleBackupDirectClick() {
-    const el = fileInputRef.current;
-    if (!el) {
-      setPickerDebug("Click failed: fileInputRef.current is null.");
-      return;
-    }
+  function handleLoadVideoUrl() {
+    const raw = videoUrlInput.trim();
+    if (!raw) return;
     try {
-      el.click();
-      setPickerDebug(`Direct .click() triggered at ${new Date().toLocaleTimeString()} · inputRef=true`);
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        throw new Error("Enter a valid http:// or https:// video URL.");
+      }
+      const cleanName = decodeURIComponent(parsed.pathname.split("/").pop() || "") || parsed.hostname || "RemoteVideo.mp4";
+      setVideoFile(null);
+      setVideoSourceName(cleanName);
+      setExportedWebmBlob(null);
+      setMp4Progress(0);
+      setMp4Status("");
+      setLargeFileWarning("");
+      setError("");
+      setCurrentTime(0);
+      setVideoDuration(0);
+      setVideoDimensions({ width: 0, height: 0 });
+      setObjectVideoUrl(parsed.toString());
+      setNotice(`Loaded video URL: ${cleanName}`);
+      setPickerDebug(`url: loaded "${cleanName}" cleanly`);
     } catch (err) {
-      setPickerDebug(`Direct .click() error: ${err?.message || String(err)}`);
+      const msg = err?.message || "Invalid video URL.";
+      setError(msg);
+      setPickerDebug(`error: ${msg}`);
     }
   }
 
@@ -181,13 +203,21 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
   }
 
   async function autoTranscribeVideoAudio() {
-    if (!videoFile || aiBusy) return;
+    if ((!videoFile && !videoUrl) || aiBusy) return;
     setAiBusy(true);
     setAiStatus("Extracting audio from video…");
     setError("");
     setNotice("");
     try {
-      const extracted = await extractAudioBlobsFromFile(videoFile, msg => setAiStatus(msg));
+      let sourceMedia = videoFile;
+      if (!sourceMedia && videoUrl) {
+        setAiStatus("Downloading remote video audio…");
+        const fetchRes = await fetch(videoUrl);
+        if (!fetchRes.ok) throw new Error(`Could not fetch video URL (HTTP ${fetchRes.status}).`);
+        const blob = await fetchRes.blob();
+        sourceMedia = new File([blob], videoSourceName || "remote-video.mp4", { type: blob.type || "video/mp4" });
+      }
+      const extracted = await extractAudioBlobsFromFile(sourceMedia, msg => setAiStatus(msg));
       const audioBlob = extracted.mp3Blob || extracted.wavBlob;
       if (!audioBlob) throw new Error("Could not extract audio from this video.");
       if (audioBlob.size > 13.5 * 1024 * 1024) {
@@ -359,7 +389,7 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
       setExportedWebmBlob(outBlob);
       const fileName = buildDescriptiveFileName({
         prefix: captionsEnabled ? `Captioned_${captionLanguage}` : "CleanVideo",
-        title: (videoFile?.name || "SanatanVideo").replace(/\.[^/.]+$/, ""),
+        title: (videoSourceName || videoFile?.name || "SanatanVideo").replace(/\.[^/.]+$/, ""),
         fallback: "Video",
         ext: "webm",
       });
@@ -433,7 +463,7 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
       const mp4Blob = new Blob([output.buffer], { type: "video/mp4" });
       const mp4FileName = buildDescriptiveFileName({
         prefix: captionsEnabled ? `Captioned_${captionLanguage}` : "CleanVideo",
-        title: (videoFile?.name || "SanatanVideo").replace(/\.[^/.]+$/, ""),
+        title: (videoSourceName || videoFile?.name || "SanatanVideo").replace(/\.[^/.]+$/, ""),
         fallback: "Video",
         ext: "mp4",
       });
@@ -464,61 +494,50 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
         <div className="form-panel">
           <div className="voice-section-title"><Captions size={17} /><strong>01 · Upload Video &amp; Caption Controls</strong></div>
 
-          <div className="caption-upload-wrap" style={{ marginBottom: "6px" }}>
+          <div className="caption-upload-card" style={{ marginBottom: "8px" }}>
             <input
               id="caption-video-file-input"
               ref={fileInputRef}
               type="file"
               accept="video/*"
-              className="caption-native-file-input"
+              className="caption-direct-file-input"
               onClick={() => {
-                window.requestAnimationFrame(() => {
-                  setPickerDebug(
-                    `Native input tap fired at ${new Date().toLocaleTimeString()} · inputRef=${Boolean(fileInputRef.current)}`
-                  );
-                });
+                setPickerDebug(`click: file input clicked at ${new Date().toLocaleTimeString()}`);
               }}
               onChange={handleVideoSelect}
               aria-label="Upload video file to add captions"
             />
-            <label htmlFor="caption-video-file-input" className="caption-upload-box">
-              <span className="caption-upload-visual">
-                <button
-                  type="button"
-                  className="primary-btn caption-upload-btn"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    handleBackupDirectClick();
-                  }}
-                >
-                  <Upload size={15} /> Upload Video
-                </button>
-                <span className="extract-upload-meta">
-                  <strong>{videoFile ? videoFile.name : "Tap Upload Video to choose a video file"}</strong>
-                  <span>
-                    {videoFile
-                      ? `${(videoFile.size / (1024 * 1024)).toFixed(2)} MB${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
-                      : "Native Android/Tablet gallery & file picker (accept=video/* · all video sizes supported)"}
-                  </span>
-                </span>
+            <div className="extract-upload-meta">
+              <strong>{videoSourceName || "Choose a video file above (all video sizes supported)"}</strong>
+              <span>
+                {videoFile
+                  ? `${(videoFile.size / (1024 * 1024)).toFixed(2)} MB${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
+                  : videoUrl
+                    ? `URL loaded${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
+                    : "Direct native browser file picker (accept=video/*)"}
               </span>
-            </label>
+            </div>
           </div>
           <div className="caption-upload-debug" style={{ marginBottom: "10px" }}>
-            <span>Picker status: {pickerDebug}</span>
-            <div className="caption-upload-debug-actions">
-              <button type="button" className="text-copy-btn" onClick={handleBackupDirectClick}>
-                Direct Picker Fallback
-              </button>
-              <input
-                type="file"
-                accept="video/*"
-                className="caption-inline-native-input"
-                onChange={handleVideoSelect}
-                aria-label="Choose video via browser native file control"
-              />
-            </div>
+            <span>Status: {pickerDebug}</span>
+          </div>
+          <div className="caption-url-row" style={{ marginBottom: "12px" }}>
+            <input
+              type="url"
+              className="text-input caption-url-input"
+              value={videoUrlInput}
+              onChange={(e) => setVideoUrlInput(e.target.value)}
+              placeholder="Or load video from URL (https://.../video.mp4)"
+              aria-label="Load video from URL"
+            />
+            <button
+              type="button"
+              className="secondary-btn caption-url-load-btn"
+              onClick={handleLoadVideoUrl}
+              disabled={!videoUrlInput.trim()}
+            >
+              Load Video from URL
+            </button>
           </div>
           {largeFileWarning && (
             <div className="notice" role="status" style={{ marginTop: 0, marginBottom: "12px", borderColor: "#8a5a18", background: "#24190a", color: "#f7c56e" }}>
@@ -608,7 +627,7 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
               type="button"
               className="secondary-btn"
               onClick={autoTranscribeVideoAudio}
-              disabled={!videoFile || aiBusy || !captionsEnabled}
+              disabled={(!videoFile && !videoUrl) || aiBusy || !captionsEnabled}
             >
               {aiBusy ? <LoaderCircle className="spin" size={14} /> : <AudioLines size={14} />}
               Auto-Generate from Video Audio ({captionLanguage})
