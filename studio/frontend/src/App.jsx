@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import VoiceoverStudio from "./VoiceoverStudio.jsx";
 import SoundEffectsPanel from "./SoundEffectsPanel.jsx";
 import SongsStudio from "./SongsStudio.jsx";
@@ -35,10 +35,35 @@ import {
   unicodeSafeSlug,
 } from "./studioApi.js";
 import {
-  ArrowLeft, AudioLines, Clapperboard, Cloud, CloudOff, Film, FolderOpen, Image, Layers3,
+  ArrowLeft, AudioLines, ChevronDown, Clapperboard, Cloud, CloudOff, Film, FolderOpen, Image, Layers3,
   LoaderCircle, Plus, RefreshCw, RotateCcw, Save, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
   CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn, ExternalLink, Palette
 } from "lucide-react";
+
+function formatRelativeUsageTime(isoString) {
+  if (!isoString) return "Never";
+  const ts = Date.parse(isoString);
+  if (!Number.isFinite(ts)) return "Never";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "Just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
+}
+
+function formatCooldownCountdown(sec) {
+  const s = Math.max(0, Number(sec || 0));
+  if (s >= 3600) {
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+  }
+  if (s >= 60) return `${Math.ceil(s / 60)}m`;
+  return `${s}s`;
+}
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
@@ -344,6 +369,8 @@ function App() {
     invalid_count: 0,
     tokens: [],
   });
+  const [hfDropdownOpen, setHfDropdownOpen] = useState(false);
+  const hfDropdownRef = useRef(null);
   const [projectVoiceChoice, setProjectVoiceChoice] = useState("Charon");
   const [projectImageModel, setProjectImageModel] = useState("qwen_image");
   const [projectVideoEngine, setProjectVideoEngine] = useState("auto_cinematic");
@@ -637,6 +664,26 @@ function App() {
     }
     setHfTokenStatus(curr => ({ ...curr, loading: false }));
   }
+
+  useEffect(() => {
+    if (!hfDropdownOpen) return undefined;
+    const handleOutsideClick = (event) => {
+      if (hfDropdownRef.current && !hfDropdownRef.current.contains(event.target)) {
+        setHfDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") setHfDropdownOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("touchstart", handleOutsideClick, { passive: true });
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("touchstart", handleOutsideClick);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [hfDropdownOpen]);
 
   async function loadProjects({ fromCanvaCallback = false } = {}) {
     setApiState("checking");
@@ -2006,38 +2053,117 @@ function App() {
           <button className="icon-btn menu-btn" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20}/></button>
           <div className="breadcrumb">Workspace <span>/</span> <b>{nav.find(n => n.id === active)?.label}</b></div>
           <div className="topbar-right">
-            <div
-              className={`hf-status-pill ${
-                hfTokenStatus.ready_count === null
-                  ? "checking"
-                  : hfTokenStatus.ready_count > 0
-                    ? "ready"
-                    : "resting"
-              }`}
-              title={
-                hfTokenStatus.ready_count === 0
-                  ? `All ${hfTokenStatus.token_count || 0} Hugging Face ZeroGPU tokens are resting or unavailable`
-                  : `${hfTokenStatus.ready_count ?? 0}/${hfTokenStatus.token_count || 0} Hugging Face token slots ready`
-              }
-            >
-              <span className="hf-status-dot" />
-              <span>
-                {hfTokenStatus.ready_count === null
-                  ? "HF Tokens: Checking…"
-                  : hfTokenStatus.ready_count > 0
-                    ? `HF Tokens: ${hfTokenStatus.ready_count}/${hfTokenStatus.token_count || 0} Ready`
-                    : "ZeroGPU Resting (Cooldown)"}
-              </span>
-              <button
-                type="button"
-                className="hf-status-refresh-btn"
-                onClick={() => loadHfTokenStatus()}
-                disabled={hfTokenStatus.loading}
-                aria-label="Refresh Hugging Face token & quota status"
-                title="Refresh HF token status"
+            <div className="hf-status-wrapper" ref={hfDropdownRef}>
+              <div
+                className={`hf-status-pill ${
+                  hfTokenStatus.ready_count === null
+                    ? "checking"
+                    : hfTokenStatus.ready_count > 0
+                      ? "ready"
+                      : "resting"
+                }`}
+                title={
+                  hfTokenStatus.ready_count === 0
+                    ? `All ${hfTokenStatus.token_count || 0} Hugging Face ZeroGPU tokens are resting or unavailable`
+                    : `${hfTokenStatus.ready_count ?? 0}/${hfTokenStatus.token_count || 0} Hugging Face token slots ready — click to inspect per-token usage`
+                }
               >
-                <RefreshCw size={11} className={hfTokenStatus.loading ? "spin" : ""} />
-              </button>
+                <button
+                  type="button"
+                  className="hf-status-toggle-btn"
+                  aria-expanded={hfDropdownOpen}
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    const nextOpen = !hfDropdownOpen;
+                    setHfDropdownOpen(nextOpen);
+                    if (nextOpen) loadHfTokenStatus();
+                  }}
+                >
+                  <span className="hf-status-dot" />
+                  <span>
+                    {hfTokenStatus.ready_count === null
+                      ? "HF Tokens: Checking…"
+                      : hfTokenStatus.ready_count > 0
+                        ? `HF Tokens: ${hfTokenStatus.ready_count}/${hfTokenStatus.token_count || 0} Ready`
+                        : "ZeroGPU Resting (Cooldown)"}
+                  </span>
+                  <ChevronDown size={12} className={`hf-chevron ${hfDropdownOpen ? "open" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  className="hf-status-refresh-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    loadHfTokenStatus();
+                  }}
+                  disabled={hfTokenStatus.loading}
+                  aria-label="Refresh Hugging Face token & quota status"
+                  title="Refresh HF token status"
+                >
+                  <RefreshCw size={11} className={hfTokenStatus.loading ? "spin" : ""} />
+                </button>
+              </div>
+              {hfDropdownOpen && (
+                <div className="hf-status-dropdown" role="dialog" aria-label="Hugging Face Tokens Usage and Status">
+                  <div className="hf-dropdown-header">
+                    <div className="hf-dropdown-summary">
+                      <strong>Hugging Face Token Pool</strong>
+                      <span>
+                        Active: {hfTokenStatus.ready_count ?? 0} / {hfTokenStatus.token_count || 0} Ready · Resting:{" "}
+                        {hfTokenStatus.resting_count || 0} · Invalid: {hfTokenStatus.invalid_count || 0}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="hf-dropdown-close"
+                      onClick={() => setHfDropdownOpen(false)}
+                      aria-label="Close HF tokens dropdown"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="hf-dropdown-list">
+                    {(hfTokenStatus.tokens || []).length === 0 ? (
+                      <div className="hf-dropdown-empty">
+                        {hfTokenStatus.loading ? "Loading token pool…" : "No Hugging Face token stats returned yet."}
+                      </div>
+                    ) : (
+                      (hfTokenStatus.tokens || []).map((tok) => {
+                        const tokStatus = tok.status || (tok.invalid ? "invalid" : tok.resting ? "resting" : "ready");
+                        const cooldownSec = Number(tok.remaining_cooldown_sec ?? tok.cooldown_remaining_seconds ?? 0);
+                        return (
+                          <div key={`${tok.slot}-${tok.masked}`} className="hf-dropdown-row">
+                            <div className="hf-dropdown-row-top">
+                              <div className="hf-dropdown-id">
+                                <strong>Slot #{tok.slot || tok.index}</strong>
+                                <code>{tok.masked}</code>
+                                <span className={`hf-source-badge ${tok.source === "CF_HF_TOKEN" ? "cf" : ""}`}>
+                                  {tok.source || "HF_TOKENS"}
+                                </span>
+                              </div>
+                              <span className={`hf-token-badge ${tokStatus}`}>
+                                {tokStatus === "invalid"
+                                  ? "Invalid 401"
+                                  : tokStatus === "resting"
+                                    ? `Resting (${formatCooldownCountdown(cooldownSec)})`
+                                    : "Ready"}
+                              </span>
+                            </div>
+                            <div className="hf-dropdown-row-meta">
+                              <span>Today: {tok.requests_today ?? 0}</span>
+                              <span>Total: {tok.total_requests ?? tok.uses ?? 0}</span>
+                              <span>Last used: {formatRelativeUsageTime(tok.last_used_at)}</span>
+                            </div>
+                            {tok.last_error && (
+                              <div className="hf-dropdown-row-err">{String(tok.last_error).slice(0, 120)}</div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
             {canvaStatus?.connected ? (
               <button

@@ -475,7 +475,11 @@
 
 .drive-pill{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 11px;border-radius:999px;border:1px solid #3c352a;background:#161411;color:#c9bda9;font-size:10px;white-space:nowrap}
 .drive-pill.connected{border-color:#2f6b4b;background:#102218;color:#7ed8a6}
-.hf-status-pill{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:999px;border:1px solid #3c352a;background:#161411;color:#d6cbb8;font-size:10px;font-weight:600;white-space:nowrap}
+.hf-status-wrapper{position:relative;display:inline-flex;align-items:center}
+.hf-status-pill{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 6px 0 10px;border-radius:999px;border:1px solid #3c352a;background:#161411;color:#d6cbb8;font-size:10px;font-weight:600;white-space:nowrap}
+.hf-status-toggle-btn{display:inline-flex;align-items:center;gap:6px;padding:0;margin:0;border:0;background:transparent;color:inherit;font:inherit;line-height:1;height:100%}
+.hf-chevron{transition:transform .18s ease;opacity:.82}
+.hf-chevron.open{transform:rotate(180deg)}
 .hf-status-pill .hf-status-dot{width:7px;height:7px;border-radius:50%;background:#c9a45c;flex-shrink:0}
 .hf-status-pill.ready{border-color:#2f6b4b;background:#102218;color:#7ed8a6}
 .hf-status-pill.ready .hf-status-dot{background:#4ade80;box-shadow:0 0 8px rgba(74,222,128,.5)}
@@ -483,6 +487,28 @@
 .hf-status-pill.resting .hf-status-dot{background:#f59e0b;box-shadow:0 0 8px rgba(245,158,11,.5)}
 .hf-status-refresh-btn{width:20px;height:20px;padding:0;border-radius:999px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:inherit;display:inline-grid;place-items:center;flex-shrink:0}
 .hf-status-refresh-btn:disabled{opacity:.6;cursor:wait}
+.hf-status-dropdown{position:absolute;top:calc(100% + 8px);right:0;width:min(400px,calc(100vw - 24px));background:#141210;border:1px solid #3a3124;border-radius:13px;box-shadow:0 18px 42px rgba(0,0,0,.68);z-index:120;overflow:hidden}
+.hf-dropdown-header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:11px 13px;border-bottom:1px solid #2b261e;background:#191612}
+.hf-dropdown-summary{display:grid;gap:3px;min-width:0}
+.hf-dropdown-summary strong{font-size:12px;color:#ead9b8}
+.hf-dropdown-summary span{font-size:10px;color:#a79e90}
+.hf-dropdown-close{width:24px;height:24px;border-radius:7px;border:1px solid #352e24;background:#11100e;color:#c9bda9;display:inline-grid;place-items:center;flex-shrink:0}
+.hf-dropdown-list{max-height:360px;overflow-y:auto;display:grid;gap:7px;padding:10px}
+.hf-dropdown-empty{padding:16px;text-align:center;font-size:11px;color:#9c9489}
+.hf-dropdown-row{display:grid;gap:5px;padding:9px 10px;border-radius:9px;border:1px solid #2a2621;background:#11100e}
+.hf-dropdown-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.hf-dropdown-id{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.hf-dropdown-id strong{font-size:11px;color:#efe5d2}
+.hf-dropdown-id code{font-size:10px;color:#bfb6a6;background:#1c1915;padding:2px 6px;border-radius:5px;border:1px solid #2e2922}
+.hf-source-badge{font-size:9px;font-weight:700;padding:2px 6px;border-radius:999px;border:1px solid #3d3427;background:#1c1813;color:#d6b878}
+.hf-source-badge.cf{border-color:#2e5178;background:#101c2b;color:#8cc2ff}
+.hf-token-badge{font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.hf-token-badge.ready{background:#10291b;color:#7ed8a6;border:1px solid #2f6b4b}
+.hf-token-badge.resting{background:#291b09;color:#f7c56e;border:1px solid #8a5a18}
+.hf-token-badge.invalid{background:#2d1212;color:#f39b96;border:1px solid #7d2d2a}
+.hf-dropdown-row-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:10px;color:#9d9486}
+.hf-dropdown-row-err{font-size:10px;color:#d99b91;opacity:.9;overflow-wrap:anywhere}
+@media(max-width:650px){.hf-status-dropdown{position:fixed;top:64px;right:10px;left:10px;width:auto}}
 .settings-trigger-btn{width:32px;height:32px;border-radius:8px;border:1px solid #2e2c33;background:#141418}
 .health-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 5.3%;background:#181510;border-bottom:1px solid #443722;color:#dfca9c;font-size:11px}
 .health-banner.warn{background:#211514;border-bottom-color:#5a322d;color:#f1b8ad}

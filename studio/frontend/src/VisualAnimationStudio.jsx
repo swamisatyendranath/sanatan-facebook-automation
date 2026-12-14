@@ -665,6 +665,9 @@ export default function VisualAnimationStudio({ mediaStatus }) {
                   <small>{token.status === "invalid" ? "Invalid (401)" : token.status === "resting" || token.status === "cooldown" || token.status === "quota_limited" ? "Resting (24h ZeroGPU)" : token.status === "active" ? "Last success" : "Ready"}{token.source ? ` · ${token.source}` : ""}</small>
                 </div>
                 <small>{token.masked}</small>
+                <small style={{display:"block",opacity:.82}}>
+                  Today: {token.requests_today ?? 0} · Total: {token.total_requests ?? token.uses ?? 0}
+                </small>
                 {token.cooldown_remaining_seconds > 0 && (
                   <small>
                     {" "}· Resting {token.cooldown_remaining_seconds >= 3600

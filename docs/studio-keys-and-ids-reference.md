@@ -11,7 +11,7 @@
 | **Frontend Web App** | GitHub Pages (`studio/frontend`) | `https://swamisatyendranath.github.io/sanatan-facebook-automation/` | `.github/workflows/studio-deploy.yml`, `studio/frontend/vite.config.js` (`base: "/sanatan-facebook-automation/"`) |
 | **Custom Domain (if enabled)** | Cloudflare / DNS CORS Allowed | `https://swamisatyendranath.in` (`www.swamisatyendranath.in`) | `STUDIO_CORS_ORIGINS` in `studio/worker/wrangler.toml` |
 | **Backend API Worker** | Cloudflare Workers (`studio/worker`) | `https://sanatan-studio-backend.swamisatyendranath.workers.dev` | `studio/worker/wrangler.toml` (`name = "sanatan-studio-backend"`, `compatibility_date = "2025-03-01"`) |
-| **Service Worker Shell** | Browser PWA Cache | `sanatan-studio-shell-v59` | `studio/frontend/public/sw.js` |
+| **Service Worker Shell** | Browser PWA Cache | `sanatan-studio-shell-v60` | `studio/frontend/public/sw.js` |
 
 ---
 
@@ -73,6 +73,7 @@ All secrets below are synced from `studio/backend/.env` (untracked) when running
 | `canva:integration` | Persistent | Connected Canva Pro access/refresh tokens & profile display name |
 | `canva:pkce:<state>` | `600s` | Temporary PKCE `code_verifier` during Canva OAuth callback |
 | `hf:tokens:resting:v1` | `86400s` (24h) | Per-token ZeroGPU resting timestamps & last error (`GET /api/media/tokens-status`) |
+| `hf:tokens:usage:v1` | Persistent | Per-token daily/lifetime request counters & `last_used_at` (masked suffix index only) |
 | `hf_rr_index` | Persistent | Persistent round-robin cursor across `HF_TOKENS` slots |
 | `voiceclone:profiles` | Persistent | Saved custom voice clone IDs & display names |
 | `voiceclone:sonex_api_key` | Persistent | Optional inline-saved Sonex API key (checked if `X-Sonex-Api-Key` header is absent) |
