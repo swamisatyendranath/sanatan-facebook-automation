@@ -482,11 +482,11 @@ function buildCharacterLockLine(bible: Record<string, unknown>): string {
   } else if (isKrishna) {
     extraLock = "golden crown with peacock feather, dark cloud-blue skin, yellow silk pitambara dhoti";
   } else if (isShiva) {
-    extraLock = "ash-fair complexion with subtle blue Neelkanth throat, matted jata bun with glowing silver crescent moon (NO golden metal crown), white tripundra ash marks, third eye, coiled black cobra around neck, rudraksha malas, tiger-skin wrap (NO royal silk dhoti)";
+    extraLock = "ash-fair complexion with subtle blue Neelkanth throat, matted jata bun with glowing silver crescent moon (bare hair topknot, unadorned forehead aside from white tripundra ash marks and third eye), coiled black cobra around neck, rudraksha malas, tiger-skin waist wrap";
   } else if (isMohini) {
     extraLock = "enchantingly graceful female appearance, lotus-glow complexion, gold gemstone temple crown, dark wavy hair with jasmine flowers, rich crimson-and-gold silk saree";
   } else if (isBhasmasura) {
-    extraLock = "dust-covered dark-bronze muscular demon warrior, wild dark matted hair, NO crown, dark rustic tree-bark/cloth wrap, bone & rudraksha necklace";
+    extraLock = "dust-covered dark-bronze muscular demon warrior, bare uncovered head with wild tousled dark hair, dark rustic tree-bark and worn cloth wrap, bone & rudraksha necklace";
   }
 
   const parts = [
