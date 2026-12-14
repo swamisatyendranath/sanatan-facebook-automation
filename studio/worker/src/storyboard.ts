@@ -83,7 +83,7 @@ export function computeStoryboardSchedule(body: Record<string, unknown>): Storyb
       }
     }
   } else {
-    clipCount = Math.max(3, Math.min(48, Math.round(Number(rawScenes) || 6)));
+    clipCount = Math.max(2, Math.min(48, Math.round(Number(rawScenes) || 6)));
   }
 
   const avgClipSeconds = Math.max(4, Math.round((targetDurationSeconds / clipCount) * 10) / 10);
@@ -182,7 +182,7 @@ RULES FOR EACH SCENE (${startNum}..${endNum}):
 - "duration_sec": integer seconds (${isDoc ? "8 to 14" : "scene 1 = 3-5, others = 6-9"}) matching ~2.2 Hindi words/second
 - "character_ids": array of matching "character_id" slugs from "character_bibles" for every character visible in this scene
 - "visual_prompt": detailed English photorealistic/cinematic prompt strictly framed for ${aspectDesc} in ${styleDesc} (MUST explicitly restate every visible character's canonical costume, complexion, hair/crown or strict no-crown/ascetic clothes, lighting, camera lens; NO embedded text/watermarks)
-- "motion_prompt": clear image-to-video camera + subject motion description in English
+- "motion_prompt": vivid image-to-video motion prompt in English combining visible subject life (gentle breathing, blinking or opening eyes, expressive head turn, wind-flowing hair and silk garments), atmospheric motion (drifting snow, incense smoke, glowing aura particles, flickering diya light), and smooth camera parallax movement (never a static zoom alone)
 - "dialogue_hindi": authentic, natural, pronounceable ${opts.language} narration/dialogue in Devanagari timed accurately for "duration_sec" at ~2.2 words/sec
 - "has_lip_sync": boolean (true when speaker/deity is speaking on camera in close/medium shot; false for scenic wide shots or off-screen voiceover)
 - "speaker_gender": "male" | "female" | "child"

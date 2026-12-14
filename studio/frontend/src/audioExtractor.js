@@ -219,6 +219,38 @@ export async function encodeWavBlobToMp3(wavBlob, onStatus) {
   });
 }
 
+function computeAudioBufferPeak(audioBuffer) {
+  if (!audioBuffer || !audioBuffer.numberOfChannels || !audioBuffer.length) return 0;
+  let peak = 0;
+  const step = Math.max(1, Math.floor(audioBuffer.length / 20000));
+  for (let ch = 0; ch < audioBuffer.numberOfChannels; ch += 1) {
+    const data = audioBuffer.getChannelData(ch);
+    for (let i = 0; i < data.length; i += step) {
+      const v = Math.abs(data[i] || 0);
+      if (v > peak) peak = v;
+    }
+  }
+  return peak;
+}
+
+async function computeWavBlobPeak(wavBlob) {
+  try {
+    const buf = await wavBlob.arrayBuffer();
+    if (buf.byteLength <= 44) return 0;
+    const view = new DataView(buf, 44);
+    const totalSamples = Math.floor(view.byteLength / 2);
+    const step = Math.max(1, Math.floor(totalSamples / 20000));
+    let peak = 0;
+    for (let i = 0; i < totalSamples; i += step) {
+      const sample = Math.abs(view.getInt16(i * 2, true) / 32768);
+      if (sample > peak) peak = sample;
+    }
+    return peak;
+  } catch {
+    return 0;
+  }
+}
+
 export async function extractAudioBlobsFromFile(file, onStatus) {
   if (!file) throw new Error("Please select a video or audio file first.");
   const { mp3FileName, wavFileName } = buildExtractedFileNames(file.name);
@@ -227,6 +259,7 @@ export async function extractAudioBlobsFromFile(file, onStatus) {
   let wavBlob = null;
   let mp3Blob = null;
   let durationSec = 0;
+  let peakAmplitude = 0;
 
   // 1) Primary fast decode: Web Audio decodeAudioData
   onStatus?.("Decoding audio track…");
@@ -254,6 +287,7 @@ export async function extractAudioBlobsFromFile(file, onStatus) {
 
   if (audioBuffer) {
     durationSec = Math.round(audioBuffer.duration || 0);
+    peakAmplitude = computeAudioBufferPeak(audioBuffer);
     onStatus?.("Building 16-bit PCM WAV…");
     wavBlob = encodeAudioBufferToWavBlob(audioBuffer);
   } else {
@@ -268,6 +302,7 @@ export async function extractAudioBlobsFromFile(file, onStatus) {
       outputMime: "audio/wav",
       onStatus,
     });
+    peakAmplitude = await computeWavBlobPeak(wavBlob);
   }
 
   let mp3Error = "";
@@ -284,5 +319,7 @@ export async function extractAudioBlobsFromFile(file, onStatus) {
     mp3FileName,
     durationSec,
     mp3Error,
+    peakAmplitude,
+    hasAudibleSound: peakAmplitude >= 0.004,
   };
 }

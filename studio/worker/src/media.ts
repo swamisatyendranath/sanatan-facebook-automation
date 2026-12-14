@@ -1256,6 +1256,8 @@ interface StudioAnimJob {
   space_failed_slots?: number[];
   needs_resume?: boolean;
   full_motion?: string;
+  target_width?: number;
+  target_height?: number;
   source_kv_key?: string;
   queue_mode?: "queue" | "call";
   token_index?: number;
@@ -1277,19 +1279,105 @@ interface StudioAnimJob {
 const ANIM_JOB_TTL_SECONDS = 1800;
 const ANIM_POLL_TIMEOUT_MS = 45_000;
 
+function extractImageDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.byteLength >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const width = view.getUint32(16, false);
+    const height = view.getUint32(20, false);
+    if (width > 0 && height > 0) return { width, height };
+  }
+  if (bytes.byteLength >= 12 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < bytes.byteLength) {
+      if (bytes[i] !== 0xff) break;
+      const marker = bytes[i + 1];
+      if (marker === 0xc0 || marker === 0xc2) {
+        const height = (bytes[i + 5] << 8) | bytes[i + 6];
+        const width = (bytes[i + 7] << 8) | bytes[i + 8];
+        if (width > 0 && height > 0) return { width, height };
+        break;
+      }
+      const segLen = (bytes[i + 2] << 8) | bytes[i + 3];
+      if (segLen < 2) break;
+      i += 2 + segLen;
+    }
+  }
+  if (
+    bytes.byteLength >= 30 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+    if (chunk === "VP8X") {
+      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      if (width > 0 && height > 0) return { width, height };
+    }
+    if (chunk === "VP8 ") {
+      const width = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
+      const height = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
+      if (width > 0 && height > 0) return { width, height };
+    }
+    if (chunk === "VP8L") {
+      const b = bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24);
+      const width = (b & 0x3fff) + 1;
+      const height = ((b >> 14) & 0x3fff) + 1;
+      if (width > 0 && height > 0) return { width, height };
+    }
+  }
+  return null;
+}
+
+function resolveTargetVideoDimensions(bytes: Uint8Array, aspectHint?: unknown): { width: number; height: number } {
+  const dims = extractImageDimensions(bytes);
+  if (dims) {
+    const ratio = dims.width / dims.height;
+    if (ratio < 0.85) return { width: 512, height: 896 };
+    if (ratio > 1.15) return { width: 896, height: 512 };
+    return { width: 704, height: 704 };
+  }
+  const hint = String(aspectHint || "").trim();
+  if (hint === "9:16" || hint === "4:5") return { width: 512, height: 896 };
+  if (hint === "1:1") return { width: 704, height: 704 };
+  return { width: 896, height: 512 };
+}
+
+function buildDynamicAnimationPrompt(motionPrompt: string, cameraMotion: string, motionStrength: number): string {
+  const baseMotion = String(motionPrompt || "gentle devotional temple lighting motion").trim();
+  const camLine = CAMERA_MOTION_PROMPTS[cameraMotion] || CAMERA_MOTION_PROMPTS.dolly_push_in;
+  const combinedLower = `${baseMotion} ${camLine}`.toLowerCase();
+  const livingCues: string[] = [];
+  if (!combinedLower.includes("breath")) livingCues.push("natural subtle breathing rhythm");
+  if (!combinedLower.includes("hair") && !combinedLower.includes("cloth") && !combinedLower.includes("garment")) {
+    livingCues.push("wind-blown hair locks and flowing silk garments");
+  }
+  if (!combinedLower.includes("eye") && !combinedLower.includes("blink") && !combinedLower.includes("gaze")) {
+    livingCues.push("gentle expressive blinking and serene eye movement");
+  }
+  if (!combinedLower.includes("particle") && !combinedLower.includes("snow") && !combinedLower.includes("aura") && !combinedLower.includes("diya")) {
+    livingCues.push("drifting atmospheric dust motes, glowing sacred aura particles, and soft volumetric light shifts");
+  }
+  const intensityCue = motionStrength >= 0.7
+    ? "expressive fluid lifelike motion across subject and environment, strong 3D foreground parallax"
+    : "smooth continuous cinematic parallax motion across subject and background";
+  return [baseMotion, camLine, ...livingCues, intensityCue].filter(Boolean).join(". ");
+}
+
 function buildVideoSpaceArgs(
   spaceId: string,
   fileData: { path: string; url: string; mime_type: string; orig_name: string; is_stream: false; meta: { _type: "gradio.FileData" } },
-  opts: { fullMotion: string; durationSeconds: number; seed: number },
+  opts: { fullMotion: string; durationSeconds: number; seed: number; targetWidth?: number; targetHeight?: number },
 ): { apiName: string; data: unknown[] } {
   const sp = spaceId.toLowerCase();
   const clampedDur = Math.max(2, Math.min(6, Number(opts.durationSeconds) || 5));
+  const targetW = Math.max(448, Math.min(1024, Math.round((opts.targetWidth || 512) / 32) * 32));
+  const targetH = Math.max(448, Math.min(1024, Math.round((opts.targetHeight || 896) / 32) * 32));
 
   // munavirkk/ltx-2-5-video-studio (/generate_i2v, 8 params)
   if (sp.includes("ltx-2-5-video-studio")) {
     return {
       apiName: "generate_i2v",
-      data: [opts.fullMotion, fileData, 768, 512, clampedDur, false, opts.seed, "conv"],
+      data: [opts.fullMotion, fileData, targetW, targetH, clampedDur, false, opts.seed, "conv"],
     };
   }
 
@@ -1297,7 +1385,7 @@ function buildVideoSpaceArgs(
   if (sp.includes("ltx-2-3")) {
     return {
       apiName: "generate_video",
-      data: [fileData, opts.fullMotion, clampedDur, false, opts.seed, false, 512, 768],
+      data: [fileData, opts.fullMotion, clampedDur, true, opts.seed, false, targetH, targetW],
     };
   }
 
@@ -1307,14 +1395,14 @@ function buildVideoSpaceArgs(
       apiName: "image_to_video",
       data: [
         opts.fullMotion,
-        "worst quality, inconsistent motion, blurry, static, watermark",
+        "worst quality, inconsistent motion, blurry, static, frozen figure, watermark",
         fileData,
         null,
-        512,
-        704,
+        targetH,
+        targetW,
         "image-to-video",
         clampedDur,
-        9,
+        12,
         opts.seed,
         false,
         1.0,
@@ -1424,6 +1512,8 @@ async function submitAnimAttempt(opts: {
             fullMotion: opts.job.full_motion || "gentle devotional motion",
             durationSeconds: opts.job.duration_seconds,
             seed: opts.job.seed,
+            targetWidth: opts.job.target_width,
+            targetHeight: opts.job.target_height,
           });
           const joined = await joinGradioQueue(base, built.apiName, built.data, token);
           return { ...joined, apiName: built.apiName };
@@ -1806,7 +1896,8 @@ export async function handleMediaRoutes(
     await kvPutJson(env.STUDIO_KV, srcKvKey, { b64: arrayBufferToBase64(bytes), mimeType }, ANIM_JOB_TTL_SECONDS);
 
     const now = Date.now() / 1000;
-    const fullMotion = `${motionPrompt}. ${CAMERA_MOTION_PROMPTS[cameraMotion] || ""}`.trim();
+    const { width: targetWidth, height: targetHeight } = resolveTargetVideoDimensions(bytes, body.aspect_ratio);
+    const fullMotion = buildDynamicAnimationPrompt(motionPrompt, cameraMotion, motionStrength);
 
     const job: StudioAnimJob = {
       job_id: jobId,
@@ -1823,6 +1914,8 @@ export async function handleMediaRoutes(
       candidate_spaces: candidateSpaces,
       candidate_index: 0,
       full_motion: fullMotion,
+      target_width: targetWidth,
+      target_height: targetHeight,
       source_kv_key: srcKvKey,
       camera_motion: cameraMotion,
       duration_seconds: durationSeconds,
