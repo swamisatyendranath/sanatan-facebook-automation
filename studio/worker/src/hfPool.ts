@@ -15,13 +15,29 @@ interface TokenHealth {
   uses: number;
 }
 
+interface TokenUsageStats {
+  dayKey: string;
+  requests_today: number;
+  generations_count: number;
+  total_requests: number;
+  last_used_at: string | null;
+  masked?: string;
+  source?: HfTokenSource;
+}
+
 const TOKEN_HEALTH = new Map<string, TokenHealth>();
+const TOKEN_USAGE = new Map<string, TokenUsageStats>();
 const KV_HF_COOLDOWN_KEY = "hf:tokens:resting:v1";
+const KV_HF_USAGE_KEY = "hf:tokens:usage:v1";
 const KV_HF_RR_INDEX_KEY = "hf_rr_index";
 const RESTING_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours persistent resting cooldown
 const TOKEN_SWITCH_SPACING_MS = 3_000; // 3 seconds spacing between HF token switches
 
 let roundRobinCursor = 0;
+
+function todayUtcKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
 
 export function getMergedHfTokenEntries(env: Env): HfTokenPoolEntry[] {
   const seen = new Set<string>();
@@ -222,6 +238,65 @@ export async function getOrderedHfTokens(env: Env): Promise<OrderedHfToken[]> {
   return [...ready, ...cooling, ...invalid];
 }
 
+function resolveTokenSource(env: Env, token: string): HfTokenSource {
+  const found = getMergedHfTokenEntries(env).find((entry) => entry.token === token);
+  return found?.source || "HF_TOKENS";
+}
+
+async function loadMergedUsage(env: Env): Promise<Record<string, TokenUsageStats>> {
+  const persisted = await kvGetJson<Record<string, TokenUsageStats>>(env.STUDIO_KV, KV_HF_USAGE_KEY, {}).catch(() => ({}));
+  const merged: Record<string, TokenUsageStats> = { ...(persisted || {}) };
+  for (const [id, st] of TOKEN_USAGE.entries()) {
+    const prev = merged[id];
+    const prevTotal = Number(prev?.total_requests || 0);
+    const curTotal = Number(st.total_requests || 0);
+    const prevTime = prev?.last_used_at ? Date.parse(prev.last_used_at) : 0;
+    const curTime = st.last_used_at ? Date.parse(st.last_used_at) : 0;
+    if (!prev || curTotal > prevTotal || curTime > prevTime) {
+      merged[id] = st;
+    }
+  }
+  return merged;
+}
+
+async function recordHfTokenUsage(env: Env, token: string, succeeded: boolean): Promise<void> {
+  const id = tokenKeyId(token);
+  const today = todayUtcKey();
+  const nowIso = new Date().toISOString();
+  const source = resolveTokenSource(env, token);
+  const masked = maskToken(token);
+
+  try {
+    const usageMap = await loadMergedUsage(env);
+    const prev = usageMap[id];
+    const sameDay = prev?.dayKey === today;
+    const next: TokenUsageStats = {
+      dayKey: today,
+      requests_today: (sameDay ? Number(prev?.requests_today || 0) : 0) + 1,
+      generations_count: (sameDay ? Number(prev?.generations_count || 0) : 0) + (succeeded ? 1 : 0),
+      total_requests: Number(prev?.total_requests || 0) + 1,
+      last_used_at: nowIso,
+      masked,
+      source,
+    };
+    TOKEN_USAGE.set(id, next);
+    usageMap[id] = next;
+    await kvPutJson(env.STUDIO_KV, KV_HF_USAGE_KEY, usageMap);
+  } catch {
+    const prevMem = TOKEN_USAGE.get(id);
+    const sameDay = prevMem?.dayKey === today;
+    TOKEN_USAGE.set(id, {
+      dayKey: today,
+      requests_today: (sameDay ? prevMem.requests_today : 0) + 1,
+      generations_count: (sameDay ? prevMem.generations_count : 0) + (succeeded ? 1 : 0),
+      total_requests: (prevMem?.total_requests || 0) + 1,
+      last_used_at: nowIso,
+      masked,
+      source,
+    });
+  }
+}
+
 export async function recordHfTokenSuccess(env: Env, token: string): Promise<void> {
   const id = tokenKeyId(token);
   const prev = TOKEN_HEALTH.get(token);
@@ -237,6 +312,7 @@ export async function recordHfTokenSuccess(env: Env, token: string): Promise<voi
     delete healthMap[id];
     await persistHealth(env, healthMap);
   }
+  await recordHfTokenUsage(env, token, true);
 }
 
 export async function recordHfTokenFailure(
@@ -263,12 +339,14 @@ export async function recordHfTokenFailure(
     healthMap[id] = record;
     await persistHealth(env, healthMap);
   }
+  await recordHfTokenUsage(env, token, false);
 }
 
 export async function getHfTokensStatus(env: Env): Promise<Record<string, unknown>> {
   const entries = getMergedHfTokenEntries(env);
   const now = Date.now();
-  const healthMap = await loadMergedHealth(env);
+  const today = todayUtcKey();
+  const [healthMap, usageMap] = await Promise.all([loadMergedHealth(env), loadMergedUsage(env)]);
   const nextSlot = entries.length ? (await readKvRrIndex(env, entries.length)) + 1 : 0;
   let restingCount = 0;
   let invalidCount = 0;
@@ -276,7 +354,9 @@ export async function getHfTokensStatus(env: Env): Promise<Record<string, unknow
 
   const items = entries.map(({ token: tok, source }, i) => {
     sourceCounts[source] += 1;
-    const st = healthMap[tokenKeyId(tok)] || TOKEN_HEALTH.get(tok);
+    const id = tokenKeyId(tok);
+    const st = healthMap[id] || TOKEN_HEALTH.get(tok);
+    const usage = usageMap[id];
     const invalid = Boolean(st && Number(st.invalidUntil || 0) > now && st.status === "invalid");
     const resting = !invalid && Boolean(st && Number(st.cooldownUntil || 0) > now);
     if (invalid) invalidCount += 1;
@@ -284,6 +364,10 @@ export async function getHfTokensStatus(env: Env): Promise<Record<string, unknow
     const expiry = invalid ? Number(st?.invalidUntil || 0) : resting ? Number(st?.cooldownUntil || 0) : 0;
     const remainingSec = expiry > now ? Math.max(0, Math.ceil((expiry - now) / 1000)) : 0;
     const statusLabel = invalid ? "invalid" : resting ? "resting" : "ready";
+    const sameDay = usage?.dayKey === today;
+    const requestsToday = sameDay ? Number(usage?.requests_today || 0) : 0;
+    const generationsCount = sameDay ? Number(usage?.generations_count || 0) : 0;
+    const totalRequests = Number(usage?.total_requests || st?.uses || 0);
     return {
       slot: i + 1,
       index: i + 1,
@@ -293,9 +377,15 @@ export async function getHfTokensStatus(env: Env): Promise<Record<string, unknow
       resting,
       invalid,
       status: statusLabel,
+      resting_until: resting && st?.cooldownUntil ? new Date(st.cooldownUntil).toISOString() : null,
+      remaining_cooldown_sec: resting ? remainingSec : 0,
       cooldown_remaining_seconds: remainingSec,
       resting_hours_remaining: resting ? Number((remainingSec / 3600).toFixed(1)) : 0,
-      uses: st?.uses || 0,
+      requests_today: requestsToday,
+      generations_count: generationsCount,
+      total_requests: totalRequests,
+      uses: totalRequests,
+      last_used_at: usage?.last_used_at || null,
       ...((resting || invalid) && st?.lastError ? { last_error: st.lastError } : {}),
     };
   });
