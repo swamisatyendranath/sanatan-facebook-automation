@@ -44,6 +44,7 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
   const [aiStatus, setAiStatus] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [pickerDebug, setPickerDebug] = useState("Ready · Tap Upload Video above (accept=video/*)");
 
   const [exportBusy, setExportBusy] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
@@ -95,12 +96,32 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
   function handleVideoSelect(event) {
     const file = event.target.files?.[0] || null;
     event.target.value = "";
-    if (!file) return;
+    if (!file) {
+      setPickerDebug(`Picker closed without file (inputRef=${Boolean(fileInputRef.current)})`);
+      return;
+    }
+    setPickerDebug(
+      `Selected "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB · ${file.type || "video"}) · input reset OK`
+    );
     if (file.size > 300 * 1024 * 1024) {
       setError("Video file exceeds 300 MB browser limit.");
       return;
     }
     loadVideoBlobOrFile(file, file.name);
+  }
+
+  function handleBackupDirectClick() {
+    const el = fileInputRef.current;
+    if (!el) {
+      setPickerDebug("Backup click failed: fileInputRef.current is null.");
+      return;
+    }
+    try {
+      el.click();
+      setPickerDebug("Backup .click() called cleanly · inputRef=true");
+    } catch (err) {
+      setPickerDebug(`Backup .click() threw error: ${err?.message || String(err)}`);
+    }
   }
 
   function applyScriptLinesLocally() {
@@ -438,34 +459,45 @@ export default function AddCaptionStudio({ storyboardVideoBlob = null, storyboar
         <div className="form-panel">
           <div className="voice-section-title"><Captions size={17} /><strong>01 · Upload Video &amp; Caption Controls</strong></div>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="video/*,.mp4,.webm,.mov,.mkv,.avi"
-            className="caption-hidden-file-input"
-            onChange={handleVideoSelect}
-            aria-label="Upload video file to add captions"
-          />
-          <button
-            type="button"
-            className="caption-upload-box"
-            onClick={() => fileInputRef.current?.click()}
-            style={{ marginBottom: "12px" }}
-          >
-            <span className="caption-upload-visual">
-              <span className="primary-btn caption-upload-btn">
-                <Upload size={15} /> Upload Video
-              </span>
-              <span className="extract-upload-meta">
-                <strong>{videoFile ? videoFile.name : "Tap Upload Video to choose MP4, WebM, MOV, or MKV"}</strong>
-                <span>
-                  {videoFile
-                    ? `${(videoFile.size / (1024 * 1024)).toFixed(2)} MB${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
-                    : "Works on Mobile, Xiaomi Pad 6 Tablet & Desktop (max 300 MB)"}
+          <div className="caption-upload-wrap" style={{ marginBottom: "6px" }}>
+            <input
+              id="caption-video-file-input"
+              ref={fileInputRef}
+              type="file"
+              accept="video/*"
+              className="caption-native-file-input"
+              onClick={() => {
+                window.requestAnimationFrame(() => {
+                  setPickerDebug(
+                    `Native input tap fired at ${new Date().toLocaleTimeString()} · inputRef=${Boolean(fileInputRef.current)}`
+                  );
+                });
+              }}
+              onChange={handleVideoSelect}
+              aria-label="Upload video file to add captions"
+            />
+            <label htmlFor="caption-video-file-input" className="caption-upload-box">
+              <span className="caption-upload-visual">
+                <span className="primary-btn caption-upload-btn">
+                  <Upload size={15} /> Upload Video
+                </span>
+                <span className="extract-upload-meta">
+                  <strong>{videoFile ? videoFile.name : "Tap Upload Video to choose a video file"}</strong>
+                  <span>
+                    {videoFile
+                      ? `${(videoFile.size / (1024 * 1024)).toFixed(2)} MB${videoDuration ? ` · ${videoDuration.toFixed(1)}s` : ""}${videoDimensions.width ? ` · ${videoDimensions.width}×${videoDimensions.height}` : ""}`
+                      : "Native Android/Tablet gallery & file picker (accept=video/* · max 300 MB)"}
+                  </span>
                 </span>
               </span>
-            </span>
-          </button>
+            </label>
+          </div>
+          <div className="caption-upload-debug" style={{ marginBottom: "12px" }}>
+            <span>Picker status: {pickerDebug}</span>
+            <button type="button" className="text-copy-btn" onClick={handleBackupDirectClick}>
+              Direct Picker Fallback
+            </button>
+          </div>
 
           {storyboardVideoBlob && (
             <button
