@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-14",
+  "engine": "swisseph",
+  "mismatches": [],
+  "display": {
+    "date_line": "सोमवार, 14 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "मार्गशीर्ष शुक्ल पक्ष",
+    "tithi": "पंचमी",
+    "tithi_sub": "सायं 07:16 तक\nतत्पश्चात षष्ठी",
+    "nakshatra": "श्रवण",
+    "nakshatra_sub": "प्रातः 09:12 तक\nतत्पश्चात धनिष्ठा",
+    "yoga": "व्याघात",
+    "yoga_sub": "दोपहर 01:04 तक\nतत्पश्चात हर्षण",
+    "karana": "बालव",
+    "karana_sub": "सायं 07:16 तक\nतत्पश्चात कौलव",
+    "moon_rashi": "मकर",
+    "sunrise": "07:05 AM",
+    "sunset": "05:26 PM",
+    "moonrise": "10:48 AM",
+    "moonset": "10:02 PM",
+    "rahukaal": [
+      "08:22 AM",
+      "09:40 AM"
+    ],
+    "yamaganda": [
+      "10:58 AM",
+      "12:15 PM"
+    ],
+    "gulika": [
+      "01:33 PM",
+      "02:50 PM"
+    ],
+    "abhijit": [
+      "11:54 AM",
+      "12:36 PM"
+    ],
+    "abhijit_note": "",
+    "special": "पंचमी तिथि श्री नाग देवता की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.20934306907817868,
+    "waxing": true,
+    "_backend": "swisseph"
+  }
+}
