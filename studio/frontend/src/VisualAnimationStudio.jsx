@@ -662,7 +662,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
               <div key={token.index} style={{padding:"8px 10px",border:"1px solid var(--border, #444)",borderRadius:10}}>
                 <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
                   <strong>HF {token.index}</strong>
-                  <small>{token.status === "resting" || token.status === "cooldown" || token.status === "quota_limited" ? "Resting (24h ZeroGPU)" : token.status === "active" ? "Last success" : "Ready"}</small>
+                  <small>{token.status === "invalid" ? "Invalid (401)" : token.status === "resting" || token.status === "cooldown" || token.status === "quota_limited" ? "Resting (24h ZeroGPU)" : token.status === "active" ? "Last success" : "Ready"}{token.source ? ` · ${token.source}` : ""}</small>
                 </div>
                 <small>{token.masked}</small>
                 {token.cooldown_remaining_seconds > 0 && (
@@ -686,7 +686,7 @@ export default function VisualAnimationStudio({ mediaStatus }) {
             <div>
               <strong>
                 {mediaStatus.qwen_image_configured
-                  ? "Qwen-Image · Hugging Face ZeroGPU (5x Tokens) Primary"
+                  ? `Qwen-Image · Hugging Face ZeroGPU (${mediaStatus.hf_tokens_count || hfTokenStatus?.token_count || 0}x Tokens) Primary`
                   : mediaStatus.gemini_image_configured
                     ? "Google Gemini Image Primary"
                     : mediaStatus.cloudflare_configured

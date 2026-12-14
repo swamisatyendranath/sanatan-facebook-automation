@@ -1,7 +1,16 @@
 import { Env, kvGetJson, kvPutJson, splitKeyList } from "./types.js";
 
+export type HfTokenSource = "HF_TOKENS" | "CF_HF_TOKEN" | "HF_TOKEN";
+
+export interface HfTokenPoolEntry {
+  token: string;
+  source: HfTokenSource;
+}
+
 interface TokenHealth {
   cooldownUntil: number;
+  invalidUntil?: number;
+  status?: "ready" | "resting" | "invalid";
   lastError: string;
   uses: number;
 }
@@ -13,6 +22,30 @@ const RESTING_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours persistent resting 
 const TOKEN_SWITCH_SPACING_MS = 3_000; // 3 seconds spacing between HF token switches
 
 let roundRobinCursor = 0;
+
+export function getMergedHfTokenEntries(env: Env): HfTokenPoolEntry[] {
+  const seen = new Set<string>();
+  const entries: HfTokenPoolEntry[] = [];
+  const bindings: Array<[HfTokenSource, string | undefined]> = [
+    ["HF_TOKENS", env.HF_TOKENS],
+    ["CF_HF_TOKEN", env.CF_HF_TOKEN],
+    ["HF_TOKEN", env.HF_TOKEN],
+  ];
+
+  for (const [source, rawVal] of bindings) {
+    for (const token of splitKeyList(rawVal)) {
+      if (!seen.has(token)) {
+        seen.add(token);
+        entries.push({ token, source });
+      }
+    }
+  }
+  return entries;
+}
+
+export function getMergedHfTokens(env: Env): string[] {
+  return getMergedHfTokenEntries(env).map((entry) => entry.token);
+}
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -33,14 +66,43 @@ export function maskToken(token: string): string {
   return `${token.slice(0, 6)}...${token.slice(-4)}`;
 }
 
+export function isUnauthorizedTokenError(statusOrMsg: number | string, bodyText = ""): boolean {
+  if (typeof statusOrMsg === "number" && statusOrMsg === 401) return true;
+  const combined = `${statusOrMsg} ${bodyText}`.toLowerCase();
+  return (
+    /\bhttp\s*401\b/.test(combined) ||
+    combined.includes("invalid user token") ||
+    combined.includes("invalid username or password") ||
+    combined.includes("invalid credentials in explicit header") ||
+    combined.includes("token seems invalid") ||
+    combined.includes("unauthorized")
+  );
+}
+
 export function isExplicitZeroGpuQuotaExhausted(statusOrMsg: number | string, bodyText = ""): boolean {
   const combined = `${statusOrMsg} ${bodyText}`.toLowerCase();
-  if (!combined.includes("exceeded your free zerogpu quota")) return false;
+  if (
+    !combined.includes("exceeded your free zerogpu quota") &&
+    !combined.includes("exceeded your zerogpu runs limit")
+  ) {
+    return false;
+  }
   const remMatch = combined.match(/vs\.\s*(\d+)s\s*left/);
   if (remMatch && Number(remMatch[1]) > 10) {
     return false;
   }
   return true;
+}
+
+export function isZeroGpuOr429Cooldown(statusOrMsg: number | string, bodyText = ""): boolean {
+  if (isExplicitZeroGpuQuotaExhausted(statusOrMsg, bodyText)) return true;
+  const combined = `${statusOrMsg} ${bodyText}`.toLowerCase();
+  return (
+    /\bhttp\s*429\b/.test(combined) ||
+    /\b429\s*:/.test(combined) ||
+    combined.includes("too many requests") ||
+    combined.includes("rate limit exceeded")
+  );
 }
 
 export function isQuotaOrRateLimitError(statusOrMsg: number | string, bodyText = ""): boolean {
@@ -79,19 +141,28 @@ async function readKvRrIndex(env: Env, tokenCount: number): Promise<number> {
   return roundRobinCursor % tokenCount;
 }
 
+function isPersistedHealthActive(st: TokenHealth | undefined, now: number): boolean {
+  if (!st) return false;
+  const restingActive = Number(st.cooldownUntil || 0) > now && isZeroGpuOr429Cooldown(st.lastError || "");
+  const invalidActive = Number(st.invalidUntil || 0) > now && (st.status === "invalid" || isUnauthorizedTokenError(st.lastError || ""));
+  return restingActive || invalidActive;
+}
+
 async function loadMergedHealth(env: Env): Promise<Record<string, TokenHealth>> {
   const now = Date.now();
   const persisted = await kvGetJson<Record<string, TokenHealth>>(env.STUDIO_KV, KV_HF_COOLDOWN_KEY, {});
   const merged: Record<string, TokenHealth> = {};
 
   for (const [id, st] of Object.entries(persisted || {})) {
-    if (st && Number(st.cooldownUntil || 0) > now && isExplicitZeroGpuQuotaExhausted(st.lastError || "")) {
+    if (isPersistedHealthActive(st, now)) {
       merged[id] = st;
     }
   }
   for (const [tok, st] of TOKEN_HEALTH.entries()) {
     const id = tokenKeyId(tok);
-    if (st.cooldownUntil > (merged[id]?.cooldownUntil || 0) && isExplicitZeroGpuQuotaExhausted(st.lastError || "")) {
+    const prevExpiry = Math.max(merged[id]?.cooldownUntil || 0, merged[id]?.invalidUntil || 0);
+    const curExpiry = Math.max(st.cooldownUntil || 0, st.invalidUntil || 0);
+    if (curExpiry > prevExpiry && isPersistedHealthActive(st, now)) {
       merged[id] = st;
     }
   }
@@ -102,23 +173,30 @@ async function persistHealth(env: Env, healthMap: Record<string, TokenHealth>): 
   const now = Date.now();
   const pruned: Record<string, TokenHealth> = {};
   for (const [id, st] of Object.entries(healthMap)) {
-    if (st && st.cooldownUntil > now && isExplicitZeroGpuQuotaExhausted(st.lastError || "")) {
+    if (isPersistedHealthActive(st, now)) {
       pruned[id] = st;
     }
   }
   await kvPutJson(env.STUDIO_KV, KV_HF_COOLDOWN_KEY, pruned, 86400);
 }
 
-export async function getOrderedHfTokens(
-  env: Env,
-): Promise<Array<{ token: string; index: number; coolingDown: boolean; health?: TokenHealth }>> {
-  const tokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
-  if (!tokens.length) return [];
+export interface OrderedHfToken {
+  token: string;
+  source: HfTokenSource;
+  index: number;
+  coolingDown: boolean;
+  invalid: boolean;
+  health?: TokenHealth;
+}
+
+export async function getOrderedHfTokens(env: Env): Promise<OrderedHfToken[]> {
+  const entries = getMergedHfTokenEntries(env);
+  if (!entries.length) return [];
 
   const now = Date.now();
   const healthMap = await loadMergedHealth(env);
-  const start = await readKvRrIndex(env, tokens.length);
-  const nextIdx = (start + 1) % tokens.length;
+  const start = await readKvRrIndex(env, entries.length);
+  const nextIdx = (start + 1) % entries.length;
   roundRobinCursor = nextIdx;
   try {
     await env.STUDIO_KV?.put(KV_HF_RR_INDEX_KEY, String(nextIdx));
@@ -126,19 +204,22 @@ export async function getOrderedHfTokens(
     // ignore non-critical KV pointer write error
   }
 
-  const ready: Array<{ token: string; index: number; coolingDown: boolean; health?: TokenHealth }> = [];
-  const cooling: Array<{ token: string; index: number; coolingDown: boolean; health?: TokenHealth }> = [];
+  const ready: OrderedHfToken[] = [];
+  const cooling: OrderedHfToken[] = [];
+  const invalid: OrderedHfToken[] = [];
 
-  for (let offset = 0; offset < tokens.length; offset += 1) {
-    const idx = (start + offset) % tokens.length;
-    const tok = tokens[idx];
+  for (let offset = 0; offset < entries.length; offset += 1) {
+    const idx = (start + offset) % entries.length;
+    const { token: tok, source } = entries[idx];
     const st = healthMap[tokenKeyId(tok)] || TOKEN_HEALTH.get(tok);
-    const isCooling = Boolean(st && st.cooldownUntil > now);
-    const entry = { token: tok, index: idx, coolingDown: isCooling, health: st };
-    if (isCooling) cooling.push(entry);
-    else ready.push(entry);
+    const isInvalid = Boolean(st && Number(st.invalidUntil || 0) > now && st.status === "invalid");
+    const isCooling = !isInvalid && Boolean(st && Number(st.cooldownUntil || 0) > now);
+    const orderedEntry: OrderedHfToken = { token: tok, source, index: idx, coolingDown: isCooling, invalid: isInvalid, health: st };
+    if (isInvalid) invalid.push(orderedEntry);
+    else if (isCooling) cooling.push(orderedEntry);
+    else ready.push(orderedEntry);
   }
-  return [...ready, ...cooling];
+  return [...ready, ...cooling, ...invalid];
 }
 
 export async function recordHfTokenSuccess(env: Env, token: string): Promise<void> {
@@ -146,6 +227,8 @@ export async function recordHfTokenSuccess(env: Env, token: string): Promise<voi
   const prev = TOKEN_HEALTH.get(token);
   TOKEN_HEALTH.set(token, {
     cooldownUntil: 0,
+    invalidUntil: 0,
+    status: "ready",
     lastError: "",
     uses: (prev?.uses || 0) + 1,
   });
@@ -156,18 +239,26 @@ export async function recordHfTokenSuccess(env: Env, token: string): Promise<voi
   }
 }
 
-export async function recordHfTokenFailure(env: Env, token: string, errorMsg: string, _isQuota = false): Promise<void> {
+export async function recordHfTokenFailure(
+  env: Env,
+  token: string,
+  errorMsg: string,
+  explicitQuotaOrInvalid = false,
+): Promise<void> {
   const id = tokenKeyId(token);
   const prev = TOKEN_HEALTH.get(token);
-  const explicitQuotaExhausted = isExplicitZeroGpuQuotaExhausted(errorMsg);
-  const cooldownUntil = explicitQuotaExhausted ? Date.now() + RESTING_COOLDOWN_MS : 0;
+  const unauthorized = isUnauthorizedTokenError(errorMsg);
+  const explicitCooldown = !unauthorized && (explicitQuotaOrInvalid || isZeroGpuOr429Cooldown(errorMsg));
+  const now = Date.now();
   const record: TokenHealth = {
-    cooldownUntil,
+    cooldownUntil: explicitCooldown ? now + RESTING_COOLDOWN_MS : 0,
+    invalidUntil: unauthorized ? now + RESTING_COOLDOWN_MS : 0,
+    status: unauthorized ? "invalid" : explicitCooldown ? "resting" : "ready",
     lastError: errorMsg.slice(0, 180),
     uses: (prev?.uses || 0) + 1,
   };
   TOKEN_HEALTH.set(token, record);
-  if (explicitQuotaExhausted) {
+  if (explicitCooldown || unauthorized) {
     const healthMap = await loadMergedHealth(env);
     healthMap[id] = record;
     await persistHealth(env, healthMap);
@@ -175,38 +266,52 @@ export async function recordHfTokenFailure(env: Env, token: string, errorMsg: st
 }
 
 export async function getHfTokensStatus(env: Env): Promise<Record<string, unknown>> {
-  const tokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+  const entries = getMergedHfTokenEntries(env);
   const now = Date.now();
   const healthMap = await loadMergedHealth(env);
-  const nextSlot = tokens.length ? (await readKvRrIndex(env, tokens.length)) + 1 : 0;
+  const nextSlot = entries.length ? (await readKvRrIndex(env, entries.length)) + 1 : 0;
   let restingCount = 0;
+  let invalidCount = 0;
+  const sourceCounts: Record<HfTokenSource, number> = { HF_TOKENS: 0, CF_HF_TOKEN: 0, HF_TOKEN: 0 };
 
-  const items = tokens.map((tok, i) => {
+  const items = entries.map(({ token: tok, source }, i) => {
+    sourceCounts[source] += 1;
     const st = healthMap[tokenKeyId(tok)] || TOKEN_HEALTH.get(tok);
-    const resting = Boolean(st && st.cooldownUntil > now);
-    if (resting) restingCount += 1;
-    const remainingSec = resting ? Math.max(0, Math.ceil((st!.cooldownUntil - now) / 1000)) : 0;
+    const invalid = Boolean(st && Number(st.invalidUntil || 0) > now && st.status === "invalid");
+    const resting = !invalid && Boolean(st && Number(st.cooldownUntil || 0) > now);
+    if (invalid) invalidCount += 1;
+    else if (resting) restingCount += 1;
+    const expiry = invalid ? Number(st?.invalidUntil || 0) : resting ? Number(st?.cooldownUntil || 0) : 0;
+    const remainingSec = expiry > now ? Math.max(0, Math.ceil((expiry - now) / 1000)) : 0;
+    const statusLabel = invalid ? "invalid" : resting ? "resting" : "ready";
     return {
       slot: i + 1,
       index: i + 1,
+      source,
       masked: maskToken(tok),
       cooling_down: resting,
       resting,
-      status: resting ? "resting" : "ready",
+      invalid,
+      status: statusLabel,
       cooldown_remaining_seconds: remainingSec,
       resting_hours_remaining: resting ? Number((remainingSec / 3600).toFixed(1)) : 0,
       uses: st?.uses || 0,
-      ...(resting && st?.lastError ? { last_error: st.lastError } : {}),
+      ...((resting || invalid) && st?.lastError ? { last_error: st.lastError } : {}),
     };
   });
 
+  const readyCount = Math.max(0, entries.length - restingCount - invalidCount);
+
   return {
-    configured: tokens.length > 0,
-    token_count: tokens.length,
-    ready_count: tokens.length - restingCount,
+    configured: entries.length > 0,
+    token_count: entries.length,
+    ready_count: readyCount,
     resting_count: restingCount,
+    invalid_count: invalidCount,
+    sources: sourceCounts,
     next_rotation_slot: nextSlot,
-    cooldown_policy: "24h KV resting only on explicit 'exceeded your free ZeroGPU quota' with 3s token spacing & persistent hf_rr_index",
+    cooldown_policy:
+      "Merged HF_TOKENS + CF_HF_TOKEN + HF_TOKEN pool with 3s switch pacing, 24h KV cooldown on ZeroGPU quota/429, and automatic 401 skip",
     tokens: items,
   };
 }
@@ -222,7 +327,7 @@ export class HfCallError extends Error {
 }
 
 export interface HfRotationSession {
-  orderedTokens?: Array<{ token: string; index: number; coolingDown: boolean; health?: TokenHealth }>;
+  orderedTokens?: OrderedHfToken[];
   exhaustedInSession: Set<string>;
   subrequestsUsed: number;
 }
@@ -248,44 +353,59 @@ export async function callWithHfTokenRotation<T>(
     if (allowAnonymousFallback) {
       return { result: await fn(undefined, -1), tokenIndex: -1 };
     }
-    throw new Error("HF_TOKENS / HF_TOKEN is not configured.");
+    throw new Error("HF_TOKENS / CF_HF_TOKEN / HF_TOKEN is not configured.");
   }
 
-  const readyOnly = ordered.filter((item) => !item.coolingDown && !session?.exhaustedInSession.has(item.token));
+  const readyOnly = ordered.filter(
+    (item) => !item.coolingDown && !item.invalid && !session?.exhaustedInSession.has(item.token),
+  );
   if (!readyOnly.length) {
     throw new Error(
-      `All ${ordered.length} HF_TOKENS are currently in 24h ZeroGPU resting cooldown; switching to next studio provider.`,
+      `All ${ordered.length} Hugging Face tokens across HF_TOKENS + CF_HF_TOKEN are resting or invalid; switching to next studio provider.`,
     );
   }
 
   const errors: string[] = [];
+  let prevWasInvalid = false;
   for (let attemptIdx = 0; attemptIdx < readyOnly.length; attemptIdx += 1) {
     if (session && session.subrequestsUsed + costPerAttempt > maxSubrequestsBudget) {
       errors.push("Subrequest budget reserved for backup providers");
       break;
     }
-    if (attemptIdx > 0) {
+    if (attemptIdx > 0 && !prevWasInvalid) {
       await sleep(TOKEN_SWITCH_SPACING_MS);
     }
     const item = readyOnly[attemptIdx];
+    prevWasInvalid = false;
     if (session) {
       session.subrequestsUsed += costPerAttempt;
     }
     try {
       const result = await fn(item.token, item.index);
       await recordHfTokenSuccess(env, item.token);
+      console.log(`[HF Pool] ok slot#${item.index + 1}/${ordered.length} source=${item.source} token=${maskToken(item.token)}`);
       return { result, tokenIndex: item.index };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const explicitQuota = isExplicitZeroGpuQuotaExhausted(msg);
-      if (explicitQuota) {
+      const errStatus = err instanceof HfCallError ? err.status : 0;
+      const unauthorized = isUnauthorizedTokenError(errStatus, msg);
+      const explicitCooldown = !unauthorized && isZeroGpuOr429Cooldown(errStatus, msg);
+      if (unauthorized) {
+        item.invalid = true;
+        prevWasInvalid = true;
+        session?.exhaustedInSession.add(item.token);
+        if (session) session.subrequestsUsed += 1;
+        console.warn(`[HF Pool] invalid(401) skipped slot#${item.index + 1}/${ordered.length} source=${item.source} token=${maskToken(item.token)}`);
+      } else if (explicitCooldown) {
         item.coolingDown = true;
         session?.exhaustedInSession.add(item.token);
         if (session) session.subrequestsUsed += 2;
+        console.warn(`[HF Pool] resting(24h) slot#${item.index + 1}/${ordered.length} source=${item.source} token=${maskToken(item.token)}`);
       }
-      await recordHfTokenFailure(env, item.token, msg, explicitQuota);
+      await recordHfTokenFailure(env, item.token, msg, explicitCooldown || unauthorized);
+      const tag = unauthorized ? "[invalid-401-skipped]" : explicitCooldown ? "[24h-resting]" : "";
       errors.push(
-        `slot#${item.index + 1}(...${item.token.slice(-4)})${explicitQuota ? "[24h-resting]" : ""}: ${msg.slice(0, 140)}`,
+        `slot#${item.index + 1}[${item.source}](...${item.token.slice(-4)})${tag}: ${msg.slice(0, 140)}`,
       );
     }
   }

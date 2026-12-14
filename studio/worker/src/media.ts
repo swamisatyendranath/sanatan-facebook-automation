@@ -22,6 +22,7 @@ import {
   createHfRotationSession,
   extractGradioFileUrl,
   getHfTokensStatus,
+  getMergedHfTokens,
   isExplicitZeroGpuQuotaExhausted,
   isQuotaOrRateLimitError,
   joinGradioQueue,
@@ -160,7 +161,7 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
   const cfAiReady = Boolean(env.AI || (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN));
   const nvidiaKeys = splitKeyList(env.NVIDIA_API_KEYS, env.NVIDIA_API_KEY);
   const geminiKeys = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
-  const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+  const hfTokens = getMergedHfTokens(env);
   const nvidiaReady = nvidiaKeys.length > 0;
   const geminiReady = geminiKeys.length > 0;
   const hfReady = hfTokens.length > 0;
@@ -215,7 +216,7 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     provider: primaryProvider,
     model: primaryModel,
     image_model_quality:
-      "Qwen-Image (qwen-image-2.1-turbo -> Qwen-Image -> Qwen-Image-2512, 5x HF Tokens, 3s spacing) -> FLUX.1-dev -> Gemini Image -> Cloudflare FLUX.2-dev / Lucid / FLUX.1-schnell",
+      `Qwen-Image (qwen-image-2.1-turbo -> Qwen-Image -> Qwen-Image-2512, ${hfTokens.length}x HF Tokens, 3s spacing) -> FLUX.1-dev -> NVIDIA NIM -> Imagen 3 / Gemini Image -> Cloudflare FLUX.2-dev / Lucid / FLUX.1-schnell`,
     style_presets: Object.entries(IMAGE_STYLE_PRESETS).map(([id, cfg]) => ({ id, label: cfg.label })),
     aspect_ratios: Object.keys(ASPECT_RATIO_DIMENSIONS),
     upscale_scales: [2, 4],
@@ -1041,7 +1042,7 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
 
   const nvidiaReady = splitKeyList(env.NVIDIA_API_KEYS, env.NVIDIA_API_KEY).length > 0 && !referenceImages.length;
   const geminiReady = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY).length > 0;
-  const hfReady = splitKeyList(env.HF_TOKENS, env.HF_TOKEN).length > 0;
+  const hfReady = getMergedHfTokens(env).length > 0;
   const cfReady = Boolean(env.AI || (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN));
   const hfSession = createHfRotationSession();
 
@@ -1113,8 +1114,8 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addCf();
   } else {
     // Auto High-Quality Priority:
-    // - With Reference Image: 1) Qwen-Image-Edit (5x HF Pool) -> 2) Gemini Image -> 3) Cloudflare FLUX.2-dev / SD img2img (never text-only)
-    // - Text-only: 1) Qwen-Image (Qwen/Qwen-Image -> 2512 -> Fast, 5x HF Pool) -> 2) FLUX.1-dev -> 3) Gemini Image -> 4) Cloudflare Workers AI
+    // - With Reference Image: 1) Qwen-Image-Edit (Merged HF Pool) -> 2) Gemini Image -> 3) Cloudflare FLUX.2-dev / SD img2img (never text-only)
+    // - Text-only: 1) Qwen-Image (Merged HF Pool) -> 2) FLUX.1-dev -> 3) NVIDIA NIM -> 4) Imagen 3 / Gemini Image -> 5) Cloudflare Workers AI
     if (referenceImages.length) {
       if (hfReady) addQwenEdit();
       addGeminiSafety();
@@ -1122,6 +1123,8 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     } else {
       if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
       if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
+      addNvidia();
+      addImagen3();
       addGeminiSafety();
       addCf();
     }
@@ -1458,7 +1461,7 @@ async function driveAnimJob(env: Env, _ctx: ExecutionContext, jobId: string, job
   const job = jobOverride ?? (await kvGetJson<StudioAnimJob | null>(env.STUDIO_KV, `job:${jobId}`, null));
   if (!job || (job.status !== "running" && job.status !== "queued")) return;
 
-  const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+  const hfTokens = getMergedHfTokens(env);
   const hfSession = createHfRotationSession();
   const spaceFailedTokens = new Set<string>();
   for (const sIdx of job.space_failed_slots || []) {
@@ -1983,7 +1986,7 @@ export async function handleMediaRoutes(
         }
       } else if (job.gradio_event_id && job.gradio_api_name) {
         const base = spaceUrl(job.space_id);
-        const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+        const hfTokens = getMergedHfTokens(env);
         const hfToken = job.token_index !== undefined && job.token_index >= 0 ? hfTokens[job.token_index] : hfTokens[0];
         try {
           const out = await waitGradioCallResult(base, job.gradio_api_name, job.gradio_event_id, hfToken, 4000);
@@ -2055,7 +2058,7 @@ export async function handleMediaRoutes(
     if (!job || !job.remote_video_url) {
       throw new HttpError(404, "Animated video clip was not found or expired.");
     }
-    const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+    const hfTokens = getMergedHfTokens(env);
     const hfToken = job.token_index !== undefined && job.token_index >= 0 ? hfTokens[job.token_index] : hfTokens[0];
     const resp = await fetch(job.remote_video_url, { headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {} });
     if (!resp.ok) throw new HttpError(502, `Could not fetch generated video (HTTP ${resp.status}).`);

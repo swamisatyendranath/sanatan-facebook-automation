@@ -17,6 +17,7 @@ import {
   callWithHfTokenRotation,
   extractGradioFileUrl,
   getHfTokensStatus,
+  getMergedHfTokens,
   isQuotaOrRateLimitError,
   recordHfTokenFailure,
   spaceUrl,
@@ -853,7 +854,7 @@ async function fetchRemoteAudioBytes(
   remoteUrl: string,
   tokenIndex?: number,
 ): Promise<ResolvedRefAudio> {
-  const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+  const hfTokens = getMergedHfTokens(env);
   const hfToken = tokenIndex !== undefined && tokenIndex >= 0 ? hfTokens[tokenIndex] : hfTokens[0];
   const resp = await fetch(remoteUrl, {
     headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
@@ -1173,7 +1174,7 @@ async function driveSongJob(env: Env, ctx: ExecutionContext, jobId: string): Pro
   const job = await kvGetJson<SongJobRecord | null>(env.STUDIO_KV, `songjob:${jobId}`, null);
   if (!job || (job.status !== "running" && job.status !== "queued")) return;
 
-  const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+  const hfTokens = getMergedHfTokens(env);
 
   // Allow fast internal failover iterations (e.g. instant Space error) within one waitUntil cycle
   for (let hop = 0; hop < 4; hop += 1) {
@@ -1519,7 +1520,7 @@ export async function handleSongsRoutes(
     }
 
     const candidates = getCandidateSpaces(env, "acestep-v15");
-    const hfTokenCount = splitKeyList(env.HF_TOKENS, env.HF_TOKEN).length;
+    const hfTokenCount = getMergedHfTokens(env).length;
 
     for (const cand of candidates) {
       try {
@@ -1858,7 +1859,7 @@ export async function handleSongsRoutes(
       }
 
       const singleChunk = finished[0];
-      const hfTokens = splitKeyList(env.HF_TOKENS, env.HF_TOKEN);
+      const hfTokens = getMergedHfTokens(env);
       const tokenIdx = singleChunk?.token_index ?? job.token_index;
       const hfToken = tokenIdx !== undefined && tokenIdx >= 0 ? hfTokens[tokenIdx] : hfTokens[0];
       const remoteUrl = singleChunk?.remote_audio_url || job.remote_audio_url;

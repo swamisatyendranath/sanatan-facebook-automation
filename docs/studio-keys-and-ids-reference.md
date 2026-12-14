@@ -11,7 +11,7 @@
 | **Frontend Web App** | GitHub Pages (`studio/frontend`) | `https://swamisatyendranath.github.io/sanatan-facebook-automation/` | `.github/workflows/studio-deploy.yml`, `studio/frontend/vite.config.js` (`base: "/sanatan-facebook-automation/"`) |
 | **Custom Domain (if enabled)** | Cloudflare / DNS CORS Allowed | `https://swamisatyendranath.in` (`www.swamisatyendranath.in`) | `STUDIO_CORS_ORIGINS` in `studio/worker/wrangler.toml` |
 | **Backend API Worker** | Cloudflare Workers (`studio/worker`) | `https://sanatan-studio-backend.swamisatyendranath.workers.dev` | `studio/worker/wrangler.toml` (`name = "sanatan-studio-backend"`, `compatibility_date = "2025-03-01"`) |
-| **Service Worker Shell** | Browser PWA Cache | `sanatan-studio-shell-v58` | `studio/frontend/public/sw.js` |
+| **Service Worker Shell** | Browser PWA Cache | `sanatan-studio-shell-v59` | `studio/frontend/public/sw.js` |
 
 ---
 
@@ -42,7 +42,8 @@ All secrets below are synced from `studio/backend/.env` (untracked) when running
 | `GEMINI_API_KEY` | Configured (1) | `****aSUA` | Primary Gemini API key fallback |
 | `GEMINI_API_KEYS` | Configured (3) | `****aSUA`, `****ipIg`, `****_9QQ` | Multi-key rotation for Storyboard scriptwriting, Character Narration Enhance, Gemini TTS, Gemini Image |
 | `HF_TOKEN` | Configured (1) | `****vToY` | Primary Hugging Face Write token (`swamisatyendranath`) |
-| `HF_TOKENS` | Configured (5) | `****vToY`, `****pAeg`, `****hkJS`, `****mUOH`, `****WHIO` | 5-account round-robin pool (`hf_rr_index`, 3s spacing, 24h KV cooldown only on explicit ZeroGPU exhaustion) for Qwen-Image, Qwen-Image-Edit, LTX-2.5, Wan 2.2, EchoMimic, ACE-Step 1.5 |
+| `HF_TOKENS` | Configured (5) | `****vToY`, `****pAeg`, `****hkJS`, `****mUOH`, `****WHIO` | Primary Hugging Face accounts merged with `CF_HF_TOKEN` into unified round-robin pool |
+| `CF_HF_TOKEN` | Configured (5) | `****jpmP`, `****AltB`, `****GXaz`, `****UzZj`, `****OfpE` | Secondary Hugging Face account token pool merged & deduplicated with `HF_TOKENS` (`hf_rr_index`, 3s spacing, 24h KV cooldown, automatic 401 skip) |
 | `NVIDIA_API_KEY` | Configured (1) | `****Kav7` | Primary NVIDIA NIM key |
 | `NVIDIA_API_KEYS` | Configured (3) | `****Kav7`, `****IR4O`, `****IlN7` | Rotating NVIDIA NIM keys for Magpie Hindi TTS & manual NIM image generation |
 | `GOOGLE_CLIENT_ID` | Configured (1) | `****.com` | Google Cloud OAuth 2.0 Client ID for 5 TB Google Drive Auto-Save |
