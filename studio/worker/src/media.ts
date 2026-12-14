@@ -294,12 +294,15 @@ function composeStyledPrompt(opts: {
           ? "4:5 portrait composition"
           : "1:1 balanced square composition";
   const weightStr = (opts.referenceWeight ?? 0.75).toFixed(2);
-  const refPrefix =
-    opts.referenceLabels && opts.referenceLabels.length > 0
-      ? `Preserve exact facial features, hairstyle, costume, tilak, and character identity from reference (${opts.referenceLabels.join(", ")}, weight ${weightStr}). `
-      : (opts.referenceCount || 0) > 0
-        ? `Preserve exact facial structure, eyes, skin tone, hairstyle, costume, and character identity from the uploaded reference image (weight ${weightStr}). `
-        : "";
+  const refCount = opts.referenceCount || 0;
+  let refPrefix = "";
+  if (refCount >= 2) {
+    const labelStr = opts.referenceLabels?.length ? opts.referenceLabels.join(" and ") : "each character";
+    refPrefix = `MULTI-CHARACTER SCENE (${labelStr}): Render ALL characters as clearly separated, distinct individuals in frame with their own distinct face, gender, posture, and attire — never merge outfits or omit any character. `;
+  } else if (refCount === 1) {
+    const singleLabel = opts.referenceLabels?.[0] ? `${opts.referenceLabels[0]} ` : "";
+    refPrefix = `Preserve ONLY the face, complexion, hair/headwear, and canonical costume identity of ${singleLabel}(weight ${weightStr}); completely replace any studio/reference backdrop and neutral standing pose with the exact setting and action below. `;
+  }
   const userSubject = opts.prompt.trim();
   const textureSuffix = hasAsceticOrNoCrownCue(userSubject)
     ? DEVOTIONAL_ASCETIC_TEXTURE_SUFFIX
@@ -407,6 +410,7 @@ async function tryQwenImageEdit(
     fullPrompt: string;
     aspectRatio: string;
     referenceImages: string[];
+    referenceLabels?: string[];
     width: number;
     height: number;
     guidance: number;
@@ -420,7 +424,8 @@ async function tryQwenImageEdit(
   }
   const gradioRatio = opts.aspectRatio === "4:5" ? "3:4" : opts.aspectRatio;
   const decodedRefs = opts.referenceImages.slice(0, 4).map((ref) => decodeBase64ImageDataUrl(ref));
-  const editPrompt = `Preserve the exact face, facial features, eyes, skin tone, hairstyle, clothing, and identity of the person/character from the input image(s) while generating this scene: ${opts.fullPrompt}`;
+  const primaryLabel = opts.referenceLabels?.[0]?.trim() || "this character";
+  const editPrompt = `Preserve ONLY the exact facial identity, skin tone, hair/headwear, and canonical costume of ${primaryLabel} from the reference portrait, while placing them in a COMPLETELY NEW dynamic pose, framing, and brand-new environment matching the scene below (DO NOT keep the neutral/studio/previous backdrop or static standing pose from the reference): ${opts.fullPrompt}`;
   const errors: string[] = [];
 
   for (const sp of DEFAULT_QWEN_IMAGE_EDIT_SPACES) {
@@ -450,7 +455,10 @@ async function tryQwenImageEdit(
           const args = isQwen21Turbo
             ? [
                 editPrompt,
-                uploadedFileDatas.map((fd) => ({ image: fd, caption: null })),
+                uploadedFileDatas.map((fd, i) => ({
+                  image: fd,
+                  caption: opts.referenceLabels?.[i]?.trim() || null,
+                })),
                 opts.seed ?? 108,
                 1024,
                 gradioRatio,
@@ -1046,18 +1054,20 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   const cfReady = Boolean(env.AI || (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN));
   const hfSession = createHfRotationSession();
 
+  const hasSingleRef = referenceImages.length === 1;
+  const hasMultiRef = referenceImages.length >= 2;
   const runners: Array<[string, (fb: boolean) => Promise<Record<string, unknown>>]> = [];
   const addQwen = (spaces = DEFAULT_QWEN_IMAGE_SPACES) =>
-    !referenceImages.length &&
+    (!referenceImages.length || hasMultiRef) &&
     runners.push(["Qwen-Image (HF ZeroGPU)", (fb) => tryQwenImage(env, { fullPrompt, aspectRatio, width, height, guidance, seed, spaces, session: hfSession, fallbackUsed: fb })]);
   const addQwenEdit = () =>
-    referenceImages.length > 0 &&
-    runners.push(["Qwen-Image-Edit (HF ZeroGPU)", (fb) => tryQwenImageEdit(env, { fullPrompt, aspectRatio, referenceImages, width, height, guidance, seed, session: hfSession, fallbackUsed: fb })]);
+    hasSingleRef &&
+    runners.push(["Qwen-Image-Edit (HF ZeroGPU)", (fb) => tryQwenImageEdit(env, { fullPrompt, aspectRatio, referenceImages, referenceLabels, width, height, guidance, seed, session: hfSession, fallbackUsed: fb })]);
   const addNvidia = () =>
     nvidiaReady &&
     runners.push(["NVIDIA NIM", (fb) => tryNvidiaImage(env, { fullPrompt, mergedNegative, aspectRatio, seed, fallbackUsed: fb })]);
   const addHfFlux = (spacesOverride?: string[]) =>
-    !referenceImages.length &&
+    (!referenceImages.length || hasMultiRef) &&
     runners.push(["FLUX.1-dev (HF ZeroGPU)", (fb) => tryHfFluxImage(env, { fullPrompt, aspectRatio, guidance, seed, spacesOverride, session: hfSession, fallbackUsed: fb })]);
   const addImagen3 = () =>
     geminiReady &&
@@ -1096,28 +1106,33 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addGeminiSafety();
     addImagen3();
     if (hfReady) {
-      if (referenceImages.length) addQwenEdit();
+      if (hasSingleRef) addQwenEdit();
       else addQwen(["Qwen/Qwen-Image", "Qwen/Qwen-Image-2512", "multimodalart/Qwen-Image-Fast"]);
     }
     addCf();
   } else if (choice === "qwen_image_2512") {
-    if (referenceImages.length) addQwenEdit();
+    if (hasSingleRef) addQwenEdit();
     else addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
     if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     addGeminiSafety();
     addCf();
   } else if (choice === "qwen_image") {
-    if (referenceImages.length) addQwenEdit();
+    if (hasSingleRef) addQwenEdit();
     else addQwen(DEFAULT_QWEN_IMAGE_SPACES);
     if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     addGeminiSafety();
     addCf();
   } else {
     // Auto High-Quality Priority:
-    // - With Reference Image: 1) Qwen-Image-Edit (Merged HF Pool) -> 2) Gemini Image -> 3) Cloudflare FLUX.2-dev / SD img2img (never text-only)
-    // - Text-only: 1) Qwen-Image (Merged HF Pool) -> 2) FLUX.1-dev -> 3) NVIDIA NIM -> 4) Imagen 3 / Gemini Image -> 5) Cloudflare Workers AI
-    if (referenceImages.length) {
+    // - 1 Character Ref: 1) Qwen-Image-Edit (keeps character face/costume, replaces pose & scene) -> 2) Gemini Image -> 3) Cloudflare Workers AI
+    // - 2+ Character Refs or Text-only: 1) Qwen-Image (avoids merging outfits/dropping 2nd char) -> 2) FLUX.1-dev -> 3) NVIDIA NIM (text-only) -> 4) Imagen 3 (text-only) / Gemini Image -> 5) Cloudflare Workers AI
+    if (hasSingleRef) {
       if (hfReady) addQwenEdit();
+      addGeminiSafety();
+      addCf();
+    } else if (hasMultiRef) {
+      if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
       addGeminiSafety();
       addCf();
     } else {
@@ -1358,9 +1373,9 @@ function buildDynamicAnimationPrompt(motionPrompt: string, cameraMotion: string,
     livingCues.push("drifting atmospheric dust motes, glowing sacred aura particles, and soft volumetric light shifts");
   }
   const intensityCue = motionStrength >= 0.7
-    ? "expressive fluid lifelike forward-facing motion across subject and environment without abrupt twisting or stiff freeze, strong 3D foreground parallax"
-    : "smooth continuous cinematic parallax motion across subject and background keeping natural forward-facing posture";
-  return [baseMotion, camLine, ...livingCues, intensityCue].filter(Boolean).join(". ");
+    ? "vivid natural foreground subject motion (expressive hand/arm movement, swirling smoke/flames/snow, wind-swept hair and silk garments) paired with subtle parallax without abrupt twisting or stiff freeze"
+    : "smooth living subject animation (subtle breathing, blinking, gentle robe sway) with calm atmospheric depth";
+  return [baseMotion, ...livingCues, camLine, intensityCue].filter(Boolean).join(". ");
 }
 
 function buildVideoSpaceArgs(
