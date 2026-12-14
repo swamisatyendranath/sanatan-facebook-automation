@@ -585,17 +585,14 @@
 .extract-upload-meta span{font-size:9px;color:#9d9589;line-height:1.45}
 
 .caption-studio-grid{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:18px;align-items:start}
-.caption-upload-wrap{position:relative;width:100%;max-width:100%}
-.caption-upload-box{position:relative;display:block;width:100%;max-width:100%;box-sizing:border-box;text-align:left;border:1px dashed #6b5633;border-radius:11px;background:#11100d;padding:14px;cursor:pointer;touch-action:manipulation;transition:border-color .18s ease,background .18s ease}
-.caption-upload-wrap:hover .caption-upload-box{border-color:#d6b36d;background:#17140f}
-.caption-native-file-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;z-index:2;margin:0;padding:0;border:0}
-.caption-upload-visual{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.caption-upload-visual .extract-upload-meta{pointer-events:none}
-.caption-upload-btn{position:relative;z-index:3;flex-shrink:0;pointer-events:auto}
+.caption-upload-card{display:grid;gap:10px;width:100%;max-width:100%;box-sizing:border-box;border:1px dashed #6b5633;border-radius:11px;background:#11100d;padding:14px}
+.caption-direct-file-input{width:100%;color:#e7dcc7;font-size:12px;cursor:pointer}
+.caption-direct-file-input::file-selector-button{height:38px;margin-right:12px;border:1px solid #d6b36d;border-radius:7px;background:linear-gradient(135deg,#d8b775,#ae8643);color:#17130c;padding:0 15px;font-size:11px;font-weight:700;cursor:pointer}
 .caption-upload-debug{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:8px;background:#0e0d0b;border:1px solid #2b261f;font-size:10px;color:#9d9486}
 .caption-upload-debug span{min-width:0;overflow-wrap:anywhere;flex:1 1 200px}
-.caption-upload-debug-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.caption-inline-native-input{max-width:190px;font-size:10px;color:#d6cbb8}
+.caption-url-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.caption-url-input{flex:1 1 220px;margin-bottom:0 !important;height:40px !important}
+.caption-url-load-btn{min-height:40px;white-space:nowrap}
 .caption-control-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
 .caption-pill-group{display:flex;gap:7px;flex-wrap:wrap}
 .caption-pill-group .gender-choice{flex:1 1 70px;min-height:36px;font-size:11px}
