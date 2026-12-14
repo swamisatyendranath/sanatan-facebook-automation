@@ -307,8 +307,9 @@ function composeStyledPrompt(opts: {
   const textureSuffix = hasAsceticOrNoCrownCue(userSubject)
     ? DEVOTIONAL_ASCETIC_TEXTURE_SUFFIX
     : DEVOTIONAL_ROYAL_JEWELRY_SUFFIX;
-  const fullPrompt = `${refPrefix}${userSubject}, ${framing}, ${preset.suffix}, ${textureSuffix}`;
-  const mergedNegative = [preset.negative, DEVOTIONAL_ANATOMY_NEGATIVE, (opts.negativePrompt || "").trim()]
+  const fullPrompt = `${refPrefix}single continuous undivided camera photograph, one unified focal scene, ${userSubject}, ${framing}, ${preset.suffix}, ${textureSuffix}`;
+  const splitPanelNegative = "split screen, split panel, top and bottom panel, diptych, comic panels, storyboard grid, collage";
+  const mergedNegative = [preset.negative, DEVOTIONAL_ANATOMY_NEGATIVE, splitPanelNegative, (opts.negativePrompt || "").trim()]
     .filter(Boolean)
     .join(", ");
   return { fullPrompt, mergedNegative };
@@ -1197,8 +1198,9 @@ async function enhanceVisualPrompt(env: Env, body: Record<string, unknown>) {
     const systemPrompt =
       `Expand the user's short sacred/cinematic scene idea (${language}) into a vivid English image generation prompt while STRICTLY preserving every character appearance lock, skin complexion, ash/tilak/crescent details, location/setting, and specific action pose described in the user idea (never drop or contradict CHARACTER APPEARANCE LOCK traits or location cues). ` +
       `Style: ${preset.label} (${preset.suffix}). Aspect ratio: ${aspectRatio}. ` +
+      `Enforce ONE clear unobstructed visual moment in a single continuous undivided photograph (never split panels, top/bottom diptychs, or two sequential actions in one image; keep any active climax character's face and raised arm/hand clearly unobstructed in front of light). ` +
       `Include rich cinematic depth, sharp natural textures on silk vastram and filigree antique gold temple jewelry, authentic setting details, warm volumetric light, and strict anatomical precision with exactly two arms per human/deity character unless explicitly requested otherwise, plus well-formed natural hands and five-fingered mudras. ` +
-      `Return strict JSON only with keys: enhanced_prompt (75-165 words), negative_prompt (must exclude extra arms, four arms, malformed hands, extra fingers, distorted anatomy, cropped face/head), camera_hint, lighting_notes.`;
+      `Return strict JSON only with keys: enhanced_prompt (75-165 words), negative_prompt (must exclude extra arms, four arms, malformed hands, extra fingers, distorted anatomy, cropped face/head, split panel, split screen, diptych, collage), camera_hint, lighting_notes.`;
 
     for (const model of DEFAULT_GEMINI_ENHANCE_MODELS) {
       for (const apiKey of keys) {
