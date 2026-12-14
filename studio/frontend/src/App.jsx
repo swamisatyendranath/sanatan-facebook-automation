@@ -1036,9 +1036,9 @@ function App() {
     const isHumbleAscetic = ["sudama", "सुदामा", "poor", "torn", "simple white dhoti", "no gold"].some(t => lowAll.includes(t));
     const isNoCrown = isHumbleAscetic || isShivaSheet || isBhasmasuraSheet;
     const canonicalLock = isShivaSheet
-      ? "CANONICAL ENGLISH LOCK FOR LORD SHIVA: ash-fair complexion with subtle blue Neelkanth throat, matted jata bun with glowing silver crescent moon (NO golden metal crown), white tripundra ash marks, third eye on forehead, coiled black cobra around neck, rudraksha beads, wearing simple tiger-skin waist wrap ONLY (NO royal silk dhoti, NO golden mukut), holding trishul and damaru."
+      ? "CANONICAL ENGLISH LOCK FOR LORD SHIVA: ash-fair complexion with subtle blue Neelkanth throat, matted dark jata topknot hair adorned with a glowing silver crescent moon, white tripundra ash marks, third eye on forehead, coiled black cobra around neck, rudraksha beads, wearing simple tiger-skin waist wrap, holding brass trishul and damaru."
       : isBhasmasuraSheet
-        ? "CANONICAL ENGLISH LOCK FOR BHASMASURA: dust-covered dark-bronze muscular demon warrior, wild dark matted hair, NO crown, dark rustic tree-bark and worn cloth drape, bone and rudraksha necklace."
+        ? "CANONICAL ENGLISH LOCK FOR BHASMASURA: dust-covered dark-bronze muscular demon warrior, bare uncovered head with wild tousled dark hair, dark rustic tree-bark and worn cloth drape, bone and rudraksha necklace."
         : isMohiniSheet
           ? "CANONICAL ENGLISH LOCK FOR MOHINI: enchantingly graceful Indian female celestial dancer, lotus-glow complexion, gold gemstone temple crown, dark wavy hair with jasmine flowers, rich crimson-and-gold silk saree and classical ornaments."
           : isKrishnaSheet

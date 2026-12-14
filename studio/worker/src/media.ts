@@ -1141,33 +1141,39 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     }
     addCf();
   } else if (choice === "qwen_image_2512") {
-    if (hasAnyRef) addQwenEdit();
-    else addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
-    if (hfReady && hasMultiRef) addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]);
-    if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
-    addGeminiSafety();
-    addCf();
+    if (hasAnyRef) {
+      addCf();
+      addGeminiSafety();
+      if (hasSingleRef) addQwenEdit();
+      if (hasMultiRef) addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]);
+    } else {
+      addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
+      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
+      addGeminiSafety();
+      addCf();
+    }
   } else if (choice === "qwen_image") {
-    if (hasAnyRef) addQwenEdit();
-    else addQwen(DEFAULT_QWEN_IMAGE_SPACES);
-    addGeminiSafety();
-    addCf();
-    if (hfReady && hasMultiRef) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
-    if (hfReady && !hasSingleRef) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
+    if (hasAnyRef) {
+      addCf();
+      addGeminiSafety();
+      if (hasSingleRef) addQwenEdit();
+      if (hasMultiRef) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+    } else {
+      addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
+      addGeminiSafety();
+      addCf();
+    }
   } else {
     // Auto High-Quality Priority:
-    // - 1+ Character Ref: 1) Qwen-Image-Edit / Qwen-2.1-Turbo (keeps referenced character face/costume, replaces pose & scene) -> 2) Gemini Image (multi-ref inlineData) -> 3) Cloudflare FLUX.2-dev Ref Edit -> 4) Qwen/FLUX text safety net if multi-ref
+    // - 1+ Character Ref: 1) Cloudflare FLUX.2-dev Ref Edit (multi-ref composition preserving exact faces & costumes in NEW dynamic poses/settings) -> 2) Gemini Image -> 3) Qwen-Image-Edit (single ref) -> 4) Qwen/FLUX text safety net
     // - Text-only: 1) Qwen-Image -> 2) FLUX.1-dev -> 3) NVIDIA NIM -> 4) Imagen 3 / Gemini Image -> 5) Cloudflare Workers AI
-    if (hasSingleRef) {
-      if (hfReady) addQwenEdit();
-      addGeminiSafety();
+    if (hasAnyRef) {
       addCf();
-    } else if (hasMultiRef) {
-      if (hfReady) addQwenEdit();
       addGeminiSafety();
-      addCf();
-      if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
-      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
+      if (hasSingleRef && hfReady) addQwenEdit();
+      if (hasMultiRef && hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      if (hasMultiRef && hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     } else {
       if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
       if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
@@ -1540,6 +1546,15 @@ async function submitAnimAttempt(opts: {
   const candidates = opts.job.candidate_spaces || DEFAULT_HF_VIDEO_SPACES;
   const ext = opts.mimeType.includes("png") ? "png" : opts.mimeType.includes("webp") ? "webp" : "jpg";
   let lastErr = opts.job.error || "";
+
+  const tokenSummary = await getHfTokensStatus(opts.env);
+  if (Number(tokenSummary.ready_count || 0) === 0) {
+    opts.job.status = "failed";
+    opts.job.error = `All ${tokenSummary.token_count || 0} Hugging Face ZeroGPU tokens are resting in 24h cooldown (0 ready). Wait for cooldown reset or compile draft with built-in motion.`;
+    opts.job.progress_message = "All HF ZeroGPU tokens resting.";
+    opts.job.updated_at = Date.now() / 1000;
+    return false;
+  }
 
   for (let idx = opts.startCandIdx; idx < candidates.length; idx += 1) {
     const spaceId = candidates[idx];
