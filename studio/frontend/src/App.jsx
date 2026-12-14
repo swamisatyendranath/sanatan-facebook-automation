@@ -338,9 +338,10 @@ function App() {
   const [hfTokenStatus, setHfTokenStatus] = useState({
     loading: false,
     configured: false,
-    token_count: 5,
+    token_count: 0,
     ready_count: null,
     resting_count: 0,
+    invalid_count: 0,
     tokens: [],
   });
   const [projectVoiceChoice, setProjectVoiceChoice] = useState("Charon");
@@ -623,9 +624,10 @@ function App() {
         setHfTokenStatus({
           loading: false,
           configured: ts.configured !== false,
-          token_count: Number(ts.token_count ?? ts.tokens?.length ?? 5),
+          token_count: Number(ts.token_count ?? ts.tokens?.length ?? 0),
           ready_count: typeof ts.ready_count === "number" ? ts.ready_count : 0,
           resting_count: Number(ts.resting_count ?? 0),
+          invalid_count: Number(ts.invalid_count ?? 0),
           tokens: Array.isArray(ts.tokens) ? ts.tokens : [],
         });
         return;
@@ -2014,8 +2016,8 @@ function App() {
               }`}
               title={
                 hfTokenStatus.ready_count === 0
-                  ? "All 5 Hugging Face ZeroGPU tokens are currently in daily cooldown"
-                  : `${hfTokenStatus.ready_count ?? 0}/${hfTokenStatus.token_count || 5} Hugging Face token slots ready`
+                  ? `All ${hfTokenStatus.token_count || 0} Hugging Face ZeroGPU tokens are resting or unavailable`
+                  : `${hfTokenStatus.ready_count ?? 0}/${hfTokenStatus.token_count || 0} Hugging Face token slots ready`
               }
             >
               <span className="hf-status-dot" />
@@ -2023,7 +2025,7 @@ function App() {
                 {hfTokenStatus.ready_count === null
                   ? "HF Tokens: Checking…"
                   : hfTokenStatus.ready_count > 0
-                    ? `HF Tokens: ${hfTokenStatus.ready_count}/${hfTokenStatus.token_count || 5} Ready`
+                    ? `HF Tokens: ${hfTokenStatus.ready_count}/${hfTokenStatus.token_count || 0} Ready`
                     : "ZeroGPU Resting (Cooldown)"}
               </span>
               <button

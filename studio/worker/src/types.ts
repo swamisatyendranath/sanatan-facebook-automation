@@ -16,6 +16,7 @@ export interface Env {
   CANVA_REDIRECT_URI?: string;
   HF_TOKEN?: string;
   HF_TOKENS?: string;
+  CF_HF_TOKEN?: string;
   NVIDIA_API_KEY?: string;
   NVIDIA_API_KEYS?: string;
   NVIDIA_IMAGE_MODELS?: string;
@@ -148,15 +149,34 @@ export function timingSafeEqualStr(a: string, b: string): boolean {
 }
 
 export function splitKeyList(...values: Array<string | undefined>): string[] {
-  const out: string[] = [];
-  for (const val of values) {
-    if (!val) continue;
-    for (const item of val.split(/[,;\s]+/)) {
+  const seen = new Set<string>();
+  for (const rawVal of values) {
+    if (!rawVal) continue;
+    const trimmedVal = String(rawVal).trim();
+    if (!trimmedVal) continue;
+
+    let candidates: string[] | null = null;
+    if (trimmedVal.startsWith("[") && trimmedVal.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(trimmedVal);
+        if (Array.isArray(parsed)) {
+          candidates = parsed.map((item) => (typeof item === "string" || typeof item === "number" ? String(item) : ""));
+        }
+      } catch {
+        // Fall back to delimiter-based splitting if the string is not valid JSON.
+      }
+    }
+
+    if (!candidates) {
+      candidates = trimmedVal.split(/[,;\r\n\s]+/);
+    }
+
+    for (const item of candidates) {
       const cleaned = item.trim();
-      if (cleaned && !out.includes(cleaned)) out.push(cleaned);
+      if (cleaned) seen.add(cleaned);
     }
   }
-  return out;
+  return Array.from(seen);
 }
 
 export function timestampedMediaFilename(
