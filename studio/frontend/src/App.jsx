@@ -1094,7 +1094,7 @@ function App() {
           body: JSON.stringify({
             prompt,
             negative_prompt: negativePrompt,
-            aspect_ratio: "16:9",
+            aspect_ratio: selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
             style_preset: defaultSceneStyle,
             model_choice: projectImageModel || "qwen_image",
           })
@@ -1137,11 +1137,14 @@ function App() {
         .filter(Boolean)
         .join(", ");
       const sceneDirection = String(scene.visual_prompt).trim().slice(0, 950);
+      const multiSubjectNote = characters.length >= 2
+        ? `TWO DISTINCT SUBJECTS IN FRAME (${characters.map(c => c.display_name).join(" & ")}): Render each listed character clearly separated with their own distinct face, gender, posture, and attire — never merge outfits or omit any figure.`
+        : "";
       const identityDirection = continuity
         ? `CANONICAL CHARACTER IDENTITY — keep face, complexion, hair, costume, crown/no-crown rules, jewellery and sacred attributes strictly unchanged: ${continuity.slice(0, 560)}`
         : "";
       const avoidDirection = characterNegatives ? `STRICT COSTUME AVOIDANCE: ${characterNegatives}` : "";
-      const prompt = [sceneDirection, identityDirection, avoidDirection]
+      const prompt = [sceneDirection, multiSubjectNote, identityDirection, avoidDirection]
         .filter(Boolean)
         .join("\n\n")
         .slice(0, 2200);
