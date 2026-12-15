@@ -1,9 +1,0 @@
-{
-  "date": "2026-12-14",
-  "slot": "panchang",
-  "title": "दैनिक पंचांग: 14 दिसम्बर 2026 | मार्गशीर्ष शुक्ल पंचमी",
-  "model": "gemini-2.5-flash-preview-tts",
-  "voice": "Charon",
-  "audio": "generated/2026-12-14-panchang-voice.wav",
-  "duration_seconds": 63.05
-}

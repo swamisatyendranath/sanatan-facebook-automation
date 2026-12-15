@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-16",
+  "engine": "swisseph",
+  "mismatches": [],
+  "display": {
+    "date_line": "बुधवार, 16 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "मार्गशीर्ष शुक्ल पक्ष",
+    "tithi": "सप्तमी",
+    "tithi_sub": "रात्रि 10:46 तक\nतत्पश्चात अष्टमी",
+    "nakshatra": "शतभिषा",
+    "nakshatra_sub": "दोपहर 02:02 तक\nतत्पश्चात पूर्वाभाद्रपद",
+    "yoga": "वज्र",
+    "yoga_sub": "दोपहर 01:46 तक\nतत्पश्चात सिद्धि",
+    "karana": "गरज",
+    "karana_sub": "प्रातः 10:08 तक\nतत्पश्चात वणिज",
+    "moon_rashi": "कुम्भ",
+    "sunrise": "07:06 AM",
+    "sunset": "05:26 PM",
+    "moonrise": "11:47 AM",
+    "moonset": "11:51 PM",
+    "rahukaal": [
+      "12:16 PM",
+      "01:34 PM"
+    ],
+    "yamaganda": [
+      "08:23 AM",
+      "09:41 AM"
+    ],
+    "gulika": [
+      "10:59 AM",
+      "12:16 PM"
+    ],
+    "abhijit": [
+      "11:55 AM",
+      "12:37 PM"
+    ],
+    "abhijit_note": "wednesday",
+    "special": "सप्तमी तिथि श्री सूर्य देव की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.38389024945353584,
+    "waxing": true,
+    "_backend": "swisseph"
+  }
+}
