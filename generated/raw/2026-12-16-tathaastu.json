@@ -80,7 +80,8 @@
     "year": {
       "vikrama_samvat": 2083,
       "shaka_samvat": 1948,
-      "kali_yuga": 5127
+      "kali_yuga": 5127,
+      "gujarati_samvat": 2083
     },
     "samvatsara": "Vikruti",
     "ayana": "Dakshinayana",
@@ -101,6 +102,7 @@
     "shaka_samvat": 1948,
     "kali_yuga": 5127,
     "ayana_key": "DAKSHINAYANA",
+    "gujarati_samvat": 2083,
     "amanta_local": "मार्गशीर्ष",
     "purnimanta_local": "मार्गशीर्ष",
     "saura_maasa_local": "धनु",
