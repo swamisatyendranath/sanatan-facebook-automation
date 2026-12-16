@@ -9,10 +9,13 @@ import {
   createRequestTimeoutSignal,
   exportMediaFile,
   formatApiError,
+  probeVideoMetadata,
   resizeImageDataUrl,
+  resolve4kTargetDimensions,
   studioFetch,
   submitAndPollAnimationJob,
   submitAndPollSeamless10sAnimationJob,
+  upscaleVideoTo4k,
 } from "./studioApi.js";
 import {
   AlertCircle,
@@ -170,6 +173,14 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   const [animStatus, setAnimStatus] = useState(null);
   const [animError, setAnimError] = useState("");
   const [animResult, setAnimResult] = useState(null);
+  const [upscaleVideoAspect, setUpscaleVideoAspect] = useState("auto");
+  const [upscaleVideoBoost, setUpscaleVideoBoost] = useState(true);
+  const [upscaleVideoSource, setUpscaleVideoSource] = useState(null);
+  const [upscaleVideoBusy, setUpscaleVideoBusy] = useState(false);
+  const [upscaleVideoStatus, setUpscaleVideoStatus] = useState("");
+  const [upscaleVideoProgress, setUpscaleVideoProgress] = useState(0);
+  const [upscaleVideoError, setUpscaleVideoError] = useState("");
+  const [upscaleVideoResult, setUpscaleVideoResult] = useState(null);
   const [undoClear, setUndoClear] = useState(null);
   const [canvaStatus, setCanvaStatus] = useState({ configured: true, connected: false, profile_name: "" });
   const [canvaBusy, setCanvaBusy] = useState(false);
@@ -309,6 +320,23 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     timer = window.setInterval(refresh, imageBusy ? 1800 : 12000);
     return () => { alive = false; window.clearInterval(timer); };
   }, [imageBusy]);
+
+  const upscaleUrlsCleanupRef = useRef({ srcUrl: "", outUrl: "" });
+  useEffect(() => {
+    upscaleUrlsCleanupRef.current = {
+      srcUrl: upscaleVideoSource?.url || "",
+      outUrl: upscaleVideoResult?.videoUrl || "",
+    };
+  }, [upscaleVideoSource, upscaleVideoResult]);
+  useEffect(() => () => {
+    const { srcUrl, outUrl } = upscaleUrlsCleanupRef.current;
+    if (srcUrl?.startsWith("blob:")) {
+      try { URL.revokeObjectURL(srcUrl); } catch {}
+    }
+    if (outUrl?.startsWith("blob:")) {
+      try { URL.revokeObjectURL(outUrl); } catch {}
+    }
+  }, []);
 
   async function handleReferenceUpload(event) {
     const files = Array.from(event.target.files || []).slice(0, Math.max(0, 4 - referenceImages.length));
@@ -592,6 +620,156 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     const resp = await fetch(animResult.videoUrl);
     const blob = await resp.blob();
     await exportMediaFile({ blob, fileName, title: "Sanatan AI Animated Clip" });
+  }
+
+  async function handleUpscaleVideoUpload(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUpscaleVideoError("");
+    setUpscaleVideoResult(prev => {
+      if (prev?.videoUrl?.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.videoUrl); } catch {}
+      }
+      return null;
+    });
+    const objectUrl = URL.createObjectURL(file);
+    let meta = { width: 0, height: 0, duration: 0 };
+    try {
+      meta = await probeVideoMetadata(file);
+    } catch {
+      // Keep default metadata if browser defers decode
+    }
+    setUpscaleVideoSource(prev => {
+      if (prev?.url?.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.url); } catch {}
+      }
+      return {
+        url: objectUrl,
+        blob: file,
+        name: file.name || "uploaded-video.mp4",
+        sizeBytes: file.size || 0,
+        width: meta.width || 0,
+        height: meta.height || 0,
+        duration: meta.duration || 0,
+      };
+    });
+  }
+
+  async function useGeneratedAnimForUpscale() {
+    if (!animResult?.videoUrl) return;
+    setUpscaleVideoError("");
+    let meta = { width: 0, height: 0, duration: Number(animResult.duration_seconds) || 0 };
+    try {
+      meta = await probeVideoMetadata(animResult.videoUrl);
+    } catch {
+      // keep fallback metadata
+    }
+    setUpscaleVideoSource(prev => {
+      if (prev?.blob && prev?.url?.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.url); } catch {}
+      }
+      return {
+        url: animResult.videoUrl,
+        blob: null,
+        name: `${animResult.model || "SanatanMotion"}_${animResult.duration_seconds || 5}s.mp4`,
+        sizeBytes: 0,
+        width: meta.width || 0,
+        height: meta.height || 0,
+        duration: meta.duration || Number(animResult.duration_seconds) || 0,
+      };
+    });
+  }
+
+  async function handleRunVideo4kUpscale(overrideSource = null) {
+    if (upscaleVideoBusy) return;
+    const activeSrc = overrideSource || upscaleVideoSource || (
+      animResult?.videoUrl
+        ? {
+            url: animResult.videoUrl,
+            blob: null,
+            name: `${animResult.model || "SanatanMotion"}_${animResult.duration_seconds || 5}s.mp4`,
+            width: 0,
+            height: 0,
+            duration: Number(animResult.duration_seconds) || 5,
+          }
+        : null
+    );
+    if (!activeSrc?.url && !activeSrc?.blob) {
+      setUpscaleVideoError("Please generate an animation clip or upload a video to upscale to 4K.");
+      return;
+    }
+
+    setUpscaleVideoBusy(true);
+    setUpscaleVideoError("");
+    setUpscaleVideoProgress(4);
+    setUpscaleVideoStatus("Preparing 4K upscale pipeline…");
+    setUpscaleVideoResult(prev => {
+      if (prev?.videoUrl?.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.videoUrl); } catch {}
+      }
+      return null;
+    });
+
+    try {
+      const result = await upscaleVideoTo4k({
+        videoUrl: activeSrc.url || "",
+        videoBlob: activeSrc.blob || null,
+        aspectRatio: upscaleVideoAspect,
+        detailBoost: upscaleVideoBoost,
+        apiBaseUrl: API,
+        onStatus: st => {
+          if (typeof st?.progress === "number") setUpscaleVideoProgress(st.progress);
+          if (st?.progress_message) setUpscaleVideoStatus(st.progress_message);
+        },
+      });
+      setUpscaleVideoProgress(100);
+      setUpscaleVideoStatus(`Ready · ${result.width}×${result.height} (4K UHD)`);
+      setUpscaleVideoResult({
+        ...result,
+        sourceName: activeSrc.name || "SanatanClip.mp4",
+      });
+    } catch (err) {
+      setUpscaleVideoError(formatApiError(err?.message || err, "4K video upscale failed."));
+      setUpscaleVideoStatus("");
+      setUpscaleVideoProgress(0);
+    } finally {
+      setUpscaleVideoBusy(false);
+    }
+  }
+
+  async function downloadUpscaled4kMp4() {
+    if (!upscaleVideoResult?.videoBlob && !upscaleVideoResult?.videoUrl) return;
+    const fileName = buildDescriptiveFileName({
+      prefix: "Sanatan4K",
+      title: (upscaleVideoResult.sourceName || motionPrompt || "Video").replace(/\.[^/.]+$/, "").slice(0, 48),
+      fallback: `${upscaleVideoResult.width || 2160}x${upscaleVideoResult.height || 3840}`,
+      ext: "mp4",
+    });
+    if (upscaleVideoResult.videoBlob) {
+      await exportMediaFile({
+        blob: upscaleVideoResult.videoBlob,
+        fileName,
+        title: `Sanatan 4K Ultra HD (${upscaleVideoResult.width}×${upscaleVideoResult.height})`,
+        apiBase: API,
+      });
+      return;
+    }
+    const resp = await fetch(upscaleVideoResult.videoUrl);
+    const blob = await resp.blob();
+    await exportMediaFile({ blob, fileName, title: "Sanatan 4K Ultra HD", apiBase: API });
+  }
+
+  function clearUpscaled4kResult() {
+    setUpscaleVideoResult(prev => {
+      if (prev?.videoUrl?.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.videoUrl); } catch {}
+      }
+      return null;
+    });
+    setUpscaleVideoError("");
+    setUpscaleVideoStatus("");
+    setUpscaleVideoProgress(0);
   }
 
   async function removeGalleryItem(id) {
@@ -1287,6 +1465,22 @@ export default function VisualAnimationStudio({ mediaStatus }) {
                   <div className="song-label-actions">
                     <button
                       type="button"
+                      className="text-copy-btn vs-4k-inline-btn"
+                      onClick={async () => {
+                        await useGeneratedAnimForUpscale();
+                        await handleRunVideo4kUpscale({
+                          url: animResult.videoUrl,
+                          blob: null,
+                          name: `${animResult.model || "SanatanMotion"}_${animResult.duration_seconds || 5}s.mp4`,
+                        });
+                      }}
+                      disabled={upscaleVideoBusy}
+                    >
+                      {upscaleVideoBusy ? <LoaderCircle className="spin" size={13} /> : <ZoomIn size={13} />}
+                      {upscaleVideoBusy ? "Upscaling 4K…" : "4K Upscale"}
+                    </button>
+                    <button
+                      type="button"
                       className="text-copy-btn canva-inline-btn"
                       onClick={() => openInCanvaPro({
                         videoUrl: animResult.videoUrl,
@@ -1305,6 +1499,154 @@ export default function VisualAnimationStudio({ mediaStatus }) {
                 <small>{animResult.resolution_note}</small>
               </div>
             )}
+
+            <div className="vs-upscale-card">
+              <div className="vs-upscale-head">
+                <div className="voice-section-title" style={{ marginBottom: 0 }}>
+                  <ZoomIn size={16} />
+                  <strong>4K Video Upscale Studio (9:16 &amp; 16:9)</strong>
+                </div>
+                {(() => {
+                  const activeW = upscaleVideoSource?.width || 0;
+                  const activeH = upscaleVideoSource?.height || 0;
+                  const targetDims = resolve4kTargetDimensions(upscaleVideoAspect, activeW, activeH);
+                  const srcBadge = activeW && activeH
+                    ? `${activeW}×${activeH} (${Math.max(activeW, activeH) >= 2160 ? "4K" : Math.max(activeW, activeH) >= 1080 ? "HD" : "SD"})`
+                    : (animResult?.videoUrl ? "Generated Clip" : "SD / HD");
+                  return (
+                    <span className={`vs-res-pill ${upscaleVideoResult ? "ready" : upscaleVideoBusy ? "loading" : ""}`}>
+                      {upscaleVideoBusy
+                        ? `Upscaling ${upscaleVideoProgress}%`
+                        : upscaleVideoResult
+                          ? `Ready · 4K ${upscaleVideoResult.width}×${upscaleVideoResult.height}`
+                          : `${srcBadge} → 4K (${targetDims.width}×${targetDims.height})`}
+                    </span>
+                  );
+                })()}
+              </div>
+
+              <div className="extract-upload-dropzone vs-upscale-dropzone">
+                <input
+                  type="file"
+                  accept="video/*,.mp4,.webm,.mov,.mkv,.avi"
+                  className="extract-upload-overlay-input"
+                  onClick={e => { e.currentTarget.value = ""; }}
+                  onChange={handleUpscaleVideoUpload}
+                  aria-label="Upload video file to upscale to 4K"
+                />
+                <div className="extract-upload-visual">
+                  <span className="secondary-btn extract-upload-pill">
+                    <Upload size={14} />
+                    Upload Video
+                  </span>
+                  <div className="extract-upload-meta">
+                    <strong>{upscaleVideoSource?.name || "Upload MP4 / WebM / MOV clip (or use generated clip)"}</strong>
+                    <span>
+                      {upscaleVideoSource?.width
+                        ? `${upscaleVideoSource.width}×${upscaleVideoSource.height}${upscaleVideoSource.duration ? ` · ${upscaleVideoSource.duration.toFixed(1)}s` : ""} · Tap to replace`
+                        : "Supports both 9:16 Reels/Shorts (2160×3840) and 16:9 Cinema (3840×2160)"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {animResult?.videoUrl && (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={useGeneratedAnimForUpscale}
+                    disabled={upscaleVideoBusy}
+                  >
+                    <Film size={14} /> Use Generated Animated Clip
+                  </button>
+                </div>
+              )}
+
+              <div className="vs-grid-2">
+                <div>
+                  <label className="field-label">TARGET 4K ASPECT RATIO</label>
+                  <select
+                    className="text-input"
+                    value={upscaleVideoAspect}
+                    onChange={e => setUpscaleVideoAspect(e.target.value)}
+                    disabled={upscaleVideoBusy}
+                    aria-label="Target 4K video aspect ratio"
+                  >
+                    <option value="auto">Auto (Match Source Orientation)</option>
+                    <option value="9:16">9:16 Vertical 4K (2160×3840)</option>
+                    <option value="16:9">16:9 Landscape 4K (3840×2160)</option>
+                    <option value="1:1">1:1 Square 4K (2160×2160)</option>
+                  </select>
+                </div>
+                <label className="vs-boost-toggle">
+                  <input
+                    type="checkbox"
+                    checked={upscaleVideoBoost}
+                    onChange={e => setUpscaleVideoBoost(e.target.checked)}
+                    disabled={upscaleVideoBusy}
+                  />
+                  <span>
+                    <strong>Adaptive 4K Detail Boost</strong>
+                    <small>Lanczos + subtle edge crispness</small>
+                  </span>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                className="primary-btn full-width"
+                onClick={() => handleRunVideo4kUpscale()}
+                disabled={upscaleVideoBusy || (!upscaleVideoSource && !animResult?.videoUrl)}
+              >
+                {upscaleVideoBusy ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
+                {upscaleVideoBusy ? `Upscaling Video to 4K (${upscaleVideoProgress}%)…` : "Upscale Video to 4K Ultra HD"}
+              </button>
+
+              {(upscaleVideoBusy || upscaleVideoStatus) && (
+                <div className="notice vs-job-status" role="status">
+                  {upscaleVideoBusy ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
+                  <div style={{ width: "100%" }}>
+                    <strong>{upscaleVideoBusy ? "PROCESSING 4K UPSCALE" : "4K STATUS"}</strong>
+                    <span>{upscaleVideoStatus}</span>
+                    {upscaleVideoBusy && (
+                      <div className="vs-progress-track" aria-hidden="true">
+                        <div className="vs-progress-fill" style={{ width: `${Math.max(4, Math.min(100, upscaleVideoProgress))}%` }} />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {upscaleVideoError && (
+                <div className="notice">
+                  <AlertCircle size={16} />
+                  {upscaleVideoError}
+                </div>
+              )}
+
+              {upscaleVideoResult?.videoUrl && (
+                <div className="scene-ai-video vs-4k-result">
+                  <video controls controlsList="nodownload" playsInline loop preload="metadata" src={upscaleVideoResult.videoUrl} />
+                  <div className="scene-card-top">
+                    <span>
+                      <strong>{upscaleVideoResult.resolutionLabel || "4K UHD"}</strong> · {upscaleVideoResult.width}×{upscaleVideoResult.height} ({upscaleVideoResult.aspectRatio}) · {upscaleVideoResult.provider}
+                    </span>
+                    <div className="song-label-actions">
+                      <button type="button" className="text-copy-btn" onClick={downloadUpscaled4kMp4}>
+                        <Download size={13} /> Download 4K MP4
+                      </button>
+                      <button type="button" className="song-clear-btn" onClick={clearUpscaled4kResult} title="Clear 4K preview">
+                        <X size={13} /> Clear
+                      </button>
+                    </div>
+                  </div>
+                  {upscaleVideoResult.fallbackUsed && upscaleVideoResult.fallbackReason && (
+                    <small>Cloud fallback notice: {upscaleVideoResult.fallbackReason}</small>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </form>
