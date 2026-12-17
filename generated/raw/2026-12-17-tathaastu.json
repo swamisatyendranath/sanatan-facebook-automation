@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-16",
+  "date": "2026-12-17",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Wednesday",
-    "name_hi": "बुधवार",
-    "name_sa": "Budhavāra",
-    "name": "Wednesday",
-    "name_local": "बुधवार"
+    "name_en": "Thursday",
+    "name_hi": "गुरुवार",
+    "name_sa": "Guruvāra",
+    "name": "Thursday",
+    "name_local": "गुरुवार"
   },
   "tithi": {
-    "number": 7,
-    "name": "Saptami",
+    "number": 8,
+    "name": "Ashtami",
     "paksha": "Shukla",
-    "full_name": "Shukla Saptami",
+    "full_name": "Shukla Ashtami",
     "period": {
-      "start": "2026-12-15 21:19",
-      "end": "2026-12-16 22:46"
+      "start": "2026-12-16 22:46",
+      "end": "2026-12-17 23:26"
     },
-    "name_local": "सप्तमी",
+    "name_local": "अष्टमी",
     "paksha_local": "शुक्ल",
-    "full_name_local": "शुक्ल सप्तमी"
+    "full_name_local": "शुक्ल अष्टमी"
   },
   "nakshatra": {
-    "number": 24,
-    "name": "Shatabhisha",
-    "deity": "Varuna",
-    "full_name": "Shatabhisha",
+    "number": 25,
+    "name": "Purva Bhadrapada",
+    "deity": "Aja Ekapada",
+    "full_name": "Purva Bhadrapada",
     "period": {
-      "start": "2026-12-15 11:53",
-      "end": "2026-12-16 14:02"
+      "start": "2026-12-16 14:02",
+      "end": "2026-12-17 15:30"
     },
-    "name_local": "शतभिषा",
-    "deity_local": "वरुण",
-    "full_name_local": "शतभिषा"
+    "name_local": "पूर्व भाद्रपद",
+    "deity_local": "अज एकपाद",
+    "full_name_local": "पूर्व भाद्रपद"
   },
   "yoga": {
-    "number": 15,
-    "name": "Vajra",
-    "full_name": "Vajra",
+    "number": 16,
+    "name": "Siddhi",
+    "full_name": "Siddhi",
     "period": {
-      "start": "2026-12-15 13:37",
-      "end": "2026-12-16 13:46"
+      "start": "2026-12-16 13:46",
+      "end": "2026-12-17 13:21"
     },
-    "name_local": "वज्र",
-    "full_name_local": "वज्र"
+    "name_local": "सिद्धि",
+    "full_name_local": "सिद्धि"
   },
   "karana": {
-    "number": 13,
-    "type_num": 5,
-    "name": "Garaja",
-    "full_name": "Garaja",
-    "auspicious": true,
+    "number": 15,
+    "type_num": 7,
+    "name": "Vishti",
+    "full_name": "Vishti",
+    "auspicious": false,
     "period": {
-      "start": "2026-12-15 21:19",
-      "end": "2026-12-16 10:08"
+      "start": "2026-12-16 22:46",
+      "end": "2026-12-17 11:12"
     },
-    "name_local": "गरज",
-    "full_name_local": "गरज"
+    "name_local": "विष्टि",
+    "full_name_local": "विष्टि"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -93,7 +93,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Dhanu",
     "saura_maasa_num": 9,
-    "sun_longitude_sidereal": 240.07,
+    "sun_longitude_sidereal": 241.08,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -113,34 +113,34 @@
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 7,
-    "illumination": 40.4
+    "phase_index": 8,
+    "illumination": 50.3
   },
   "special_day_flags": {
     "is_ekadashi": false,
     "is_purnima": false,
     "is_amavasya": false,
     "is_panchak": true,
-    "is_bhadra": false,
+    "is_bhadra": true,
     "observance_level": "NORMAL",
     "observance_level_local": "सामान्य"
   },
   "next_transitions": {
     "tithi": {
-      "current": "Saptami",
-      "next": "Ashtami",
-      "transition_at": "2026-12-16 22:46",
+      "current": "Ashtami",
+      "next": "Navami",
+      "transition_at": "2026-12-17 23:26",
       "source": "Astronomical",
-      "current_local": "सप्तमी",
-      "next_local": "अष्टमी"
+      "current_local": "अष्टमी",
+      "next_local": "नवमी"
     },
     "nakshatra": {
-      "current": "Shatabhisha",
-      "next": "Purva Bhadrapada",
-      "transition_at": "2026-12-16 14:02",
+      "current": "Purva Bhadrapada",
+      "next": "Uttara Bhadrapada",
+      "transition_at": "2026-12-17 15:30",
       "source": "Astronomical",
-      "current_local": "शतभिषा",
-      "next_local": "पूर्व भाद्रपद"
+      "current_local": "पूर्व भाद्रपद",
+      "next_local": "उत्तर भाद्रपद"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",

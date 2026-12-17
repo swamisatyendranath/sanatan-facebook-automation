@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-17",
+  "engine": "swisseph",
+  "mismatches": [
+    "nakshatra: API='पूर्व भाद्रपद' engine='पूर्वाभाद्रपद'"
+  ],
+  "display": {
+    "date_line": "गुरुवार, 17 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "मार्गशीर्ष शुक्ल पक्ष",
+    "tithi": "अष्टमी",
+    "tithi_sub": "रात्रि 11:26 तक\nतत्पश्चात नवमी",
+    "nakshatra": "पूर्वाभाद्रपद",
+    "nakshatra_sub": "दोपहर 03:30 तक\nतत्पश्चात उत्तराभाद्रपद",
+    "yoga": "सिद्धि",
+    "yoga_sub": "दोपहर 01:21 तक\nतत्पश्चात व्यतीपात",
+    "karana": "विष्टि (भद्रा)",
+    "karana_sub": "प्रातः 11:12 तक\nतत्पश्चात बव",
+    "moon_rashi": "कुम्भ",
+    "sunrise": "07:07 AM",
+    "sunset": "05:27 PM",
+    "moonrise": "12:15 PM",
+    "moonset": "आज नहीं",
+    "rahukaal": [
+      "01:34 PM",
+      "02:52 PM"
+    ],
+    "yamaganda": [
+      "07:07 AM",
+      "08:24 AM"
+    ],
+    "gulika": [
+      "09:42 AM",
+      "10:59 AM"
+    ],
+    "abhijit": [
+      "11:56 AM",
+      "12:37 PM"
+    ],
+    "abhijit_note": "",
+    "special": "अष्टमी तिथि भगवान शिव और माँ दुर्गा की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.48267679160673643,
+    "waxing": true,
+    "_backend": "swisseph"
+  }
+}
