@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-18",
+  "date": "2026-12-19",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Friday",
-    "name_hi": "शुक्रवार",
-    "name_sa": "Śukravāra",
-    "name": "Friday",
-    "name_local": "शुक्रवार"
+    "name_en": "Saturday",
+    "name_hi": "शनिवार",
+    "name_sa": "Śanivāra",
+    "name": "Saturday",
+    "name_local": "शनिवार"
   },
   "tithi": {
-    "number": 9,
-    "name": "Navami",
+    "number": 10,
+    "name": "Dashami",
     "paksha": "Shukla",
-    "full_name": "Shukla Navami",
+    "full_name": "Shukla Dashami",
     "period": {
-      "start": "2026-12-17 23:26",
-      "end": "2026-12-18 23:14"
+      "start": "2026-12-18 23:14",
+      "end": "2026-12-19 22:09"
     },
-    "name_local": "नवमी",
+    "name_local": "दशमी",
     "paksha_local": "शुक्ल",
-    "full_name_local": "शुक्ल नवमी"
+    "full_name_local": "शुक्ल दशमी"
   },
   "nakshatra": {
-    "number": 26,
-    "name": "Uttara Bhadrapada",
-    "deity": "Ahir Budhnya",
-    "full_name": "Uttara Bhadrapada",
+    "number": 27,
+    "name": "Revati",
+    "deity": "Pushan",
+    "full_name": "Revati",
     "period": {
-      "start": "2026-12-17 15:30",
-      "end": "2026-12-18 16:10"
+      "start": "2026-12-18 16:10",
+      "end": "2026-12-19 15:58"
     },
-    "name_local": "उत्तर भाद्रपद",
-    "deity_local": "अहिर्बुध्न्य",
-    "full_name_local": "उत्तर भाद्रपद"
+    "name_local": "रेवती",
+    "deity_local": "पूषा",
+    "full_name_local": "रेवती"
   },
   "yoga": {
-    "number": 17,
-    "name": "Vyatipata",
-    "full_name": "Vyatipata",
+    "number": 18,
+    "name": "Variyan",
+    "full_name": "Variyan",
     "period": {
-      "start": "2026-12-17 13:21",
-      "end": "2026-12-18 12:19"
+      "start": "2026-12-18 12:19",
+      "end": "2026-12-19 10:35"
     },
-    "name_local": "व्यतीपात",
-    "full_name_local": "व्यतीपात"
+    "name_local": "वरीयान",
+    "full_name_local": "वरीयान"
   },
   "karana": {
-    "number": 17,
-    "type_num": 2,
-    "name": "Balava",
-    "full_name": "Balava",
+    "number": 19,
+    "type_num": 4,
+    "name": "Taitila",
+    "full_name": "Taitila",
     "auspicious": true,
     "period": {
-      "start": "2026-12-17 23:26",
-      "end": "2026-12-18 11:27"
+      "start": "2026-12-18 23:14",
+      "end": "2026-12-19 10:48"
     },
-    "name_local": "बालव",
-    "full_name_local": "बालव"
+    "name_local": "तैतिल",
+    "full_name_local": "तैतिल"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -93,7 +93,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Dhanu",
     "saura_maasa_num": 9,
-    "sun_longitude_sidereal": 242.1,
+    "sun_longitude_sidereal": 243.12,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -113,8 +113,8 @@
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 9,
-    "illumination": 60.6
+    "phase_index": 10,
+    "illumination": 70.8
   },
   "special_day_flags": {
     "is_ekadashi": false,
@@ -127,20 +127,20 @@
   },
   "next_transitions": {
     "tithi": {
-      "current": "Navami",
-      "next": "Dashami",
-      "transition_at": "2026-12-18 23:14",
+      "current": "Dashami",
+      "next": "Ekadashi",
+      "transition_at": "2026-12-19 22:09",
       "source": "Astronomical",
-      "current_local": "नवमी",
-      "next_local": "दशमी"
+      "current_local": "दशमी",
+      "next_local": "एकादशी"
     },
     "nakshatra": {
-      "current": "Uttara Bhadrapada",
-      "next": "Revati",
-      "transition_at": "2026-12-18 16:10",
+      "current": "Revati",
+      "next": "Ashwini",
+      "transition_at": "2026-12-19 15:58",
       "source": "Astronomical",
-      "current_local": "उत्तर भाद्रपद",
-      "next_local": "रेवती"
+      "current_local": "रेवती",
+      "next_local": "अश्विनी"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",

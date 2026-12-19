@@ -1,9 +1,0 @@
-{
-  "date": "2026-12-18",
-  "slot": "panchang",
-  "title": "दैनिक पंचांग: 18 दिसम्बर 2026 | मार्गशीर्ष शुक्ल नवमी",
-  "model": "gemini-2.5-flash-preview-tts",
-  "voice": "Charon",
-  "audio": "generated/2026-12-18-panchang-voice.wav",
-  "duration_seconds": 53.49
-}
