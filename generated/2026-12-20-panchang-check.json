@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-20",
+  "engine": "swisseph",
+  "mismatches": [],
+  "display": {
+    "date_line": "रविवार, 20 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "मार्गशीर्ष शुक्ल पक्ष",
+    "tithi": "एकादशी",
+    "tithi_sub": "रात्रि 08:15 तक\nतत्पश्चात द्वादशी",
+    "nakshatra": "अश्विनी",
+    "nakshatra_sub": "दोपहर 02:55 तक\nतत्पश्चात भरणी",
+    "yoga": "परिघ",
+    "yoga_sub": "प्रातः 08:10 तक\nतत्पश्चात शिव",
+    "karana": "वणिज",
+    "karana_sub": "प्रातः 09:18 तक\nतत्पश्चात विष्टि (भद्रा)",
+    "moon_rashi": "मेष",
+    "sunrise": "07:08 AM",
+    "sunset": "05:28 PM",
+    "moonrise": "01:55 PM",
+    "moonset": "02:49 AM",
+    "rahukaal": [
+      "04:11 PM",
+      "05:28 PM"
+    ],
+    "yamaganda": [
+      "12:18 PM",
+      "01:36 PM"
+    ],
+    "gulika": [
+      "02:53 PM",
+      "04:11 PM"
+    ],
+    "abhijit": [
+      "11:57 AM",
+      "12:39 PM"
+    ],
+    "abhijit_note": "",
+    "special": "एकादशी तिथि श्री विष्णु भगवान की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.7855542485691507,
+    "waxing": true,
+    "_backend": "swisseph"
+  }
+}

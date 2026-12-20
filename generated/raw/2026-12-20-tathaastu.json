@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-19",
+  "date": "2026-12-20",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Saturday",
-    "name_hi": "शनिवार",
-    "name_sa": "Śanivāra",
-    "name": "Saturday",
-    "name_local": "शनिवार"
+    "name_en": "Sunday",
+    "name_hi": "रविवार",
+    "name_sa": "Ravivāra",
+    "name": "Sunday",
+    "name_local": "रविवार"
   },
   "tithi": {
-    "number": 10,
-    "name": "Dashami",
+    "number": 11,
+    "name": "Ekadashi",
     "paksha": "Shukla",
-    "full_name": "Shukla Dashami",
+    "full_name": "Shukla Ekadashi",
     "period": {
-      "start": "2026-12-18 23:14",
-      "end": "2026-12-19 22:09"
+      "start": "2026-12-19 22:09",
+      "end": "2026-12-20 20:15"
     },
-    "name_local": "दशमी",
+    "name_local": "एकादशी",
     "paksha_local": "शुक्ल",
-    "full_name_local": "शुक्ल दशमी"
+    "full_name_local": "शुक्ल एकादशी"
   },
   "nakshatra": {
-    "number": 27,
-    "name": "Revati",
-    "deity": "Pushan",
-    "full_name": "Revati",
+    "number": 1,
+    "name": "Ashwini",
+    "deity": "Ashwini Kumaras",
+    "full_name": "Ashwini",
     "period": {
-      "start": "2026-12-18 16:10",
-      "end": "2026-12-19 15:58"
+      "start": "2026-12-19 15:58",
+      "end": "2026-12-20 14:56"
     },
-    "name_local": "रेवती",
-    "deity_local": "पूषा",
-    "full_name_local": "रेवती"
+    "name_local": "अश्विनी",
+    "deity_local": "अश्विनी कुमार",
+    "full_name_local": "अश्विनी"
   },
   "yoga": {
-    "number": 18,
-    "name": "Variyan",
-    "full_name": "Variyan",
+    "number": 19,
+    "name": "Parigha",
+    "full_name": "Parigha",
     "period": {
-      "start": "2026-12-18 12:19",
-      "end": "2026-12-19 10:35"
+      "start": "2026-12-19 10:35",
+      "end": "2026-12-20 08:10"
     },
-    "name_local": "वरीयान",
-    "full_name_local": "वरीयान"
+    "name_local": "परिघ",
+    "full_name_local": "परिघ"
   },
   "karana": {
-    "number": 19,
-    "type_num": 4,
-    "name": "Taitila",
-    "full_name": "Taitila",
+    "number": 21,
+    "type_num": 6,
+    "name": "Vanija",
+    "full_name": "Vanija",
     "auspicious": true,
     "period": {
-      "start": "2026-12-18 23:14",
-      "end": "2026-12-19 10:48"
+      "start": "2026-12-19 22:09",
+      "end": "2026-12-20 09:18"
     },
-    "name_local": "तैतिल",
-    "full_name_local": "तैतिल"
+    "name_local": "वणिज",
+    "full_name_local": "वणिज"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -93,7 +93,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Dhanu",
     "saura_maasa_num": 9,
-    "sun_longitude_sidereal": 243.12,
+    "sun_longitude_sidereal": 244.14,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -113,34 +113,34 @@
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 10,
-    "illumination": 70.8
+    "phase_index": 11,
+    "illumination": 80.4
   },
   "special_day_flags": {
-    "is_ekadashi": false,
+    "is_ekadashi": true,
     "is_purnima": false,
     "is_amavasya": false,
-    "is_panchak": true,
+    "is_panchak": false,
     "is_bhadra": false,
-    "observance_level": "NORMAL",
-    "observance_level_local": "सामान्य"
+    "observance_level": "MAJOR",
+    "observance_level_local": "प्रमुख"
   },
   "next_transitions": {
     "tithi": {
-      "current": "Dashami",
-      "next": "Ekadashi",
-      "transition_at": "2026-12-19 22:09",
+      "current": "Ekadashi",
+      "next": "Dwadashi",
+      "transition_at": "2026-12-20 20:15",
       "source": "Astronomical",
-      "current_local": "दशमी",
-      "next_local": "एकादशी"
+      "current_local": "एकादशी",
+      "next_local": "द्वादशी"
     },
     "nakshatra": {
-      "current": "Revati",
-      "next": "Ashwini",
-      "transition_at": "2026-12-19 15:58",
+      "current": "Ashwini",
+      "next": "Bharani",
+      "transition_at": "2026-12-20 14:56",
       "source": "Astronomical",
-      "current_local": "रेवती",
-      "next_local": "अश्विनी"
+      "current_local": "अश्विनी",
+      "next_local": "भरणी"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",
