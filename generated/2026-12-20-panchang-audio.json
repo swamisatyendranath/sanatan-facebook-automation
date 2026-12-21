@@ -1,9 +1,0 @@
-{
-  "date": "2026-12-20",
-  "slot": "panchang",
-  "title": "दैनिक पंचांग एवं आध्यात्मिक संदेश: मार्गशीर्ष शुक्ल एकादशी | 20 दिसम्बर 2026",
-  "model": "gemini-2.5-flash-preview-tts",
-  "voice": "Charon",
-  "audio": "generated/2026-12-20-panchang-voice.wav",
-  "duration_seconds": 52.25
-}

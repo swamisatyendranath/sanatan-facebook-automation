@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-21",
+  "slot": "panchang",
+  "title": "दैनिक पंचांग दर्शन: मार्गशीर्ष शुक्ल द्वादशी | सनातन का रहस्य",
+  "model": "gemini-2.5-flash-preview-tts",
+  "voice": "Charon",
+  "audio": "generated/2026-12-21-panchang-voice.wav",
+  "duration_seconds": 59.97
+}
