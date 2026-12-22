@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-22",
+  "slot": "panchang",
+  "title": "दैनिक पंचांग दर्शन: मार्गशीर्ष शुक्ल त्रयोदशी (22 दिसम्बर 2026)",
+  "model": "gemini-2.5-flash-preview-tts",
+  "voice": "Charon",
+  "audio": "generated/2026-12-22-panchang-voice.wav",
+  "duration_seconds": 60.49
+}
