@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-22",
+  "date": "2026-12-23",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Tuesday",
-    "name_hi": "मंगलवार",
-    "name_sa": "Maṅgalavāra",
-    "name": "Tuesday",
-    "name_local": "मंगलवार"
+    "name_en": "Wednesday",
+    "name_hi": "बुधवार",
+    "name_sa": "Budhavāra",
+    "name": "Wednesday",
+    "name_local": "बुधवार"
   },
   "tithi": {
-    "number": 13,
-    "name": "Trayodashi",
+    "number": 14,
+    "name": "Chaturdashi",
     "paksha": "Shukla",
-    "full_name": "Shukla Trayodashi",
+    "full_name": "Shukla Chaturdashi",
     "period": {
-      "start": "2026-12-21 17:36",
-      "end": "2026-12-22 14:24"
+      "start": "2026-12-22 14:24",
+      "end": "2026-12-23 10:47"
     },
-    "name_local": "त्रयोदशी",
+    "name_local": "चतुर्दशी",
     "paksha_local": "शुक्ल",
-    "full_name_local": "शुक्ल त्रयोदशी"
+    "full_name_local": "शुक्ल चतुर्दशी"
   },
   "nakshatra": {
-    "number": 3,
-    "name": "Krittika",
-    "deity": "Agni",
-    "full_name": "Krittika",
+    "number": 4,
+    "name": "Rohini",
+    "deity": "Brahma",
+    "full_name": "Rohini",
     "period": {
-      "start": "2026-12-21 13:09",
-      "end": "2026-12-22 10:45"
+      "start": "2026-12-22 10:45",
+      "end": "2026-12-23 07:56"
     },
-    "name_local": "कृत्तिका",
-    "deity_local": "अग्नि",
-    "full_name_local": "कृत्तिका"
+    "name_local": "रोहिणी",
+    "deity_local": "ब्रह्म",
+    "full_name_local": "रोहिणी"
   },
   "yoga": {
-    "number": 22,
-    "name": "Sadhya",
-    "full_name": "Sadhya",
+    "number": 23,
+    "name": "Shubha",
+    "full_name": "Shubha",
     "period": {
-      "start": "2026-12-22 01:32",
-      "end": "2026-12-22 21:32"
+      "start": "2026-12-22 21:32",
+      "end": "2026-12-23 17:15"
     },
-    "name_local": "साध्य",
-    "full_name_local": "साध्य"
+    "name_local": "शुभ",
+    "full_name_local": "शुभ"
   },
   "karana": {
-    "number": 26,
-    "type_num": 4,
-    "name": "Taitila",
-    "full_name": "Taitila",
+    "number": 28,
+    "type_num": 6,
+    "name": "Vanija",
+    "full_name": "Vanija",
     "auspicious": true,
     "period": {
-      "start": "2026-12-22 04:04",
-      "end": "2026-12-22 14:24"
+      "start": "2026-12-23 00:38",
+      "end": "2026-12-23 10:47"
     },
-    "name_local": "तैतिल",
-    "full_name_local": "तैतिल"
+    "name_local": "वणिज",
+    "full_name_local": "वणिज"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -93,7 +93,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Dhanu",
     "saura_maasa_num": 9,
-    "sun_longitude_sidereal": 246.17,
+    "sun_longitude_sidereal": 247.19,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -113,8 +113,8 @@
     "purnimanta_month_local": "मार्गशीर्ष"
   },
   "moon_phase": {
-    "phase_index": 13,
-    "illumination": 95.2
+    "phase_index": 14,
+    "illumination": 99.0
   },
   "special_day_flags": {
     "is_ekadashi": false,
@@ -122,25 +122,25 @@
     "is_amavasya": false,
     "is_panchak": false,
     "is_bhadra": false,
-    "observance_level": "MAJOR",
-    "observance_level_local": "प्रमुख"
+    "observance_level": "NORMAL",
+    "observance_level_local": "सामान्य"
   },
   "next_transitions": {
     "tithi": {
-      "current": "Trayodashi",
-      "next": "Chaturdashi",
-      "transition_at": "2026-12-22 14:24",
+      "current": "Chaturdashi",
+      "next": "Purnima",
+      "transition_at": "2026-12-23 10:47",
       "source": "Astronomical",
-      "current_local": "त्रयोदशी",
-      "next_local": "चतुर्दशी"
+      "current_local": "चतुर्दशी",
+      "next_local": "पूर्णिमा"
     },
     "nakshatra": {
-      "current": "Krittika",
-      "next": "Rohini",
-      "transition_at": "2026-12-22 10:45",
+      "current": "Rohini",
+      "next": "Mrigashira",
+      "transition_at": "2026-12-23 07:56",
       "source": "Astronomical",
-      "current_local": "कृत्तिका",
-      "next_local": "रोहिणी"
+      "current_local": "रोहिणी",
+      "next_local": "मृगशिरा"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",

@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-23",
+  "engine": "swisseph",
+  "mismatches": [],
+  "display": {
+    "date_line": "बुधवार, 23 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "मार्गशीर्ष शुक्ल पक्ष",
+    "tithi": "चतुर्दशी",
+    "tithi_sub": "प्रातः 10:47 तक\nतत्पश्चात पूर्णिमा",
+    "nakshatra": "रोहिणी",
+    "nakshatra_sub": "प्रातः 07:56 तक\nतत्पश्चात मृगशिरा",
+    "yoga": "शुभ",
+    "yoga_sub": "सायं 05:15 तक\nतत्पश्चात शुक्ल",
+    "karana": "वणिज",
+    "karana_sub": "प्रातः 10:47 तक\nतत्पश्चात विष्टि (भद्रा)",
+    "moon_rashi": "वृषभ",
+    "sunrise": "07:10 AM",
+    "sunset": "05:30 PM",
+    "moonrise": "04:36 PM",
+    "moonset": "06:19 AM",
+    "rahukaal": [
+      "12:20 PM",
+      "01:37 PM"
+    ],
+    "yamaganda": [
+      "08:27 AM",
+      "09:45 AM"
+    ],
+    "gulika": [
+      "11:02 AM",
+      "12:20 PM"
+    ],
+    "abhijit": [
+      "11:59 AM",
+      "12:40 PM"
+    ],
+    "abhijit_note": "wednesday",
+    "special": "चतुर्दशी तिथि भगवान शिव की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.9848405360005907,
+    "waxing": true,
+    "_backend": "swisseph"
+  }
+}
