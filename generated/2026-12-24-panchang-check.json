@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-24",
+  "engine": "swisseph",
+  "mismatches": [],
+  "display": {
+    "date_line": "गुरुवार, 24 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "पौष कृष्ण पक्ष",
+    "tithi": "प्रतिपदा",
+    "tithi_sub": "रात्रि 03:07 तक (25 दिस.)\nतत्पश्चात द्वितीया",
+    "nakshatra": "आर्द्रा",
+    "nakshatra_sub": "रात्रि 01:47 तक (25 दिस.)\nतत्पश्चात पुनर्वसु",
+    "yoga": "शुक्ल",
+    "yoga_sub": "दोपहर 12:51 तक\nतत्पश्चात ब्रह्म",
+    "karana": "बालव",
+    "karana_sub": "सायं 05:02 तक\nतत्पश्चात कौलव",
+    "moon_rashi": "मिथुन",
+    "sunrise": "07:10 AM",
+    "sunset": "05:30 PM",
+    "moonrise": "05:47 PM",
+    "moonset": "07:26 AM",
+    "rahukaal": [
+      "01:38 PM",
+      "02:55 PM"
+    ],
+    "yamaganda": [
+      "07:10 AM",
+      "08:28 AM"
+    ],
+    "gulika": [
+      "09:45 AM",
+      "11:03 AM"
+    ],
+    "abhijit": [
+      "11:59 AM",
+      "12:41 PM"
+    ],
+    "abhijit_note": "",
+    "special": "प्रतिपदा तिथि अग्नि देव की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.9999988459439189,
+    "waxing": false,
+    "_backend": "swisseph"
+  }
+}
