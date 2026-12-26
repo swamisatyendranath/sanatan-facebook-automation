@@ -567,6 +567,7 @@ function App() {
   const [ctaFollow, setCtaFollow] = useState(true);
   const [autoTransitionsAndSfx, setAutoTransitionsAndSfx] = useState(true);
   const [batchAnimateBusy, setBatchAnimateBusy] = useState(false);
+  const [batchEnhanceBusy, setBatchEnhanceBusy] = useState(false);
   const [batchAnimateConcurrency, setBatchAnimateConcurrency] = useState(2);
   const [batchClipProgress, setBatchClipProgress] = useState({});
   const [allowStillOverrideForExport, setAllowStillOverrideForExport] = useState(false);
@@ -1442,7 +1443,7 @@ function App() {
       .join(", ");
     if (!isPhotorealisticStyle(defaultSceneStyle)) {
       const styleLabel = (IMAGE_STYLE_PRESETS.find(p => p.id === defaultSceneStyle) || {}).label || defaultSceneStyle;
-      return `Single-frame full-body character reference sheet in ${styleLabel} style for ${character.display_name}, standing naturally and facing camera, entire figure visible, expressive face clearly drawn. ${canonicalLock ? `${canonicalLock} ` : ""}Identity bible: ${identity.slice(0, 620)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Clean cohesive ink/color/brush style matching ${styleLabel}, consistent proportions, five-fingered hands, uncluttered matching backdrop. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}. ` : ""}No photorealistic live-action photo, no 3D render, no collage, no multiple views, no text, no watermark.`;
+      return `Single-frame FULL-BODY HEAD-TO-TOE character reference sheet in ${styleLabel} style for ${character.display_name}, standing naturally and facing camera, complete figure from crown/head down to feet clearly visible with generous headroom and visible floor/ground beneath feet (NEVER legs-only, NEVER cropped torso, NEVER cut-off head). ${canonicalLock ? `${canonicalLock} ` : ""}Identity bible: ${identity.slice(0, 620)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Clean cohesive ink/color/brush style matching ${styleLabel}, consistent proportions, exactly two arms and five-fingered hands, uncluttered Sanatan/mythological backdrop. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}, cropped head, legs only, half body crop. ` : "CRITICAL EXCLUSIONS: cropped head, legs only, half body crop. "}No photorealistic live-action photo, no 3D render, no collage, no multiple views, no text, no watermark.`;
     }
     return `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. ${canonicalLock ? `${canonicalLock} ` : ""}Identity bible: ${identity.slice(0, 620)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Photographed on a real cinematic set with a fitting atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}. ` : ""}Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
   }
@@ -1545,6 +1546,79 @@ function App() {
     } finally { setCharacterSheetBusy(false); }
   }
 
+  async function batchEnhanceAllAnimationPrompts() {
+    if (!selectedProject || !selectedPlan?.scenes?.length || batchEnhanceBusy) return;
+    if (skipEnhance) {
+      setAnimationError("Skip Enhance is ON — turn it off in Settings to run the single Gemini batch animation enhancer.");
+      return;
+    }
+    setBatchEnhanceBusy(true);
+    setAnimationError("");
+    try {
+      const ordered = sortScenesByIndex(selectedPlan.scenes);
+      const ratio = selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9");
+      const lang = selectedProject.language || "Hindi";
+      const payloadScenes = [];
+      for (const sc of ordered) {
+        const k = String(sc.scene_number);
+        const voDur = Number(sc.vo_duration_sec || sceneAudios[k]?.metadata?.voiceOverDurationSec || 0);
+        const sp = computeVoSubClipPlan(voDur, sc.duration_sec || 5, 5.5, sc.scene_number);
+        const beats = buildPartWiseBeats(sc, sp);
+        for (let i = 0; i < sp.clipCount; i += 1) {
+          payloadScenes.push({
+            scene_number: Number(sc.scene_number),
+            part_label: sp.partLabels[i],
+            title: sc.title || `Clip ${sc.scene_number}`,
+            duration_sec: sp.clipDurations[i],
+            dialogue_hindi: beats.partNarrations[i] || sc.dialogue_hindi || sc.narration || "",
+            visual_prompt: sc.visual_prompt || "",
+            animation_prompt: beats.partMotionPrompts[i] || sc.animation_prompt || sc.motion_prompt || "",
+          });
+        }
+      }
+      const resp = await studioFetch(`${API}/api/studio/animation/batch-enhance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scenes: payloadScenes, aspect_ratio: ratio, language: lang }),
+      });
+      const data = await safeParseJson(resp);
+      if (!resp.ok) throw new Error(data.detail || "Batch animation enhance failed.");
+      const returned = Array.isArray(data.items) ? data.items : [];
+      if (!returned.length) return;
+      setSelectedPlan(curr => {
+        if (!curr?.scenes) return curr;
+        return {
+          ...curr,
+          scenes: curr.scenes.map(sc => {
+            const matching = returned.filter(it => Number(it.scene_number) === Number(sc.scene_number));
+            if (!matching.length) return sc;
+            const first = matching[0];
+            return {
+              ...sc,
+              animation_prompt: first.motion_prompt || sc.animation_prompt,
+              motion_prompt: first.motion_prompt || sc.motion_prompt,
+              camera_angle: first.camera_angle || sc.camera_angle,
+              subject_count: first.subject_count || sc.subject_count,
+              negative_prompt: first.negative_prompt || sc.negative_prompt,
+              animation_parts: matching.map(m => ({
+                part_label: m.part_label,
+                motion_prompt: m.motion_prompt,
+                camera_angle: m.camera_angle,
+                subject_count: m.subject_count,
+                negative_prompt: m.negative_prompt,
+              })),
+            };
+          }),
+        };
+      });
+      setPlanDirty(true);
+    } catch (err) {
+      setAnimationError(err.message || "Batch animation enhancement failed.");
+    } finally {
+      setBatchEnhanceBusy(false);
+    }
+  }
+
   async function generateSceneImage(scene, availableImages = sceneImages) {
     if (!selectedProject || !scene?.visual_prompt) return false;
     const key = String(scene.scene_number);
@@ -1556,47 +1630,79 @@ function App() {
         .flatMap(character => Array.isArray(character.negative_constraints) ? character.negative_constraints : [])
         .filter(Boolean)
         .join(", ");
-      const sceneDirection = String(scene.visual_prompt).trim().slice(0, 950);
-      const multiSubjectNote = characters.length >= 2
-        ? `TWO DISTINCT SUBJECTS IN FRAME (${characters.map(c => c.display_name).join(" & ")}): Render each listed character clearly separated with their own distinct face, gender, posture, and attire — never merge outfits or omit any figure.`
-        : "";
-      const identityDirection = continuity
-        ? `CANONICAL CHARACTER IDENTITY — keep face, complexion, hair, costume, crown/no-crown rules, jewellery and sacred attributes strictly unchanged: ${continuity.slice(0, 560)}`
-        : "";
-      const avoidDirection = characterNegatives ? `STRICT COSTUME AVOIDANCE: ${characterNegatives}` : "";
-      const prompt = [sceneDirection, multiSubjectNote, identityDirection, avoidDirection]
-        .filter(Boolean)
-        .join("\n\n")
-        .slice(0, 2200);
-      const referenceImages = referenceImageServiceConfigured
+      const voDurSec = Number(scene.vo_duration_sec || sceneAudios[key]?.metadata?.voiceOverDurationSec || 0);
+      const splitPlan = voDurSec > 5.0 ? computeVoSubClipPlan(voDurSec, scene.duration_sec || 5, 5.5, scene.scene_number) : null;
+      const partCount = splitPlan ? splitPlan.clipCount : 1;
+      const beats = splitPlan ? buildPartWiseBeats(scene, splitPlan) : null;
+      const baseRefImages = referenceImageServiceConfigured
         ? characters
             .map(character => availableImages[`character-reference:${character.character_id}`] || availableImages[`character-sheet:${character.character_id}`])
             .filter(isValidImageDataUrl)
-            .slice(0, 4)
+            .slice(0, 3)
         : [];
-      const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: createRequestTimeoutSignal(165_000),
-        body: JSON.stringify({
-          prompt,
-          negative_prompt: characterNegatives,
-          aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
-          style_preset: scene.style_preset || defaultSceneStyle,
-          model_choice: projectImageModel || "qwen_image",
-          reference_images: referenceImages,
-          reference_labels: referenceImageServiceConfigured ? characters.slice(0, 4).map(character => character.display_name) : [],
-          reference_weight: 0.75
-        })
-      });
-      const data = await safeParseJson(response);
-      if (!response.ok) throw new Error(data.detail || "Image generation failed.");
-      const imageUrl = validateAndBuildImageDataUrl(data, `Scene ${scene.scene_number}`);
-      await verifyImageLoads(imageUrl);
-      setSceneImages(current => ({ ...current, [key]: imageUrl }));
-      try { await saveSceneImage(selectedProject.id, key, imageUrl); } catch { setImageError("Image generated, but browser storage is full. Download this image to keep a copy."); }
+      const refLabels = referenceImageServiceConfigured ? characters.slice(0, 3).map(character => character.display_name) : [];
+
+      let firstImageUrl = "";
+      const newImageUpdates = {};
+
+      for (let pIdx = 0; pIdx < partCount; pIdx += 1) {
+        const partLbl = splitPlan ? splitPlan.partLabels[pIdx] : key;
+        const beatNote = partCount > 1
+          ? `PART ${partLbl} (${pIdx + 1}/${partCount} continuous shot${pIdx === 0 ? " — opening beat" : " — seamless continuation from previous part with distinct natural pose & angle progression"}): ${beats?.partNarrations?.[pIdx] || ""}`
+          : "";
+        const sceneDirection = String(scene.visual_prompt).trim().slice(0, 900);
+        const multiSubjectNote = characters.length >= 2
+          ? `TWO DISTINCT SUBJECTS IN FRAME (${characters.map(c => c.display_name).join(" & ")}): Render each listed character clearly separated with their own distinct face, gender, posture, and attire — never merge outfits or omit any figure.`
+          : "";
+        const identityDirection = continuity
+          ? `CANONICAL CHARACTER IDENTITY — keep face, complexion, hair, costume, crown/no-crown rules, jewellery and sacred attributes strictly unchanged: ${continuity.slice(0, 520)}`
+          : "";
+        const framingNote = "FULL-BODY HEAD-TO-TOE Sanatan/mythological scene framing, generous headroom and uncropped feet/hands, strictly 2 arms and 5 fingers per hand.";
+        const avoidDirection = characterNegatives ? `STRICT COSTUME AVOIDANCE: ${characterNegatives}` : "";
+        const prompt = [sceneDirection, beatNote, multiSubjectNote, identityDirection, framingNote, avoidDirection]
+          .filter(Boolean)
+          .join("\n\n")
+          .slice(0, 2200);
+
+        const refsForPart = pIdx > 0 && firstImageUrl
+          ? [firstImageUrl, ...baseRefImages].filter(isValidImageDataUrl).slice(0, 4)
+          : baseRefImages;
+
+        const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: createRequestTimeoutSignal(165_000),
+          body: JSON.stringify({
+            prompt,
+            negative_prompt: [characterNegatives, "cropped head, legs only, half body crop, extra limbs, duplicate characters"].filter(Boolean).join(", "),
+            aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
+            style_preset: scene.style_preset || defaultSceneStyle,
+            model_choice: projectImageModel || "qwen_image",
+            reference_images: refsForPart,
+            reference_labels: pIdx > 0 && firstImageUrl ? [`Previous Part ${splitPlan.partLabels[0]}`, ...refLabels].slice(0, 4) : refLabels,
+            reference_weight: 0.78
+          })
+        });
+        const data = await safeParseJson(response);
+        if (!response.ok) throw new Error(data.detail || `Image generation failed (${partLbl}).`);
+        const partImageUrl = validateAndBuildImageDataUrl(data, `Scene ${partLbl}`);
+        await verifyImageLoads(partImageUrl);
+
+        if (pIdx === 0) {
+          firstImageUrl = partImageUrl;
+          newImageUpdates[key] = partImageUrl;
+          try { await saveSceneImage(selectedProject.id, key, partImageUrl); } catch { /* ignore storage quota */ }
+        }
+        if (partCount > 1) {
+          const partKey = `${key}:part:${pIdx}`;
+          newImageUpdates[partKey] = partImageUrl;
+          try { await saveSceneImage(selectedProject.id, partKey, partImageUrl); } catch { /* ignore storage quota */ }
+        }
+      }
+
+      setSceneImages(current => ({ ...current, ...newImageUpdates }));
       if (driveStatus?.connected) loadDriveStatusAndAssets();
-      return imageUrl;
+      return firstImageUrl;
     } catch (error) {
       setImageError(error.message || "Could not generate this scene image.");
       return "";
@@ -1975,6 +2081,18 @@ function App() {
         motion_strength: Number(scene.motion_strength) || 0.65,
         seed: 42
       };
+      const partImages = splitPlan
+        ? splitPlan.clipDurations.map((_, pIdx) => {
+            const distinct = (imagesOverride || sceneImages)[`${sceneNumber}:part:${pIdx}`];
+            return isValidImageDataUrl(distinct) ? distinct : (pIdx === 0 ? imgSrc : "");
+          })
+        : [imgSrc];
+      const partMotionPrompts = splitPlan
+        ? splitPlan.clipDurations.map((__, pIdx) => {
+            const specPart = Array.isArray(scene.animation_parts) ? scene.animation_parts[pIdx] : null;
+            return specPart?.motion_prompt || beats.partMotionPrompts[pIdx];
+          })
+        : [];
       const data = splitPlan
         ? await submitAndPollChainedAnimationJob(
             `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
@@ -1984,8 +2102,9 @@ function App() {
             jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Chaining sub-clips..."),
             {
               partLabels: splitPlan.partLabels,
-              partMotionPrompts: beats.partMotionPrompts,
+              partMotionPrompts,
               partNarrations: beats.partNarrations,
+              partImages,
             },
           )
         : await submitAndPollAnimationJob(
@@ -2014,6 +2133,7 @@ function App() {
       }
       await saveSceneVideo(selectedProject.id, sceneNumber, videoUrl, record.metadata);
       setAnimatedClips(current => ({ ...current, [sceneNumber]: record }));
+      setBatchClipProgress(curr => ({ ...curr, [sceneNumber]: { status: "done", error: "" } }));
       if (driveStatus?.connected) loadDriveStatusAndAssets();
       return videoUrl;
     } catch (error) {
@@ -3945,7 +4065,10 @@ function App() {
                 const k = String(s.scene_number);
                 return isValidImageDataUrl(sceneImages[k]) && (!imageApprovalGate || approvedImages[k] === true) && !isValidMediaDataOrUrl(animatedClips[k]?.dataUrl);
               }).length;
-              const failedCount = ordered.filter(s => batchClipProgress[String(s.scene_number)]?.status === "error").length;
+              const failedCount = ordered.filter(s => {
+                const k = String(s.scene_number);
+                return batchClipProgress[k]?.status === "error" && !isValidMediaDataOrUrl(animatedClips[k]?.dataUrl);
+              }).length;
               return (
                 <div
                   style={{
@@ -3984,12 +4107,22 @@ function App() {
                     </label>
                     <button
                       type="button"
+                      className="secondary-btn"
+                      disabled={batchEnhanceBusy || imgApproved === 0}
+                      onClick={batchEnhanceAllAnimationPrompts}
+                      title="Single Gemini batch call enhancing motion_prompt, camera_angle, subject_count & negative_prompt for all clips/parts"
+                    >
+                      {batchEnhanceBusy ? <LoaderCircle className="spin" size={14}/> : <WandSparkles size={14}/>}
+                      {batchEnhanceBusy ? "Enhancing All…" : "Enhance All Animation Prompts (Gemini)"}
+                    </button>
+                    <button
+                      type="button"
                       className="primary-btn"
                       disabled={batchAnimateBusy || pendingAnimateCount === 0}
                       onClick={() => animateAllApprovedImages(false)}
                     >
                       {batchAnimateBusy ? <LoaderCircle className="spin" size={14}/> : <Film size={14}/>}
-                      {batchAnimateBusy ? "Animating Batch…" : `Animate All Approved Images (${pendingAnimateCount})`}
+                      {batchAnimateBusy ? "Auto-Animating…" : `Auto-Animate All (VO-Synced) (${pendingAnimateCount})`}
                     </button>
                     {failedCount > 0 && (
                       <button
@@ -4069,7 +4202,7 @@ function App() {
                             : splitInfo.badgeText}
                         </span>
                       )}
-                      {batchState?.status && (
+                      {batchState?.status && !(batchState.status === "error" && hasValidVideo) && (
                         <span
                           className="scene-asset-pill"
                           style={{
@@ -4077,7 +4210,7 @@ function App() {
                             color: batchState.status === "error" ? "#ffb199" : batchState.status === "done" ? "#7ed8a6" : "#f0cf88",
                           }}
                         >
-                          Batch: {batchState.status.toUpperCase()}
+                          {hasValidVideo && batchState.status === "done" ? "DONE" : `Batch: ${batchState.status.toUpperCase()}`}
                         </span>
                       )}
                       <div className="scene-asset-badges">
@@ -4168,16 +4301,33 @@ function App() {
                   )}
                   {sceneImg && (
                     <>
-                      <img
-                        className="scene-image-preview"
-                        src={sceneImg}
-                        alt={`Generated artwork for scene ${scene.scene_number}`}
-                        loading="lazy"
-                        onError={() => {
-                          setSceneImages(curr => { const next = { ...curr }; delete next[sceneKey]; return next; });
-                          setImageError(`Scene ${scene.scene_number} artwork failed to decode — regenerate this scene.`);
-                        }}
-                      />
+                      {splitInfo.isSplit && isValidImageDataUrl(sceneImages[`${sceneKey}:part:1`]) ? (
+                        <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(splitInfo.clipCount, 3)}, 1fr)`, gap: "6px" }}>
+                          {splitInfo.partLabels.map((lbl, pIdx) => {
+                            const pImg = sceneImages[`${sceneKey}:part:${pIdx}`] || (pIdx === 0 ? sceneImg : "");
+                            if (!isValidImageDataUrl(pImg)) return null;
+                            return (
+                              <div key={lbl} style={{ position: "relative" }}>
+                                <img className="scene-image-preview" src={pImg} alt={`Scene ${lbl} artwork`} loading="lazy" />
+                                <span className="scene-asset-pill" style={{ position: "absolute", top: 6, left: 6, background: "rgba(12,10,8,0.85)", color: "#f0cf88", borderColor: "#7a6133" }}>
+                                  {lbl} · {splitInfo.clipDurations[pIdx]?.toFixed(1)}s
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <img
+                          className="scene-image-preview"
+                          src={sceneImg}
+                          alt={`Generated artwork for scene ${scene.scene_number}`}
+                          loading="lazy"
+                          onError={() => {
+                            setSceneImages(curr => { const next = { ...curr }; delete next[sceneKey]; return next; });
+                            setImageError(`Scene ${scene.scene_number} artwork failed to decode — regenerate this scene.`);
+                          }}
+                        />
+                      )}
                       <div className="scene-image-actions">
                         {imageApprovalGate && (
                           <button
@@ -4507,7 +4657,7 @@ function App() {
                         {buildFullStoryBusy || renderBusy || mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>}
                         {buildFullStoryBusy || renderBusy || mp4Busy
                           ? `Building ${renderBusy ? renderProgress : mp4Progress}%`
-                          : "Build Complete Story Video"}
+                          : "Complete Story & Download"}
                       </button>
                     </div>
                   </div>

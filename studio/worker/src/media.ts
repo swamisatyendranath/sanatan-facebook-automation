@@ -379,7 +379,7 @@ function composeStyledPrompt(opts: {
   const frameLead = isPhotoStyle
     ? "single continuous undivided camera photograph, one unified focal scene, "
     : opts.stylePreset === "flat_2d_storybook"
-      ? "clean single-frame flat 2D storybook illustration, "
+      ? "clean single-frame flat 2D storybook illustration, full-body head-to-toe clearly visible with generous headroom above head and ground visible beneath feet, never legs-only or cropped torso, "
       : "single unified illustrated artwork frame, ";
   const fullPrompt = `${refPrefix}${frameLead}${userSubject}, ${framing}, ${preset.suffix}, ${textureSuffix}`;
   const splitPanelNegative = isPhotoStyle
@@ -2033,6 +2033,89 @@ async function resolveAnimationImageBytes(imageInput: unknown): Promise<{ bytes:
   return { bytes, mimeType };
 }
 
+async function batchEnhanceAnimationPrompts(env: Env, body: Record<string, unknown>) {
+  const rawScenes = Array.isArray(body.scenes) ? (body.scenes as Array<Record<string, unknown>>) : [];
+  if (!rawScenes.length) {
+    throw new HttpError(422, "scenes array is required for batch animation enhancement.");
+  }
+  const aspectRatio = String(body.aspect_ratio || "9:16");
+  const language = String(body.language || "Hindi");
+  const defaultCamAngle = `full-body ${aspectRatio} eye-level wide`;
+  const keys = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
+
+  const compactInput = rawScenes.slice(0, 48).map((sc) => ({
+    scene_number: Number(sc.scene_number || 0),
+    part_label: String(sc.part_label || sc.scene_number || ""),
+    title: String(sc.title || "").slice(0, 120),
+    duration_sec: Number(sc.duration_sec || 5),
+    dialogue_hindi: String(sc.dialogue_hindi || "").slice(0, 260),
+    visual_prompt: String(sc.visual_prompt || "").slice(0, 320),
+    animation_prompt: String(sc.animation_prompt || "").slice(0, 240),
+  }));
+
+  if (keys.length) {
+    const sysPrompt =
+      `You are a Sanatan devotional film motion director. In ONE single response, enhance ALL provided scene/part animation specs strictly framed for ${aspectRatio} (${language} narration). ` +
+      `For each input item keep exact "scene_number" and "part_label", and return:\n` +
+      `- "motion_prompt": vivid smooth 25-55 word English kinetic motion prompt (breathing, expressive gaze/mudra, wind-blown cloth/hair, ambient particles, steady parallax; strictly 2 arms and 5 fingers per hand; Sanatan/mythological continuity)\n` +
+      `- "camera_angle": concise ${aspectRatio}-locked shot angle (e.g. "full-body ${aspectRatio} low-angle wide")\n` +
+      `- "subject_count": integer >= 1 matching distinct visible characters\n` +
+      `- "negative_prompt": "${DEFAULT_VIDEO_NEGATIVE_PROMPT}"\n` +
+      `Return ONLY strict JSON: {"items":[{"scene_number":1,"part_label":"1","motion_prompt":"...","camera_angle":"...","subject_count":1,"negative_prompt":"..."}]}`;
+    for (const model of DEFAULT_GEMINI_ENHANCE_MODELS) {
+      for (const apiKey of keys) {
+        try {
+          const resp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ role: "user", parts: [{ text: `${sysPrompt}\n\nSCENES:\n${JSON.stringify(compactInput)}` }] }],
+                generationConfig: { temperature: 0.5, responseMimeType: "application/json", maxOutputTokens: 8192 },
+              }),
+            },
+          );
+          if (!resp.ok) {
+            if (resp.status === 400 || resp.status === 404) break;
+            continue;
+          }
+          const data = (await resp.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+          const rawText = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
+          const cleanedJson = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+          const parsed = JSON.parse(cleanedJson) as { items?: Array<Record<string, unknown>> };
+          if (Array.isArray(parsed.items) && parsed.items.length) {
+            const items = parsed.items.map((it) => {
+              const scCount = Number(it.subject_count);
+              return {
+                scene_number: Number(it.scene_number || 0),
+                part_label: String(it.part_label || it.scene_number || ""),
+                motion_prompt: String(it.motion_prompt || "").trim(),
+                camera_angle: String(it.camera_angle || defaultCamAngle).trim(),
+                subject_count: Number.isFinite(scCount) && scCount >= 1 ? Math.min(8, Math.round(scCount)) : 1,
+                negative_prompt: String(it.negative_prompt || DEFAULT_VIDEO_NEGATIVE_PROMPT).trim(),
+              };
+            });
+            return { items, provider: "Gemini", model, count: items.length };
+          }
+        } catch {
+          // try next key/model
+        }
+      }
+    }
+  }
+
+  const fallbackItems = compactInput.map((sc) => ({
+    scene_number: sc.scene_number,
+    part_label: sc.part_label,
+    motion_prompt: `${sc.animation_prompt || "subtle devotional camera push-in"}. Gentle natural breathing, serene gaze, flowing garments, ambient aura particles, smooth parallax, strictly two arms and five fingers per hand.`,
+    camera_angle: defaultCamAngle,
+    subject_count: 1,
+    negative_prompt: DEFAULT_VIDEO_NEGATIVE_PROMPT,
+  }));
+  return { items: fallbackItems, provider: "Builtin Batch Enhancer", model: "sanatan-template-batch", count: fallbackItems.length };
+}
+
 export async function handleMediaRoutes(
   request: Request,
   env: Env,
@@ -2094,6 +2177,11 @@ export async function handleMediaRoutes(
       });
     }
     return jsonResponse(result, 200, request, env);
+  }
+
+  if (path === "/api/studio/animation/batch-enhance" && method === "POST") {
+    const body = (await request.json()) as Record<string, unknown>;
+    return jsonResponse(await batchEnhanceAnimationPrompts(env, body), 200, request, env);
   }
 
   if (path === "/api/studio/images/enhance-prompt" && method === "POST") {

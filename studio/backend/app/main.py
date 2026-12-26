@@ -728,6 +728,36 @@ async def generate_standalone_image(payload: SceneImageRequest) -> dict:
     return result
 
 
+@app.post("/api/studio/animation/batch-enhance")
+async def batch_enhance_animation_endpoint(request: Request) -> dict:
+    body = await request.json()
+    raw_scenes = body.get("scenes") if isinstance(body, dict) else None
+    if not isinstance(raw_scenes, list) or not raw_scenes:
+        raise HTTPException(status_code=422, detail="scenes array is required for batch animation enhancement.")
+    aspect_ratio = str(body.get("aspect_ratio") or "9:16")
+    default_angle = f"full-body {aspect_ratio} eye-level wide"
+    neg_default = (
+        "extra limbs, extra arms, extra fingers, fused fingers, duplicate characters, "
+        "double characters, split screen, split panel, collage, cropped head, cropped feet, "
+        "morphing faces, distorted face, watermark, text overlay"
+    )
+    items = []
+    for sc in raw_scenes[:48]:
+        base = str(sc.get("animation_prompt") or "subtle devotional camera push-in").strip()
+        items.append({
+            "scene_number": int(sc.get("scene_number") or 0),
+            "part_label": str(sc.get("part_label") or sc.get("scene_number") or ""),
+            "motion_prompt": (
+                f"{base}. Gentle natural breathing, serene gaze, flowing garments, ambient aura particles, "
+                "smooth parallax, strictly two arms and five fingers per hand."
+            ),
+            "camera_angle": default_angle,
+            "subject_count": max(1, min(8, int(sc.get("subject_count") or 1))),
+            "negative_prompt": neg_default,
+        })
+    return {"items": items, "provider": "Builtin Batch Enhancer", "model": "sanatan-template-batch", "count": len(items)}
+
+
 @app.post("/api/studio/images/enhance-prompt")
 async def enhance_studio_prompt(payload: PromptEnhanceRequest) -> dict:
     if payload.mode == "animation":
