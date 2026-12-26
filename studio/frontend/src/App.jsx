@@ -2724,15 +2724,45 @@ function App() {
         }
       }
 
-      // Fallback 2: Dispatch real GitHub Actions FFmpeg workflow via Worker proxy
-      setMp4Status("Trying GitHub Actions FFmpeg stitch workflow…");
+      // Fallback 2: Dispatch real GitHub Actions FFmpeg workflow via Worker proxy (URL-only manifest, never huge inline base64)
+      const urlOnlyClips = manifest.clips.map(c => ({
+        scene_number: c.scene_number,
+        sub_clip_index: c.sub_clip_index,
+        duration_sec: c.duration_sec,
+        ...(c.video_url ? { video_url: c.video_url } : {}),
+        ...(c.image_url ? { image_url: c.image_url } : {}),
+        ...(c.audio_url ? { audio_url: c.audio_url } : {}),
+      }));
+      const urlOnlyManifest = {
+        ...manifest,
+        outro_cta: {
+          enabled: manifest.outro_cta.enabled,
+          duration_sec: manifest.outro_cta.duration_sec,
+          text: manifest.outro_cta.text,
+        },
+        clips: urlOnlyClips,
+      };
+      const hasMissingRemoteUrls = urlOnlyClips.some(c => !c.video_url && !c.image_url);
+      if (hasMissingRemoteUrls) {
+        setMp4Progress(0);
+        setMp4Status("Backend FFmpeg stitch unreachable — local media clips require the Python backend /api/studio/export/stitch-manifest (exceeds GitHub dispatch 60 KB limit).");
+        setManifestFallbackNotice({
+          manifest: urlOnlyManifest,
+          fileName: manifest.output_filename.replace(/\.mp4$/i, ".manifest.json"),
+          reason: "Local-only media clips cannot fit inside GitHub workflow_dispatch (60 KB cap). Start/connect the Python FFmpeg backend at /api/studio/export/stitch-manifest, or host clips on public HTTPS URLs to dispatch GitHub Actions.",
+          actionsUrl: "https://github.com/swamisatyendranath/sanatan-facebook-automation/actions/workflows/story-stitch-mp4.yml",
+        });
+        return;
+      }
+
+      setMp4Status("Trying GitHub Actions FFmpeg stitch workflow (compact URL manifest)…");
       setMp4Progress(60);
       try {
         const ghResp = await studioFetch(`${API}/api/studio/export/trigger-github-stitch`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            manifest,
+            manifest: urlOnlyManifest,
             output_name: manifest.output_filename,
             ref: "premium-upgrade",
           }),
@@ -2742,7 +2772,7 @@ function App() {
           setMp4Progress(100);
           setMp4Status(`GitHub Actions FFmpeg stitch dispatched for ${ghData.output_name}! Download the MP4 artifact once completed.`);
           setManifestFallbackNotice({
-            manifest,
+            manifest: urlOnlyManifest,
             fileName: manifest.output_filename.replace(/\.mp4$/i, ".manifest.json"),
             reason: "Workflow dispatched! Open Actions to monitor and download the consolidated MP4 artifact.",
             actionsUrl: ghData.actions_url,
@@ -2750,14 +2780,14 @@ function App() {
           return;
         }
         setManifestFallbackNotice({
-          manifest,
+          manifest: urlOnlyManifest,
           fileName: manifest.output_filename.replace(/\.mp4$/i, ".manifest.json"),
           reason: ghData.detail || "Connect Python FFmpeg backend or set GITHUB_DISPATCH_TOKEN secret on Worker to stitch >45s stories automatically.",
           actionsUrl: "https://github.com/swamisatyendranath/sanatan-facebook-automation/actions/workflows/story-stitch-mp4.yml",
         });
       } catch (ghErr) {
         setManifestFallbackNotice({
-          manifest,
+          manifest: urlOnlyManifest,
           fileName: manifest.output_filename.replace(/\.mp4$/i, ".manifest.json"),
           reason: ghErr?.message || "Server-side FFmpeg stitch endpoint is not reachable yet.",
           actionsUrl: "https://github.com/swamisatyendranath/sanatan-facebook-automation/actions/workflows/story-stitch-mp4.yml",
@@ -4306,7 +4336,7 @@ function App() {
                     <div>
                       <label>BUILD COMPLETE STORY VIDEO ({vidsReady} / {total} CLIPS ANIMATED)</label>
                       <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#b7afa2" }}>
-                        Preset: {selectedProject?.format === "reel" ? "1080×1920 (9:16)" : "1920×1080 (16:9)"} · Transitions &amp; SFX: {autoTransitionsAndSfx ? "ON" : "OFF"} · CTA: {getEffectiveOutroCtaText() || "OFF"}
+                        Export: {selectedProject?.format === "reel" ? "720×1280 on-device (≤45s WASM) · 1080×1920 full HD backend (>45s)" : "1280×720 on-device (≤45s WASM) · 1920×1080 full HD backend (>45s)"} · Transitions &amp; SFX: {autoTransitionsAndSfx ? "ON" : "OFF"} · CTA: {getEffectiveOutroCtaText() || "OFF"}
                       </p>
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
