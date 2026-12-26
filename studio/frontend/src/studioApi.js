@@ -773,12 +773,14 @@ export async function submitAndPollChainedAnimationJob(
   const partLabels = Array.isArray(chainOptions?.partLabels) ? chainOptions.partLabels : [];
   const partMotionPrompts = Array.isArray(chainOptions?.partMotionPrompts) ? chainOptions.partMotionPrompts : [];
   const partNarrations = Array.isArray(chainOptions?.partNarrations) ? chainOptions.partNarrations : [];
+  const partImages = Array.isArray(chainOptions?.partImages) ? chainOptions.partImages : [];
 
   if (durations.length === 1) {
     return submitAndPollAnimationJob(
       endpointUrl,
       {
         ...payload,
+        image_data: partImages[0] || payload.image_data,
         duration_seconds: durations[0],
         ...(partMotionPrompts[0] ? { motion_prompt: partMotionPrompts[0] } : {}),
       },
@@ -787,9 +789,9 @@ export async function submitAndPollChainedAnimationJob(
     );
   }
 
-  // General N-part sequential chained pipeline (1A, 1B, 1C...) with last-frame bridge
-  // Always preserves individual sub_clips for exact FFmpeg manifest concatenation & VO offset sync.
-  let currentImage = payload.image_data;
+  // General N-part sequential chained pipeline (1A, 1B, 1C...) using distinct part images when provided,
+  // falling back to the previous clip's exact final frame for seamless continuity.
+  let currentImage = partImages[0] || payload.image_data;
   const subClips = [];
   let lastResult = null;
   const totalSec = Number(durations.reduce((acc, v) => acc + v, 0).toFixed(1));
@@ -800,14 +802,15 @@ export async function submitAndPollChainedAnimationJob(
     const label = partLabels[i] || `Part ${letter}`;
     const partLabel = `${label} (${i + 1}/${durations.length}, ${dur.toFixed(1)}s)`;
     const motionForPart = partMotionPrompts[i] || payload.motion_prompt;
+    const imageForPart = partImages[i] || currentImage;
     if (onStatus) {
-      onStatus({ status: "running", progress_message: `${partLabel}: Submitting chained sub-clip...` });
+      onStatus({ status: "running", progress_message: `${partLabel}: Submitting ${partImages[i] ? "distinct-frame" : "chained"} sub-clip...` });
     }
     const res = await submitAndPollAnimationJob(
       endpointUrl,
       {
         ...payload,
-        image_data: currentImage,
+        image_data: imageForPart,
         motion_prompt: motionForPart,
         duration_seconds: dur,
       },
@@ -830,7 +833,7 @@ export async function submitAndPollChainedAnimationJob(
       model: res.model || "",
     });
 
-    if (i < durations.length - 1) {
+    if (i < durations.length - 1 && !partImages[i + 1]) {
       if (onStatus) {
         onStatus({ status: "running", space_id: res.space_id, progress_message: `${partLabel}: Capturing final frame for ${partLabels[i + 1] || `Part ${String.fromCharCode(66 + i)}`}...` });
       }
