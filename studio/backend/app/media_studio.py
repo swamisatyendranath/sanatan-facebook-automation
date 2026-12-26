@@ -158,7 +158,20 @@ IMAGE_STYLE_PRESETS: dict[str, dict[str, str]] = {
         ),
         "negative": "harsh photorealistic flash, 3D plastic CGI, heavy dark mud, text, watermark, collage, extra limbs",
     },
+    "flat_2d_storybook": {
+        "label": "Flat 2D Storybook / Comic",
+        "suffix": (
+            "clean flat 2D Indian devotional storybook illustration, expressive crisp dark ink outlines, "
+            "warm cel-shaded flat color palette, charming hand-drawn comic storytelling aesthetic, "
+            "consistent stylized character proportions, clear readable silhouettes, gentle layered illustrated background"
+        ),
+        "negative": "photorealistic, live-action photo, 3D render, CGI, plastic skin, blurry photography, text, watermark, logo, extra limbs, deformed hands",
+    },
 }
+
+
+def is_photorealistic_style(style_preset: str) -> bool:
+    return style_preset in ("photorealistic_mythology", "cinematic_documentary")
 
 CAMERA_MOTION_PROMPTS: dict[str, str] = {
     "dolly_push_in": "smooth controlled cinematic dolly push-in towards the subject, rich foreground-to-background parallax",
@@ -528,6 +541,7 @@ def _compose_styled_image_prompt(
             f"{user_clean}, modestly attired in traditional silk dhoti or sacred robes, angavastram drape, and rudraksha beads"
         )
     direction_suffix = f" Sacred visual direction: {deity_direction}." if deity_direction else ""
+    is_photo = is_photorealistic_style(style_preset)
     composition_lock = (
         " COMPOSITION OVERRIDE (higher priority than style): depict a complete story scene, not a character "
         "portrait. Keep the camera far enough back to show the location and all named supporting elements. "
@@ -535,6 +549,11 @@ def _compose_styled_image_prompt(
         "relationships, and substantial visible environment. The main character must not fill the frame. "
         "No close-up, extreme close-up, headshot, bust shot, waist-up crop, studio portrait, centered passport "
         "pose, or empty blurred backdrop."
+        if is_photo
+        else (
+            " COMPOSITION NOTE: show a clear readable full story scene with consistent character proportions, "
+            "clean silhouettes, and visible surroundings matching the selected illustrated art style."
+        )
     )
     style_suffix = (
         f" {ratio_hint} Style: {preset_cfg['suffix']}.{direction_suffix}"

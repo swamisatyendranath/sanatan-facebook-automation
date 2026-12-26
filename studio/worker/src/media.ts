@@ -88,7 +88,18 @@ export const IMAGE_STYLE_PRESETS: Record<string, { label: string; suffix: string
     negative:
       "harsh photorealistic flash, 3D plastic CGI, heavy dark mud, text, watermark, collage, extra limbs",
   },
+  flat_2d_storybook: {
+    label: "Flat 2D Storybook / Comic",
+    suffix:
+      "clean flat 2D Indian devotional storybook illustration, expressive crisp dark ink outlines, warm cel-shaded flat color palette, charming hand-drawn comic storytelling aesthetic, consistent stylized character proportions, clear readable silhouettes, gentle layered illustrated background",
+    negative:
+      "photorealistic, live-action photo, 3D render, CGI, plastic skin, blurry photography, text, watermark, logo, extra limbs, deformed hands",
+  },
 };
+
+function isPhotorealisticPreset(stylePreset: string): boolean {
+  return stylePreset === "photorealistic_mythology" || stylePreset === "cinematic_documentary";
+}
 
 export const IMAGE_MODEL_CHOICES: Record<string, string> = {
   auto: "Auto High-Quality (Qwen-Image -> FLUX.1-dev -> Gemini -> CF Backup)",
@@ -356,11 +367,23 @@ function composeStyledPrompt(opts: {
     refPrefix = `Preserve ONLY the face, complexion, hair/headwear, and canonical costume identity of ${singleLabel}(weight ${weightStr}); completely replace any studio/reference backdrop and neutral standing pose with the exact setting and action below. `;
   }
   const userSubject = opts.prompt.trim();
-  const textureSuffix = hasAsceticOrNoCrownCue(userSubject)
-    ? DEVOTIONAL_ASCETIC_TEXTURE_SUFFIX
-    : DEVOTIONAL_ROYAL_JEWELRY_SUFFIX;
-  const fullPrompt = `${refPrefix}single continuous undivided camera photograph, one unified focal scene, ${userSubject}, ${framing}, ${preset.suffix}, ${textureSuffix}`;
-  const splitPanelNegative = "split screen, split panel, top and bottom panel, diptych, comic panels, storyboard grid, collage";
+  const isPhotoStyle = isPhotorealisticPreset(opts.stylePreset);
+  const textureSuffix = isPhotoStyle
+    ? hasAsceticOrNoCrownCue(userSubject)
+      ? DEVOTIONAL_ASCETIC_TEXTURE_SUFFIX
+      : DEVOTIONAL_ROYAL_JEWELRY_SUFFIX
+    : "clean cohesive composition, consistent character design and color palette, clear expressive faces and five-fingered hands";
+  const frameLead = isPhotoStyle
+    ? "single continuous undivided camera photograph, one unified focal scene, "
+    : opts.stylePreset === "flat_2d_storybook"
+      ? "clean single-frame flat 2D storybook illustration, "
+      : "single unified illustrated artwork frame, ";
+  const fullPrompt = `${refPrefix}${frameLead}${userSubject}, ${framing}, ${preset.suffix}, ${textureSuffix}`;
+  const splitPanelNegative = isPhotoStyle
+    ? "split screen, split panel, top and bottom panel, diptych, comic panels, storyboard grid, collage"
+    : opts.stylePreset === "flat_2d_storybook"
+      ? ""
+      : "split screen, top and bottom panel, diptych, collage";
   const mergedNegative = [preset.negative, DEVOTIONAL_ANATOMY_NEGATIVE, splitPanelNegative, (opts.negativePrompt || "").trim()]
     .filter(Boolean)
     .join(", ");
@@ -1268,13 +1291,19 @@ async function enhanceVisualPrompt(env: Env, body: Record<string, unknown>) {
   const preset = IMAGE_STYLE_PRESETS[stylePreset] || IMAGE_STYLE_PRESETS.photorealistic_mythology;
   const keys = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
 
+  const isPhotoStyle = isPhotorealisticPreset(stylePreset);
   if (keys.length) {
+    const framingGuard = isPhotoStyle
+      ? `Enforce ONE clear unobstructed visual moment in a single continuous undivided photograph (never split panels, top/bottom diptychs, or two sequential actions in one image; keep any active climax character's face and raised arm/hand clearly unobstructed in front of light). Include rich cinematic depth, sharp natural textures on silk vastram and filigree antique gold temple jewelry, authentic setting details, warm volumetric light, and strict anatomical precision with exactly two arms per human/deity character unless explicitly requested otherwise, plus well-formed natural hands and five-fingered mudras. `
+      : `Keep ONE clear unobstructed visual moment in the exact "${preset.label}" art style (${stylePreset === "flat_2d_storybook" ? "clean flat 2D storybook/comic illustration, crisp ink outlines, warm flat cel-shading, NO photorealism" : "cohesive illustrated medium, NO live-action photorealism"}), preserving clear expressive faces, consistent character design, exactly two arms per character unless requested otherwise, and five-fingered hands. `;
+    const negRule = isPhotoStyle
+      ? "must exclude extra arms, four arms, malformed hands, extra fingers, distorted anatomy, cropped face/head, split panel, split screen, diptych, collage"
+      : "must exclude photorealistic live-action photo, 3D CGI, extra arms, four arms, malformed hands, extra fingers, distorted anatomy, cropped face/head, text, watermark";
     const systemPrompt =
       `Expand the user's short sacred/cinematic scene idea (${language}) into a vivid English image generation prompt while STRICTLY preserving every character appearance lock, skin complexion, ash/tilak/crescent details, location/setting, and specific action pose described in the user idea (never drop or contradict CHARACTER APPEARANCE LOCK traits or location cues). ` +
       `Style: ${preset.label} (${preset.suffix}). Aspect ratio: ${aspectRatio}. ` +
-      `Enforce ONE clear unobstructed visual moment in a single continuous undivided photograph (never split panels, top/bottom diptychs, or two sequential actions in one image; keep any active climax character's face and raised arm/hand clearly unobstructed in front of light). ` +
-      `Include rich cinematic depth, sharp natural textures on silk vastram and filigree antique gold temple jewelry, authentic setting details, warm volumetric light, and strict anatomical precision with exactly two arms per human/deity character unless explicitly requested otherwise, plus well-formed natural hands and five-fingered mudras. ` +
-      `Return strict JSON only with keys: enhanced_prompt (75-165 words), negative_prompt (must exclude extra arms, four arms, malformed hands, extra fingers, distorted anatomy, cropped face/head, split panel, split screen, diptych, collage), camera_hint, lighting_notes.`;
+      framingGuard +
+      `Return strict JSON only with keys: enhanced_prompt (75-165 words), negative_prompt (${negRule}), camera_hint, lighting_notes.`;
 
     for (const model of DEFAULT_GEMINI_ENHANCE_MODELS) {
       for (const apiKey of keys) {

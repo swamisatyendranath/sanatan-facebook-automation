@@ -402,7 +402,7 @@ export async function getHfTokensStatus(env: Env): Promise<Record<string, unknow
     sources: sourceCounts,
     next_rotation_slot: nextSlot,
     cooldown_policy:
-      "Merged HF_TOKENS + CF_HF_TOKEN + HF_TOKEN pool with 3s switch pacing, 24h KV cooldown on ZeroGPU quota/429, and automatic 401 skip",
+      "Merged HF_TOKENS + CF_HF_TOKEN + HF_TOKEN pool with 1.5s switch pacing, 24h KV cooldown on ZeroGPU quota/429, and automatic 401 skip",
     tokens: items,
   };
 }

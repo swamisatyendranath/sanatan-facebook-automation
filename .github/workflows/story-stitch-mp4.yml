@@ -1,0 +1,77 @@
+name: Stitch Full Story MP4
+run-name: Consolidate full story manifest into MP4
+
+on:
+  workflow_dispatch:
+    inputs:
+      manifest_url:
+        description: "Public HTTPS URL to story export manifest JSON"
+        required: false
+        type: string
+      manifest_json_b64:
+        description: "Base64-encoded manifest JSON (if not using manifest_url)"
+        required: false
+        type: string
+      output_name:
+        description: "Output MP4 filename (without path)"
+        required: false
+        default: "sanatan-full-story.mp4"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  stitch-mp4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg and Noto fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install stitch dependencies
+        run: pip install --no-cache-dir httpx pillow
+
+      - name: Materialize manifest JSON
+        env:
+          MANIFEST_URL: ${{ inputs.manifest_url }}
+          MANIFEST_JSON_B64: ${{ inputs.manifest_json_b64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/stitch
+          if [ -n "${MANIFEST_URL}" ]; then
+            curl -sfL --max-time 60 "${MANIFEST_URL}" -o /tmp/stitch/manifest.json
+          elif [ -n "${MANIFEST_JSON_B64}" ]; then
+            python3 -c 'import base64, os; open("/tmp/stitch/manifest.json","wb").write(base64.b64decode(os.environ["MANIFEST_JSON_B64"]))'
+          else
+            echo "Provide either manifest_url or manifest_json_b64" >&2
+            exit 1
+          fi
+
+      - name: Run FFmpeg manifest stitcher
+        env:
+          OUTPUT_NAME: ${{ inputs.output_name }}
+        run: |
+          set -euo pipefail
+          SAFE_NAME=$(basename "${OUTPUT_NAME:-sanatan-full-story.mp4}")
+          cd studio/backend
+          python3 -m app.story_stitch --manifest /tmp/stitch/manifest.json --output "/tmp/stitch/${SAFE_NAME}"
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height,pix_fmt "/tmp/stitch/${SAFE_NAME}"
+          echo "OUT_FILE=/tmp/stitch/${SAFE_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload consolidated MP4 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanatan-full-story-mp4
+          path: ${{ env.OUT_FILE }}
+          retention-days: 7

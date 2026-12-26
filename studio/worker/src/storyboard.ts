@@ -28,6 +28,7 @@ const STYLE_LABELS: Record<string, string> = {
   cinematic_documentary: "Cinematic Devotional Documentary",
   spiritual_3d_unreal: "Spiritual 3D Unreal",
   divine_watercolor: "Divine Watercolor",
+  flat_2d_storybook: "Flat 2D Storybook / Comic",
 };
 
 export interface StoryArcBlueprint {
@@ -81,11 +82,11 @@ export function computeStoryboardSchedule(body: Record<string, unknown>): Storyb
 
   const durationMode: "story_driven" | "fixed" = isStoryDrivenDuration ? "story_driven" : "fixed";
   const rawTargetDuration = Number(rawDurationToken ?? (isDocumentary ? 180 : isStoryDrivenDuration ? 90 : 45));
-  const maxShortsCap = 180;
+  const maxStoryCap = 300;
   const defaultFallbackDur = isDocumentary ? 180 : isStoryDrivenDuration ? 90 : 45;
   const targetDurationSeconds = isDocumentary
-    ? Math.max(60, Math.min(720, Math.round(Number.isFinite(rawTargetDuration) && rawTargetDuration > 0 ? rawTargetDuration : defaultFallbackDur)))
-    : Math.max(20, Math.min(maxShortsCap, Math.round(Number.isFinite(rawTargetDuration) && rawTargetDuration > 0 ? rawTargetDuration : defaultFallbackDur)));
+    ? Math.max(60, Math.min(maxStoryCap, Math.round(Number.isFinite(rawTargetDuration) && rawTargetDuration > 0 ? rawTargetDuration : defaultFallbackDur)))
+    : Math.max(20, Math.min(maxStoryCap, Math.round(Number.isFinite(rawTargetDuration) && rawTargetDuration > 0 ? rawTargetDuration : defaultFallbackDur)));
 
   const rawScenes = body.scenes ?? body.scene_count;
   const isAutoScenes =
@@ -185,7 +186,7 @@ Depict Sudama strictly as a lean, humble, weathered poor ascetic Brahmin — mod
   const endNum = opts.batchRange?.endScene ?? schedule.clipCount;
 
   const pacingRule = isDoc || schedule.durationMode === "story_driven"
-    ? `STORY-DRIVEN FULL ARC PACING (~${schedule.targetDurationSeconds}s total, up to 180s narrative depth, ~${Math.round(schedule.avgClipSeconds)}s/clip, ~2.2 ${opts.language} words/sec):
+    ? `STORY-DRIVEN FULL ARC PACING (~${schedule.targetDurationSeconds}s total, max 300s / 5 min narrative depth, ~${Math.round(schedule.avgClipSeconds)}s/clip, ~2.2 ${opts.language} words/sec):
 - Build a complete, unhurried mythological narrative arc across 4 story phases: Setup / Origin -> Escalation / Turning Point -> Climax -> Resolution / Moral Grace.
 - NEVER rush or compress critical story beats. Size each scene's "duration_sec" (6s to 15s) naturally to its dramatic moment and spoken narration (~13 to 32 natural words per scene at ~2.2 words/sec).`
     : `SHORTS / REELS PACING (${schedule.targetDurationSeconds}s total, ~${Math.round(schedule.avgClipSeconds)}s/clip, ~2.2 Hindi words/sec):
@@ -208,7 +209,7 @@ ${rangeInstruction}
 
 USER STORY PROMPT: ${opts.prompt}
 PRODUCTION MODE: ${isDoc ? "Full Documentary (16:9)" : `Vertical Narrative (${schedule.aspectRatio})`}
-DURATION MODE: ${schedule.durationMode === "story_driven" ? `Story-Driven Full Arc (up to ~180s, targeting ~${schedule.targetDurationSeconds}s)` : `Target ~${schedule.targetDurationSeconds}s`}
+DURATION MODE: ${schedule.durationMode === "story_driven" ? `Story-Driven Full Arc (max 300s / 5 min, targeting ~${schedule.targetDurationSeconds}s)` : `Target ~${schedule.targetDurationSeconds}s`}
 LOCKED ASPECT RATIO: ${aspectDesc}
 VISUAL STYLE: ${styleDesc}
 PRIMARY VOICE PRESET: ${opts.voicePreset}
@@ -367,7 +368,7 @@ async function planMythologyStoryArc(
   env: Env,
   opts: { prompt: string; schedule: StoryboardSchedule; language: string; visualStyle: string },
 ): Promise<{ storyArc: StoryArcBlueprint; characterBibles: Array<Record<string, unknown>>; idealClipCount: number; idealDurationSec: number } | null> {
-  const maxDur = opts.schedule.productionMode === "documentary" ? 360 : 180;
+  const maxDur = 300;
   const minDur = opts.schedule.productionMode === "documentary" ? 60 : 40;
   const plannerPrompt = `You are a master Indian mythological storyteller and continuity director.
 Design the FULL narrative arc FIRST so viewers understand every motivation, turning point, climax, and moral without rushing.
@@ -375,7 +376,7 @@ Design the FULL narrative arc FIRST so viewers understand every motivation, turn
 USER STORY IDEA: ${opts.prompt}
 SPOKEN LANGUAGE: ${opts.language}
 FORMAT: ${opts.schedule.aspectRatio} (${opts.schedule.productionMode})
-ALLOWED DURATION RANGE: ${minDur} to ${maxDur} seconds (use 60-180s when the story needs rich multi-character beats).
+ALLOWED DURATION RANGE: ${minDur} to ${maxDur} seconds (use 60-300s when the story needs rich multi-character beats; max 5 minutes).
 
 Return ONLY strict JSON:
 {

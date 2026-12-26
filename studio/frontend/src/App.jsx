@@ -35,6 +35,7 @@ import {
   exportMediaFile,
   formatApiError,
   getStudioAccessToken,
+  isPhotorealisticStyle,
   mediaFileStamp,
   resizeImageDataUrl,
   safeParseJson,
@@ -42,6 +43,7 @@ import {
   studioFetch,
   studioFetchBlobUrl,
   submitAndPollAnimationJob,
+  submitAndPollChainedAnimationJob,
   unicodeSafeSlug,
 } from "./studioApi.js";
 import {
@@ -49,6 +51,116 @@ import {
   LoaderCircle, Plus, RefreshCw, RotateCcw, Save, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
   CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn, ExternalLink, Palette
 } from "lucide-react";
+
+const MAX_STORY_DURATION_SEC = 300;
+const CLIENT_WASM_MAX_SECONDS = 45;
+
+function computeVoSubClipPlan(voDurSec, fallbackSceneDur = 5, maxClipSec = 6.0) {
+  const vo = Number(voDurSec) || 0;
+  const fallback = Math.max(2, Number(fallbackSceneDur) || 5);
+  const effectiveDurSec = vo > 0 ? vo : fallback;
+  const clipCount = effectiveDurSec > maxClipSec ? Math.ceil(effectiveDurSec / maxClipSec) : 1;
+  const perClipSec = Math.max(2.0, Math.min(maxClipSec, Number((effectiveDurSec / clipCount).toFixed(1))));
+  const clipDurations = Array.from({ length: clipCount }, () => perClipSec);
+  return {
+    hasVo: vo > 0,
+    voDurSec: Number(vo.toFixed(1)),
+    effectiveDurSec: Number(effectiveDurSec.toFixed(1)),
+    clipCount,
+    perClipSec,
+    clipDurations,
+    isSplit: clipCount > 1,
+    badgeText: clipCount > 1
+      ? `${effectiveDurSec.toFixed(1)}s ${vo > 0 ? "VO" : "scene"} → ${clipCount} × ${perClipSec.toFixed(1)}s clips`
+      : `${effectiveDurSec.toFixed(1)}s ${vo > 0 ? "VO" : "scene"} → 1 × ${perClipSec.toFixed(1)}s clip`,
+  };
+}
+
+async function measureAudioDataUrlDurationSec(dataUrl) {
+  if (!dataUrl) return 0;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (AudioCtx) {
+    let ctx;
+    try {
+      ctx = new AudioCtx();
+      const buf = await (await fetch(dataUrl)).arrayBuffer();
+      const decoded = await ctx.decodeAudioData(buf);
+      if (Number.isFinite(decoded?.duration) && decoded.duration > 0) {
+        return Number(decoded.duration.toFixed(2));
+      }
+    } catch {
+      // fall through to <audio> metadata probe
+    } finally {
+      if (ctx) {
+        try { await ctx.close(); } catch {}
+      }
+    }
+  }
+  return new Promise(resolve => {
+    const audio = document.createElement("audio");
+    audio.preload = "metadata";
+    const timer = window.setTimeout(() => resolve(0), 6000);
+    audio.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const d = Number.isFinite(audio.duration) && audio.duration > 0 ? Number(audio.duration.toFixed(2)) : 0;
+      audio.removeAttribute("src");
+      resolve(d);
+    };
+    audio.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(0);
+    };
+    audio.src = dataUrl;
+  });
+}
+
+async function generateOutroCtaPngBlob(width, height, ctaText = "Like • Comment • Subscribe • Follow") {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  const isVertical = height > width;
+  const safeMarginX = Math.round(width * (isVertical ? 0.08 : 0.12));
+  const barW = Math.max(220, width - safeMarginX * 2);
+  const barH = Math.max(56, Math.min(116, Math.round(height * (isVertical ? 0.075 : 0.115))));
+  const x0 = Math.round((width - barW) / 2);
+  const bottomSafe = Math.round(height * (isVertical ? 0.11 : 0.08));
+  const y0 = height - bottomSafe - barH;
+  const r = Math.round(barH / 2);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x0 + r, y0);
+  ctx.lineTo(x0 + barW - r, y0);
+  ctx.quadraticCurveTo(x0 + barW, y0, x0 + barW, y0 + r);
+  ctx.lineTo(x0 + barW, y0 + barH - r);
+  ctx.quadraticCurveTo(x0 + barW, y0 + barH, x0 + barW - r, y0 + barH);
+  ctx.lineTo(x0 + r, y0 + barH);
+  ctx.quadraticCurveTo(x0, y0 + barH, x0, y0 + barH - r);
+  ctx.lineTo(x0, y0 + r);
+  ctx.quadraticCurveTo(x0, y0, x0 + r, y0);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(14, 12, 10, 0.86)";
+  ctx.fill();
+  ctx.lineWidth = Math.max(2, Math.round(barH * 0.04));
+  ctx.strokeStyle = "rgba(216, 180, 110, 0.96)";
+  ctx.stroke();
+
+  const label = String(ctaText || "Like • Comment • Subscribe • Follow").trim().slice(0, 64);
+  let fontSize = Math.max(15, Math.round(barH * (isVertical ? 0.30 : 0.36)));
+  ctx.font = `600 ${fontSize}px sans-serif`;
+  while (fontSize > 12 && ctx.measureText(label).width > barW - 32) {
+    fontSize -= 2;
+    ctx.font = `600 ${fontSize}px sans-serif`;
+  }
+  ctx.fillStyle = "#f6e0a8";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, width / 2, y0 + barH / 2);
+  ctx.restore();
+
+  return new Promise(resolve => canvas.toBlob(blob => resolve(blob), "image/png"));
+}
 
 function formatRelativeUsageTime(isoString) {
   if (!isoString) return "Never";
@@ -348,6 +460,10 @@ function App() {
   const [mp4Busy, setMp4Busy] = useState(false);
   const [mp4Progress, setMp4Progress] = useState(0);
   const [mp4Status, setMp4Status] = useState("");
+  const [buildFullStoryBusy, setBuildFullStoryBusy] = useState(false);
+  const [autoTransition, setAutoTransition] = useState("fade");
+  const [outroCtaEnabled, setOutroCtaEnabled] = useState(true);
+  const [outroCtaText, setOutroCtaText] = useState("Like • Comment • Subscribe • Follow");
   const [voiceoverUrl, setVoiceoverUrl] = useState("");
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceError, setVoiceError] = useState("");
@@ -965,18 +1081,20 @@ function App() {
     if (!scene?.visual_prompt || sceneEnhanceBusy) return;
     const key = String(scene.scene_number);
     
-    // Fix 1: Check local prompt cache first
-    if (!skipEnhance) {
-      const cached = getEnhancedPromptFromCache(
-        scene.visual_prompt,
-        scene.style_preset || defaultSceneStyle,
-        selectedProject?.format === "reel" ? "9:16" : "16:9",
-        selectedProject?.language || "Hindi"
-      );
-      if (cached) {
-        updateSceneField(scene.scene_number, "visual_prompt", cached);
-        return;
-      }
+    // Fix 1: Always read local prompt cache first; when skipEnhance is ON, never hit the API on a cache miss
+    const cached = getEnhancedPromptFromCache(
+      scene.visual_prompt,
+      scene.style_preset || defaultSceneStyle,
+      selectedProject?.format === "reel" ? "9:16" : "16:9",
+      selectedProject?.language || "Hindi"
+    );
+    if (cached) {
+      updateSceneField(scene.scene_number, "visual_prompt", cached);
+      return;
+    }
+    if (skipEnhance) {
+      setImageError("Skip Enhance is ON and no cached prompt was found — API enhancement call skipped to save quota.");
+      return;
     }
     
     setSceneEnhanceBusy(key);
@@ -1089,6 +1207,10 @@ function App() {
     ]
       .filter(Boolean)
       .join(", ");
+    if (!isPhotorealisticStyle(defaultSceneStyle)) {
+      const styleLabel = (IMAGE_STYLE_PRESETS.find(p => p.id === defaultSceneStyle) || {}).label || defaultSceneStyle;
+      return `Single-frame full-body character reference sheet in ${styleLabel} style for ${character.display_name}, standing naturally and facing camera, entire figure visible, expressive face clearly drawn. ${canonicalLock ? `${canonicalLock} ` : ""}Identity bible: ${identity.slice(0, 620)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Clean cohesive ink/color/brush style matching ${styleLabel}, consistent proportions, five-fingered hands, uncluttered matching backdrop. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}. ` : ""}No photorealistic live-action photo, no 3D render, no collage, no multiple views, no text, no watermark.`;
+    }
     return `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. ${canonicalLock ? `${canonicalLock} ` : ""}Identity bible: ${identity.slice(0, 620)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Photographed on a real cinematic set with a fitting atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}. ` : ""}Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
   }
 
@@ -1250,7 +1372,7 @@ function App() {
 
   function computeAutoClipPlanPreview(mode = storyProductionMode, durationSec = storyTargetDuration, scenesVal = storySceneCount) {
     const isDoc = mode === "documentary";
-    const dur = Math.max(20, Number(durationSec) || (isDoc ? 240 : 45));
+    const dur = Math.max(20, Math.min(MAX_STORY_DURATION_SEC, Number(durationSec) || (isDoc ? 240 : 45)));
     const aspect = isDoc ? "16:9 Landscape" : "9:16 Vertical";
     const dims = isDoc ? "1920×1080" : "1080×1920";
     let clips;
@@ -1298,7 +1420,7 @@ function App() {
           production_mode: storyProductionMode,
           scenes: storySceneCount === "auto" ? "auto" : Number(storySceneCount),
           scene_count: storySceneCount === "auto" ? "auto" : Number(storySceneCount),
-          target_duration_seconds: Number(storyTargetDuration) || (preview.isDoc ? 240 : 45),
+          target_duration_seconds: Math.max(20, Math.min(MAX_STORY_DURATION_SEC, Number(storyTargetDuration) || (preview.isDoc ? 240 : 45))),
           story_driven: preview.isDoc || Number(storyTargetDuration) >= 90 || storySceneCount === "auto",
           visual_style: storyVisualStyle,
           voice_preset: storyVoicePreset,
@@ -1365,8 +1487,18 @@ function App() {
       const data = await safeParseJson(response);
       if (!response.ok) throw new Error(data.detail || "Scene Hindi audio generation failed.");
       const dataUrl = `data:${data.mime_type || "audio/wav"};base64,${data.audio_data}`;
-      const meta = { provider: data.provider, model: data.model, voice: data.voice, mimeType: data.mime_type || "audio/wav" };
+      const voiceOverDurationSec = await measureAudioDataUrlDurationSec(dataUrl);
+      const meta = {
+        provider: data.provider,
+        model: data.model,
+        voice: data.voice,
+        mimeType: data.mime_type || "audio/wav",
+        voiceOverDurationSec: voiceOverDurationSec > 0 ? voiceOverDurationSec : null,
+      };
       setSceneAudios(curr => ({ ...curr, [key]: { dataUrl, metadata: meta } }));
+      if (voiceOverDurationSec > 0) {
+        updateSceneField(scene.scene_number, "vo_duration_sec", voiceOverDurationSec);
+      }
       try { await saveSceneAudio(proj.id, key, dataUrl, meta); } catch { /* ignore storage quota */ }
       if (driveStatus?.connected) loadDriveStatusAndAssets();
       return dataUrl;
@@ -1439,25 +1571,50 @@ function App() {
     setAnimationStatusText("Queueing ZeroGPU animation job...");
     setAnimationError("");
     try {
-      const requestedDur = Math.max(2.0, Math.min(6.0, Number(scene.anim_duration_seconds) || 4.0));
-      const data = await submitAndPollAnimationJob(
-        `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
-        {
-          image_data: imgSrc,
-          motion_prompt: `${motion}. Natural breathing, wind-flowing hair and garments, drifting atmospheric particles and subtle facial life with smooth parallax motion.`,
-          aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
-          camera_motion: scene.camera_motion || "dolly_push_in",
-          video_engine: projectVideoEngine,
-          duration_seconds: requestedDur,
-          fps: Number(scene.anim_fps) || 24,
-          motion_strength: Number(scene.motion_strength) || 0.65,
-          seed: 42
-        },
-        API,
-        jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Animating...")
-      );
+      const voDurSec = Number(scene.vo_duration_sec || sceneAudios[sceneNumber]?.metadata?.voiceOverDurationSec || 0);
+      const fallbackDur = Math.max(2.0, Math.min(6.0, Number(scene.anim_duration_seconds) || 4.0));
+      const splitPlan = voDurSec > 6.0 ? computeVoSubClipPlan(voDurSec, fallbackDur, 6.0) : null;
+      const requestedDur = splitPlan ? splitPlan.perClipSec : fallbackDur;
+      const basePayload = {
+        image_data: imgSrc,
+        motion_prompt: `${motion}. Natural breathing, wind-flowing hair and garments, drifting atmospheric particles and subtle facial life with smooth parallax motion.`,
+        aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
+        camera_motion: scene.camera_motion || "dolly_push_in",
+        video_engine: projectVideoEngine,
+        duration_seconds: requestedDur,
+        fps: Number(scene.anim_fps) || 24,
+        motion_strength: Number(scene.motion_strength) || 0.65,
+        seed: 42
+      };
+      const data = splitPlan
+        ? await submitAndPollChainedAnimationJob(
+            `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
+            basePayload,
+            API,
+            splitPlan.clipDurations,
+            jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Chaining sub-clips...")
+          )
+        : await submitAndPollAnimationJob(
+            `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
+            basePayload,
+            API,
+            jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Animating...")
+          );
       const videoUrl = data.videoDataUrl || (data.video_data ? `data:${data.mime_type || "video/mp4"};base64,${data.video_data}` : "");
-      const record = { dataUrl: videoUrl, metadata: { provider: data.provider, model: data.model, duration_seconds: data.duration_seconds, fps: data.fps, resolution_note: data.resolution_note } };
+      const record = {
+        dataUrl: videoUrl,
+        metadata: {
+          provider: data.provider,
+          model: data.model,
+          duration_seconds: data.duration_seconds,
+          fps: data.fps,
+          resolution_note: data.resolution_note,
+          auto_split: Boolean(data.auto_split),
+          sub_clip_count: data.sub_clip_count || 1,
+          sub_clip_durations: data.sub_clip_durations || [Number(data.duration_seconds) || requestedDur],
+          sub_clips: Array.isArray(data.sub_clips) ? data.sub_clips : undefined,
+        },
+      };
       if (data.videoBlobUrl && data.videoBlobUrl.startsWith("blob:")) {
         try { URL.revokeObjectURL(data.videoBlobUrl); } catch {}
       }
@@ -1749,27 +1906,38 @@ function App() {
             el.src = sceneImages[key];
           });
         }
-        let video = null;
-        if (animatedClips[key]?.dataUrl) {
-          video = await new Promise(resolve => {
-            const vid = document.createElement("video");
-            vid.muted = true;
-            vid.playsInline = true;
-            vid.loop = true;
-            vid.preload = "auto";
-            let settled = false;
-            const done = result => {
-              if (!settled) { settled = true; resolve(result); }
-            };
-            vid.onloadeddata = () => done(vid);
-            vid.onerror = () => done(null);
-            window.setTimeout(() => done(vid.readyState >= 2 ? vid : null), 5000);
-            vid.src = animatedClips[key].dataUrl;
-            vid.load();
-          });
-          if (video) videoElementsToCleanup.push(video);
+        const clipRec = animatedClips[key];
+        const rawSubUrls = Array.isArray(clipRec?.metadata?.sub_clips) && clipRec.metadata.sub_clips.length > 1
+          ? clipRec.metadata.sub_clips.map(sc => sc?.dataUrl).filter(Boolean)
+          : clipRec?.dataUrl
+            ? [clipRec.dataUrl]
+            : [];
+        const loadVid = (src, shouldLoop) => new Promise(resolve => {
+          const vid = document.createElement("video");
+          vid.muted = true;
+          vid.playsInline = true;
+          vid.loop = shouldLoop;
+          vid.preload = "auto";
+          let settled = false;
+          const done = result => {
+            if (!settled) { settled = true; resolve(result); }
+          };
+          vid.onloadeddata = () => done(vid);
+          vid.onerror = () => done(null);
+          window.setTimeout(() => done(vid.readyState >= 2 ? vid : null), 5000);
+          vid.src = src;
+          vid.load();
+        });
+        const subVideos = [];
+        for (const u of rawSubUrls) {
+          const v = await loadVid(u, false);
+          if (v) {
+            subVideos.push(v);
+            videoElementsToCleanup.push(v);
+          }
         }
-        return { scene, img, video };
+        const video = subVideos[0] || null;
+        return { scene, img, video, subVideos, activeSubIdx: 0 };
       }));
       const mimeType = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(type => MediaRecorder.isTypeSupported(type));
       if (!mimeType) throw new Error("This browser has no supported WebM video encoder.");
@@ -1880,28 +2048,29 @@ function App() {
         }
       }
 
-      const CROSSFADE_MS = 380;
+      const CROSSFADE_MS = autoTransition === "none" ? 0 : 400;
       const AUDIO_LEAD_IN_SEC = 0.22;
       const AUDIO_TAIL_PAD_MS = 480;
       const sceneAudioSources = [];
       let prestartedVideoEntry = null;
 
-      const drawEntryVisual = (targetEntry, targetT, alpha = 1) => {
+      const drawEntryVisual = (targetEntry, targetT, alpha = 1, offsetX = 0) => {
         if (!targetEntry || alpha <= 0) return;
         ctx.save();
         ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-        if (targetEntry.video && targetEntry.video.readyState >= 2 && targetEntry.video.videoWidth > 0) {
-          const vw = targetEntry.video.videoWidth;
-          const vh = targetEntry.video.videoHeight;
+        const activeVid = (targetEntry.subVideos && targetEntry.subVideos[targetEntry.activeSubIdx || 0]) || targetEntry.video;
+        if (activeVid && activeVid.readyState >= 2 && activeVid.videoWidth > 0) {
+          const vw = activeVid.videoWidth;
+          const vh = activeVid.videoHeight;
           const vScale = Math.max(width / vw, height / vh);
           const dw = vw * vScale;
           const dh = vh * vScale;
-          ctx.drawImage(targetEntry.video, (width - dw) / 2, (height - dh) / 2, dw, dh);
+          ctx.drawImage(activeVid, (width - dw) / 2 + offsetX, (height - dh) / 2, dw, dh);
         } else if (targetEntry.img) {
           const img = targetEntry.img;
           const scale = Math.max(width / img.width, height / img.height) * (1.02 + 0.08 * targetT);
           const dw = img.width * scale, dh = img.height * scale;
-          ctx.drawImage(img, (width - dw) / 2 - (targetT - 0.5) * 24, (height - dh) / 2, dw, dh);
+          ctx.drawImage(img, (width - dw) / 2 - (targetT - 0.5) * 24 + offsetX, (height - dh) / 2, dw, dh);
         }
         ctx.restore();
       };
@@ -1935,6 +2104,7 @@ function App() {
             ? (entry.scene.has_lip_sync ? "dialogue" : "narration")
             : captionStyle;
 
+          entry.activeSubIdx = 0;
           if (entry.video) {
             if (prestartedVideoEntry !== entry) {
               entry.video.currentTime = 0;
@@ -1948,10 +2118,25 @@ function App() {
             const elapsedMs = performance.now() - start;
             const remainingMs = Math.max(0, sceneMs - elapsedMs);
             const t = Math.min(1, elapsedMs / sceneMs);
-            const inCrossfade = Boolean(nextEntry) && remainingMs <= CROSSFADE_MS;
+            // Advance seamlessly across chained VO sub-clips instead of looping a single clip
+            if (entry.subVideos && entry.subVideos.length > 1) {
+              const targetIdx = Math.min(entry.subVideos.length - 1, Math.floor(t * entry.subVideos.length));
+              if (targetIdx !== entry.activeSubIdx) {
+                const prevVid = entry.subVideos[entry.activeSubIdx];
+                if (prevVid) prevVid.pause();
+                entry.activeSubIdx = targetIdx;
+                const nextSub = entry.subVideos[targetIdx];
+                if (nextSub) {
+                  nextSub.currentTime = 0;
+                  nextSub.play().catch(() => {});
+                }
+              }
+            }
+            const inCrossfade = CROSSFADE_MS > 0 && Boolean(nextEntry) && remainingMs <= CROSSFADE_MS;
 
             if (inCrossfade && nextEntry.video && prestartedVideoEntry !== nextEntry) {
               prestartedVideoEntry = nextEntry;
+              nextEntry.activeSubIdx = 0;
               nextEntry.video.currentTime = 0;
               nextEntry.video.play().catch(() => {});
             }
@@ -1959,8 +2144,13 @@ function App() {
             ctx.fillStyle = "#080707"; ctx.fillRect(0, 0, width, height);
             if (inCrossfade) {
               const fadeProgress = Math.max(0, Math.min(1, 1 - remainingMs / CROSSFADE_MS));
-              drawEntryVisual(nextEntry, fadeProgress * 0.04, 1);
-              drawEntryVisual(entry, t, 1 - fadeProgress);
+              if (autoTransition === "smoothleft") {
+                drawEntryVisual(entry, t, 1, -width * fadeProgress);
+                drawEntryVisual(nextEntry, fadeProgress * 0.04, 1, width * (1 - fadeProgress));
+              } else {
+                drawEntryVisual(nextEntry, fadeProgress * 0.04, autoTransition === "dissolve" ? fadeProgress : 1);
+                drawEntryVisual(entry, t, 1 - fadeProgress);
+              }
             } else {
               const openingAlpha = index === 0 && elapsedMs < 180 ? Math.max(0, Math.min(1, elapsedMs / 180)) : 1;
               drawEntryVisual(entry, t, openingAlpha);
@@ -1993,7 +2183,9 @@ function App() {
             if (Math.round(t * 100) % 10 === 0) setRenderProgress(Math.round(((index + t) / loaded.length) * 100));
             await new Promise(resolve => requestAnimationFrame(resolve));
           }
-          if (entry.video) {
+          if (entry.subVideos?.length) {
+            entry.subVideos.forEach(sv => { try { sv.pause(); } catch {} });
+          } else if (entry.video) {
             entry.video.pause();
           }
         }
@@ -2016,7 +2208,8 @@ function App() {
         title: `${selectedProject.title} WebM Draft`,
       });
       setRenderProgress(100);
-    } catch (error) { setRenderError(error.message || "Could not render the video draft."); }
+      return blob;
+    } catch (error) { setRenderError(error.message || "Could not render the video draft."); return null; }
     finally {
       videoElementsToCleanup.forEach(vid => { try { vid.pause(); vid.removeAttribute("src"); } catch { /* ignore */ } });
       if (stream) stream.getTracks().forEach(track => track.stop());
@@ -2024,11 +2217,177 @@ function App() {
     }
   }
 
-  async function convertDraftToMp4() {
-    if (!webmBlob) { setRenderError("Render a cinematic WebM draft first."); return; }
+  function estimateTotalStorySeconds() {
+    const scenes = selectedPlan?.scenes || [];
+    return scenes.reduce((sum, sc) => {
+      const k = String(sc.scene_number);
+      const voDur = Number(sc.vo_duration_sec || sceneAudios[k]?.metadata?.voiceOverDurationSec || 0);
+      const clipDur = Number(animatedClips[k]?.metadata?.duration_seconds || 0);
+      const planned = Number(sc.duration_sec || sc.duration_seconds || 5);
+      return sum + Math.max(voDur, clipDur, planned, 2);
+    }, 0);
+  }
+
+  async function buildStoryExportManifest() {
+    const isReel = selectedProject?.format === "reel";
+    const width = isReel ? 720 : 1280;
+    const height = isReel ? 1280 : 720;
+    const scenes = selectedPlan?.scenes || [];
+    const clips = [];
+    for (const sc of scenes) {
+      const k = String(sc.scene_number);
+      const rec = animatedClips[k];
+      const voRec = sceneAudios[k];
+      const voDur = Number(sc.vo_duration_sec || voRec?.metadata?.voiceOverDurationSec || 0);
+      const fallbackDur = Number(sc.duration_sec || sc.duration_seconds || 5);
+      const totalDur = Math.max(2, voDur || Number(rec?.metadata?.duration_seconds) || fallbackDur);
+      const subClips = Array.isArray(rec?.metadata?.sub_clips) && rec.metadata.sub_clips.length ? rec.metadata.sub_clips : null;
+
+      if (subClips) {
+        for (let i = 0; i < subClips.length; i += 1) {
+          const sub = subClips[i];
+          clips.push({
+            scene_number: sc.scene_number,
+            sub_clip_index: i,
+            duration_sec: Math.max(2, Number(sub.duration_seconds) || totalDur / subClips.length),
+            video_data: sub.dataUrl?.startsWith("data:") ? sub.dataUrl : undefined,
+            video_url: sub.dataUrl?.startsWith("http") ? sub.dataUrl : undefined,
+            audio_data: i === 0 && voRec?.dataUrl?.startsWith("data:") ? voRec.dataUrl : undefined,
+            audio_url: i === 0 && voRec?.dataUrl?.startsWith("http") ? voRec.dataUrl : undefined,
+          });
+        }
+      } else if (rec?.dataUrl || sceneImages[k]) {
+        clips.push({
+          scene_number: sc.scene_number,
+          sub_clip_index: 0,
+          duration_sec: totalDur,
+          video_data: rec?.dataUrl?.startsWith("data:") ? rec.dataUrl : undefined,
+          video_url: rec?.dataUrl?.startsWith("http") ? rec.dataUrl : undefined,
+          image_data: !rec?.dataUrl && sceneImages[k]?.startsWith("data:") ? sceneImages[k] : undefined,
+          audio_data: voRec?.dataUrl?.startsWith("data:") ? voRec.dataUrl : undefined,
+          audio_url: voRec?.dataUrl?.startsWith("http") ? voRec.dataUrl : undefined,
+        });
+      }
+    }
+
+    let stickerB64 = "";
+    if (outroCtaEnabled) {
+      const pngBlob = await generateOutroCtaPngBlob(width, height, outroCtaText);
+      if (pngBlob) {
+        stickerB64 = await new Promise(resolve => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => resolve("");
+          reader.readAsDataURL(pngBlob);
+        });
+      }
+    }
+
+    return {
+      project_id: selectedProject?.id,
+      title: selectedPlan?.title || selectedProject?.title || "Sanatan Story",
+      output_filename: buildDescriptiveFileName({
+        prefix: "FullStory",
+        title: selectedProject?.title || "SanatanStory",
+        fallback: "FullStory",
+        ext: "mp4",
+      }),
+      width,
+      height,
+      fps: 24,
+      transition: {
+        type: autoTransition || "fade",
+        duration_sec: autoTransition === "none" ? 0 : 0.4,
+      },
+      outro_cta: {
+        enabled: Boolean(outroCtaEnabled),
+        duration_sec: 4.5,
+        text: outroCtaText,
+        ...(stickerB64 ? { sticker_png_base64: stickerB64 } : {}),
+      },
+      clips,
+    };
+  }
+
+  async function buildFullStoryMp4() {
+    if (!selectedProject || !selectedPlan?.scenes?.length || buildFullStoryBusy || renderBusy || mp4Busy) return;
+    const totalEstSec = Math.min(MAX_STORY_DURATION_SEC, estimateTotalStorySeconds());
+    setBuildFullStoryBusy(true);
+    setRenderError("");
+    setMp4Progress(2);
+
+    try {
+      if (totalEstSec <= CLIENT_WASM_MAX_SECONDS) {
+        setMp4Status(`Short story (~${Math.round(totalEstSec)}s ≤ ${CLIENT_WASM_MAX_SECONDS}s): Rendering + exporting via tablet-safe FFmpeg WASM…`);
+        const renderedBlob = await renderCinematicDraft();
+        if (renderedBlob) {
+          await convertDraftToMp4(renderedBlob, totalEstSec);
+        }
+        return;
+      }
+
+      // >45s (up to 300s / 5 min): manifest-based FFmpeg stitch pipeline (backend or GitHub Action)
+      setMp4Status(`Full story (~${Math.round(totalEstSec)}s > ${CLIENT_WASM_MAX_SECONDS}s): Building FFmpeg stitch manifest (bypassing tablet WASM limit)…`);
+      setMp4Progress(15);
+      const manifest = await buildStoryExportManifest();
+      if (!manifest.clips.length) {
+        throw new Error("Generate at least one scene image or video clip before exporting.");
+      }
+
+      setMp4Status("Sending manifest to Python + FFmpeg stitch service…");
+      setMp4Progress(35);
+      try {
+        const resp = await studioFetch(`${API}/api/studio/export/stitch-manifest`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: createRequestTimeoutSignal(300_000),
+          body: JSON.stringify(manifest),
+        });
+        if (resp.ok) {
+          const mp4Blob = await resp.blob();
+          await exportMediaFile({
+            blob: mp4Blob,
+            fileName: manifest.output_filename,
+            title: `${selectedProject.title} Full Story MP4`,
+          });
+          setMp4Progress(100);
+          setMp4Status("Full Story MP4 exported via FFmpeg backend!");
+          return;
+        }
+        if (![404, 405, 422, 501].includes(resp.status)) {
+          const errData = await resp.json().catch(() => ({}));
+          throw new Error(errData.detail || `Backend stitch HTTP ${resp.status}`);
+        }
+      } catch (backendErr) {
+        console.warn("Backend stitch unavailable, exporting manifest for GitHub Actions:", backendErr);
+      }
+
+      // Worker has no FFmpeg runtime: download manifest JSON for GitHub Actions story-stitch-mp4.yml
+      const manifestBlob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
+      const manifestName = manifest.output_filename.replace(/\.mp4$/i, ".manifest.json");
+      await exportMediaFile({ blob: manifestBlob, fileName: manifestName, title: "Story Stitch Manifest JSON" });
+      setMp4Progress(100);
+      setMp4Status(`Exported ${manifestName} — run GitHub Action "Stitch Full Story MP4" (or Python backend /api/studio/export/stitch-manifest) to render the final H.264 MP4.`);
+    } catch (err) {
+      setRenderError(err.message || "Full Story MP4 build failed.");
+      setMp4Status("Build stopped.");
+    } finally {
+      setBuildFullStoryBusy(false);
+    }
+  }
+
+  async function convertDraftToMp4(blobOverride = null, durationOverride = null) {
+    const sourceBlob = blobOverride instanceof Blob ? blobOverride : webmBlob;
+    if (!sourceBlob) { setRenderError("Render a cinematic WebM draft first."); return; }
+    const estDurationSec = Number(durationOverride || estimateTotalStorySeconds() || 0);
+    if (estDurationSec > CLIENT_WASM_MAX_SECONDS) {
+      setRenderError(`In-browser FFmpeg WASM is guarded to ≤ ${CLIENT_WASM_MAX_SECONDS}s on 8GB Android tablets. Use "Build Full Story MP4" for manifest-based backend / GitHub Actions FFmpeg stitching (up to 300s).`);
+      return;
+    }
     setMp4Busy(true); setMp4Progress(1); setMp4Status("Starting MP4 converter…"); setRenderError("");
     let ffmpeg;
     const engineUrls = [];
+    const tempFilesToClean = [];
     try {
       setMp4Status("Preparing converter modules…");
       const [{ FFmpeg }, { fetchFile }] = await Promise.all([import("@ffmpeg/ffmpeg"), import("@ffmpeg/util")]);
@@ -2064,12 +2423,34 @@ function App() {
       await ffmpeg.load({ coreURL, wasmURL });
       setMp4Progress(25);
       setMp4Status("Preparing your video…");
-      await ffmpeg.writeFile("sanatan-input.webm", await fetchFile(webmBlob));
+      await ffmpeg.writeFile("sanatan-input.webm", await fetchFile(sourceBlob));
+      tempFilesToClean.push("sanatan-input.webm");
+
+      const execArgs = ["-i", "sanatan-input.webm"];
+      if (outroCtaEnabled && estDurationSec >= 5) {
+        const isReel = selectedProject?.format === "reel";
+        const ctaBlob = await generateOutroCtaPngBlob(isReel ? 720 : 1280, isReel ? 1280 : 720, outroCtaText);
+        if (ctaBlob) {
+          await ffmpeg.writeFile("outro-cta.png", await fetchFile(ctaBlob));
+          tempFilesToClean.push("outro-cta.png");
+          const ctaStart = Math.max(0, estDurationSec - 4.5).toFixed(2);
+          execArgs.push(
+            "-loop", "1", "-i", "outro-cta.png",
+            "-filter_complex", `[1:v]format=rgba,fade=t=in:st=${ctaStart}:d=0.6:alpha=1[cta];[0:v][cta]overlay=0:0:enable='between(t,${ctaStart},${estDurationSec.toFixed(2)})':shortest=1[vout]`,
+            "-map", "[vout]", "-map", "0:a?"
+          );
+        }
+      }
       setMp4Status("Encoding MP4…");
-      await ffmpeg.exec(["-i", "sanatan-input.webm", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "sanatan-output.mp4"]);
+      execArgs.push("-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "sanatan-output.mp4");
+      tempFilesToClean.push("sanatan-output.mp4");
+      await ffmpeg.exec(execArgs);
       setMp4Status("Preparing download…");
       const output = await ffmpeg.readFile("sanatan-output.mp4");
       const mp4 = new Blob([output.buffer], { type: "video/mp4" });
+      try { await ffmpeg.deleteFile("sanatan-input.webm"); } catch {}
+      try { await ffmpeg.deleteFile("outro-cta.png"); } catch {}
+      try { await ffmpeg.deleteFile("sanatan-output.mp4"); } catch {}
       const mp4FileName = buildDescriptiveFileName({
         prefix: "Project",
         title: selectedProject.title,
@@ -2139,8 +2520,11 @@ function App() {
         setRenderError("MP4 conversion failed: " + (error.message || "browser memory or codec limitation") + ". On phone/tablet, try a shorter draft or use desktop Chrome.");
       }
     } finally {
-      // Fix 5: Safe cleanup - terminate FFmpeg and revoke all blob URLs
+      // Fix 5: Safe cleanup - delete WASM FS files, terminate FFmpeg, and revoke all blob URLs
       if (ffmpeg) {
+        for (const fname of tempFilesToClean) {
+          try { await ffmpeg.deleteFile(fname); } catch {}
+        }
         try {
           ffmpeg.terminate();
         } catch (termErr) {
@@ -2245,9 +2629,7 @@ function App() {
             { value: 120, label: "2 min (120s)" },
             { value: 180, label: "3 min (180s)" },
             { value: 240, label: "4 min (240s)" },
-            { value: 300, label: "5 min (300s)" },
-            { value: 480, label: "8 min (480s)" },
-            { value: 600, label: "10 min (600s)" },
+            { value: 300, label: "5 min (300s max)" },
           ]
         : [
             { value: 30, label: "30 seconds" },
@@ -2255,8 +2637,9 @@ function App() {
             { value: 60, label: "60 seconds" },
             { value: 90, label: "90 seconds (Story-Driven)" },
             { value: 120, label: "120 seconds (2 min Story)" },
-            { value: 150, label: "150 seconds (2.5 min Story)" },
-            { value: 180, label: "180 seconds (3 min Full Story)" },
+            { value: 180, label: "180 seconds (3 min Story)" },
+            { value: 240, label: "240 seconds (4 min Story)" },
+            { value: 300, label: "300 seconds (5 min max)" },
           ];
 
     return (
@@ -2677,7 +3060,7 @@ function App() {
 
               <div className="two-fields">
                 <div><label className="field-label">LANGUAGE</label><select className="text-input" value={form.language} onChange={e => setForm({...form,language:e.target.value})}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
-                <div><label className="field-label">DURATION</label><select className="text-input" value={form.duration} onChange={e => setForm({...form,duration:e.target.value})}><option value="30">30 seconds</option><option value="60">60 seconds</option><option value="180">3 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="900">15 minutes</option></select></div>
+                <div><label className="field-label">DURATION</label><select className="text-input" value={form.duration} onChange={e => setForm({...form,duration:e.target.value})}><option value="30">30 seconds</option><option value="60">60 seconds</option><option value="120">2 minutes</option><option value="180">3 minutes</option><option value="240">4 minutes</option><option value="300">5 minutes (max)</option></select></div>
               </div>
               <label className="field-label">VISUAL DIRECTION</label>
               <select className="text-input" value={form.style} onChange={e => setForm({...form,style:e.target.value})}>
@@ -2884,9 +3267,47 @@ function App() {
               </button>
               <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || allScenesBatchBusy || !!imageBusy || characterSheetBusy || imageServiceConfigured === false}>{batchBusy || characterSheetBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy || characterSheetBusy ? "Building character sheets & scenes…" : "Generate character sheets + all scenes"}</button>
               {imageServiceConfigured === false && <span className="service-warning">Configure NVIDIA, Gemini, or Cloudflare credentials in Render to enable image generation.</span>}
-              <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || (!Object.keys(sceneImages).length && !Object.keys(animatedClips).length)}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
-              <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
-              {(mp4Busy || mp4Status) && <div className="mp4-progress-panel" role="status" aria-live="polite"><div className="mp4-progress-copy"><span>{mp4Status}</span><strong>{mp4Progress}%</strong></div><div className="mp4-progress-track"><div className="mp4-progress-fill" style={{width: mp4Progress + "%"}}/></div></div>}
+              <label className="vs-inline-select">
+                <span>Auto Transition</span>
+                <select value={autoTransition} onChange={e => setAutoTransition(e.target.value)}>
+                  <option value="fade">Smooth Crossfade (0.4s)</option>
+                  <option value="dissolve">Dissolve (0.4s)</option>
+                  <option value="smoothleft">Smooth Slide Left (0.4s)</option>
+                  <option value="none">Hard Cut (None)</option>
+                </select>
+              </label>
+              <label className="vs-inline-select watermark-toggle-label">
+                <input
+                  type="checkbox"
+                  checked={outroCtaEnabled}
+                  onChange={e => setOutroCtaEnabled(e.target.checked)}
+                />
+                <span>Outro CTA Sticker (4.5s)</span>
+                {outroCtaEnabled && (
+                  <input
+                    className="watermark-inline-input"
+                    value={outroCtaText}
+                    onChange={e => setOutroCtaText(e.target.value)}
+                    placeholder="Like • Comment • Subscribe • Follow"
+                    maxLength={64}
+                  />
+                )}
+              </label>
+              <button
+                className="primary-btn"
+                type="button"
+                onClick={buildFullStoryMp4}
+                disabled={buildFullStoryBusy || renderBusy || mp4Busy || (!Object.keys(sceneImages).length && !Object.keys(animatedClips).length)}
+                title="≤45s uses tablet-safe client FFmpeg WASM; >45s (up to 300s) uses manifest-based Python/GitHub Actions FFmpeg stitch"
+              >
+                {buildFullStoryBusy || renderBusy || mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>}
+                {buildFullStoryBusy || renderBusy || mp4Busy
+                  ? `Building MP4 ${renderBusy ? renderProgress : mp4Progress}%`
+                  : "Build Full Story MP4"}
+              </button>
+              <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || buildFullStoryBusy || (!Object.keys(sceneImages).length && !Object.keys(animatedClips).length)}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
+              <button className="secondary-btn" type="button" onClick={() => convertDraftToMp4()} disabled={mp4Busy || buildFullStoryBusy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
+              {(renderBusy || mp4Busy || buildFullStoryBusy || mp4Status) && <div className="mp4-progress-panel" role="status" aria-live="polite"><div className="mp4-progress-copy"><span>{renderBusy ? `Rendering draft timeline… ${renderProgress}%` : mp4Status}</span><strong>{renderBusy ? renderProgress : mp4Progress}%</strong></div><div className="mp4-progress-track"><div className="mp4-progress-fill" style={{width: (renderBusy ? renderProgress : mp4Progress) + "%"}}/></div></div>}
               {planSavedNote && <span className="draft-status">{planSavedNote}</span>}
               <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
               <button className="secondary-btn" type="button" onClick={() => copyPrompt((selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\n${scene.visual_prompt || ""}`).join("\n\n"), "all")}>
@@ -2930,6 +3351,27 @@ function App() {
                     </div>
                     <div className="scene-card-meta-badges">
                       <span className="scene-timing-meta">{scene.duration_sec || scene.duration_seconds}s · {scene.aspect_ratio || (selectedProject?.format === "reel" ? "9:16" : "16:9")} · {scene.has_lip_sync ? "LIP-SYNC" : "I2V MOTION"}</span>
+                      {(() => {
+                        const voDurVal = Number(scene.vo_duration_sec || sceneAud?.metadata?.voiceOverDurationSec || 0);
+                        const splitInfo = computeVoSubClipPlan(voDurVal, scene.duration_sec || scene.duration_seconds || 5, 6.0);
+                        const existingClipDur = Number(clip?.metadata?.duration_seconds || 0);
+                        const hasMismatch = voDurVal > 0 && existingClipDur > 0 && existingClipDur + 0.6 < voDurVal;
+                        if (!splitInfo.isSplit && !hasMismatch && voDurVal <= 0) return null;
+                        return (
+                          <span
+                            className="scene-asset-pill"
+                            style={{
+                              borderColor: hasMismatch ? "#a84a2d" : "#7a6133",
+                              background: hasMismatch ? "#2b1510" : "#221b11",
+                              color: hasMismatch ? "#ffb199" : "#f0cf88",
+                            }}
+                          >
+                            {hasMismatch
+                              ? `Mismatch: ${voDurVal.toFixed(1)}s VO vs ${existingClipDur.toFixed(1)}s clip`
+                              : splitInfo.badgeText}
+                          </span>
+                        );
+                      })()}
                       <div className="scene-asset-badges">
                         <span className={`scene-asset-pill ${sceneImg ? "done" : ""}`}>Image {sceneImg ? "✓" : "—"}</span>
                         <span className={`scene-asset-pill ${sceneAud?.dataUrl ? "done" : ""}`}>Audio {sceneAud?.dataUrl ? "✓" : "—"}</span>
@@ -3207,15 +3649,6 @@ function App() {
                 </article>
               );
             })}</div>
-            <div className="plan-block">
-              <div className="storyboard-sfx-header">
-                <div>
-                  <label>PROJECT SOUND EFFECTS TIMELINE</label>
-                  <p>Attach temple bells, conch, flute or ambient soundscapes directly into your rendered MP4 mix.</p>
-                </div>
-              </div>
-              <SoundEffectsPanel effects={soundEffects} onChange={updateSoundEffects} />
-            </div>
             <div className="plan-block">
               <div className="prompt-label-row">
                 <label>THUMBNAIL PROMPT &amp; CANVA PRO DESIGN (1280×720)</label>

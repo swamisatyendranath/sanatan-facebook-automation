@@ -69,12 +69,21 @@ function enforceStudioAccessGuard(request: Request, env: Env, url: URL): Respons
   return null;
 }
 
+function isPhotorealisticStyle(style: string): boolean {
+  const s = String(style || "").trim().toLowerCase();
+  return s === "photorealistic_mythology" || s === "cinematic_documentary" || s.includes("photorealistic") || s.includes("documentary");
+}
+
 function buildGeminiPrompt(project: ProjectRecord): string {
   const language = project.language;
-  const duration = Math.max(20, Math.min(360, Number(project.duration_seconds || 90)));
+  const duration = Math.max(20, Math.min(300, Number(project.duration_seconds || 90)));
   const sceneCount = Math.max(4, Math.min(20, Math.round(duration / 9)));
   const aspect = project.format === "reel" ? "9:16 vertical" : "16:9 horizontal";
   const topicLower = `${project.title} ${project.topic}`.toLowerCase();
+  const useRealismLock = isPhotorealisticStyle(project.style);
+  const styleRequirementBlock = useRealismLock
+    ? `VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Create a single photorealistic live-action film frame, as if photographed on location for a premium Indian mythological feature film. Show believable human performers with natural anatomy (strictly two arms and five fingers per hand), real skin texture, individual hair, physically crafted textiles and metal ornaments, practical sets/locations, motivated natural or practical lighting, real lens depth and restrained film color. No cartoon, anime, illustration, painting, plastic CGI, collage, split panels, lettering or watermark.`
+    : `VISUAL STYLE REQUIREMENT (HIGHEST PRIORITY): Strictly follow the chosen style "${project.style}". Maintain uniform linework/medium, color palette, character proportions, and lighting across every scene (strictly two arms and five fingers per hand unless specified, no text/watermark). Do NOT force live-action photorealism when a 2D storybook, comic, miniature, watercolor, or painted style is selected.`;
 
   let iconographyGuidance = "";
   if (["shiva", "mahadev", "shiv", "शिव", "महादेव", "शंकर", "नीलकंठ"].some((t) => topicLower.includes(t))) {
@@ -89,10 +98,10 @@ Create a complete, viewer-friendly, emotionally engaging devotional/mythological
 PROJECT TITLE: ${project.title}
 TOPIC: ${project.topic}
 LANGUAGE: ${language}
-TARGET DURATION: ${duration} seconds (story-driven pacing up to ~180s for full narrative arcs)
+TARGET DURATION: ${duration} seconds (story-driven pacing up to 300s / 5 min max)
 FORMAT: ${aspect}
 VISUAL STYLE: ${project.style}
-VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Create a single photorealistic live-action film frame, as if photographed on location for a premium Indian mythological feature film. Show believable human performers with natural anatomy (strictly two arms and five fingers per hand), real skin texture, individual hair, physically crafted textiles and metal ornaments, practical sets/locations, motivated natural or practical lighting, real lens depth and restrained film color. No cartoon, anime, illustration, painting, plastic CGI, collage, split panels, lettering or watermark.
+${styleRequirementBlock}
 ICONOGRAPHY ACCURACY IS ESSENTIAL: Follow established Hindu scriptural and widely recognized traditional iconography for the named deity. Never put title text inside the generated image.
 ${iconographyGuidance}
 First construct "story_arc" (setup, escalation_turning_point, climax, resolution, required_characters) so NO required character or plot beat disappears mid-story, then write approximately ${sceneCount} scenes totaling about ${duration} seconds.
@@ -179,7 +188,7 @@ async function handleProjectRoutes(request: Request, env: Env, url: URL): Promis
     const format = body.format === "youtube" ? "youtube" : "reel";
     const language = body.language === "English" || body.language === "Hinglish" ? body.language : "Hindi";
     const style = String(body.style || "Cinematic devotional documentary").slice(0, 120);
-    const duration = Math.max(15, Math.min(3600, Math.round(Number(body.duration_seconds || 60))));
+    const duration = Math.max(15, Math.min(300, Math.round(Number(body.duration_seconds || 60))));
 
     const project: ProjectRecord = {
       id: crypto.randomUUID(),
