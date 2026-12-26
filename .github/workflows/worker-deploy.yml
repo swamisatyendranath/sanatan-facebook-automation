@@ -1,0 +1,65 @@
+name: Deploy Sanatan Studio Worker
+run-name: Deploy Cloudflare Worker from premium-upgrade
+
+on:
+  push:
+    branches:
+      - premium-upgrade
+    paths:
+      - "studio/worker/**"
+      - ".github/workflows/worker-deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "studio-worker"
+  cancel-in-progress: false
+
+jobs:
+  deploy-worker:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: studio/worker
+    steps:
+      - name: Checkout premium-upgrade
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: studio/worker/pnpm-lock.yaml
+
+      - name: Install worker dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck worker
+        run: pnpm run typecheck
+
+      - name: Deploy Cloudflare Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm exec wrangler deploy
+
+      - name: Verify worker health
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if RESP=$(curl -sf --max-time 10 https://sanatan-studio-backend.swamisatyendranath.workers.dev/health); then
+              echo "LIVE: $RESP"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Health check failed after retries"
+          exit 1

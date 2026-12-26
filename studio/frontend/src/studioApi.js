@@ -817,3 +817,352 @@ export async function submitAndPollSeamless10sAnimationJob(endpointUrl, payload,
     }
   }
 }
+
+export function resolve4kTargetDimensions(aspectRatio = "auto", srcWidth = 0, srcHeight = 0) {
+  const raw = String(aspectRatio || "auto").trim();
+  const w = Number(srcWidth) || 0;
+  const h = Number(srcHeight) || 0;
+  let resolvedRatio = raw;
+  if (!resolvedRatio || resolvedRatio === "auto") {
+    if (w > 0 && h > 0) {
+      const r = w / h;
+      if (r < 0.85) resolvedRatio = "9:16";
+      else if (r > 1.15) resolvedRatio = "16:9";
+      else resolvedRatio = "1:1";
+    } else {
+      resolvedRatio = "9:16";
+    }
+  }
+  if (resolvedRatio === "16:9") {
+    return { width: 3840, height: 2160, aspectRatio: "16:9", label: "4K Landscape (3840×2160)" };
+  }
+  if (resolvedRatio === "1:1") {
+    return { width: 2160, height: 2160, aspectRatio: "1:1", label: "4K Square (2160×2160)" };
+  }
+  return { width: 2160, height: 3840, aspectRatio: "9:16", label: "4K Portrait (2160×3840)" };
+}
+
+export async function probeVideoMetadata(videoSource) {
+  if (!videoSource || typeof document === "undefined") {
+    return { width: 0, height: 0, duration: 0 };
+  }
+  let createdBlobUrl = "";
+  const srcUrl = typeof videoSource === "string"
+    ? videoSource
+    : (createdBlobUrl = URL.createObjectURL(videoSource));
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "metadata";
+  if (/^https?:\/\//i.test(srcUrl)) {
+    video.crossOrigin = "anonymous";
+  }
+  try {
+    const meta = await new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("Timed out reading video resolution metadata.")), 15_000);
+      video.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        resolve({
+          width: Number(video.videoWidth) || 0,
+          height: Number(video.videoHeight) || 0,
+          duration: Number.isFinite(video.duration) ? Number(video.duration) : 0,
+        });
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("Could not read source video dimensions."));
+      };
+      video.src = srcUrl;
+    });
+    return meta;
+  } finally {
+    try { video.removeAttribute("src"); video.load(); } catch {}
+    if (createdBlobUrl) {
+      try { URL.revokeObjectURL(createdBlobUrl); } catch {}
+    }
+  }
+}
+
+export async function upscaleVideoTo4k({
+  videoUrl = "",
+  videoBlob = null,
+  aspectRatio = "auto",
+  detailBoost = true,
+  onStatus,
+  apiBaseUrl = STUDIO_API_BASE,
+} = {}) {
+  const cleanApi = String(apiBaseUrl || STUDIO_API_BASE || "").replace(/\/$/, "");
+  const emit = (patch) => {
+    if (onStatus) onStatus(patch);
+  };
+
+  let sourceBlob = videoBlob;
+  if (!sourceBlob && videoUrl) {
+    emit({ phase: "prepare", progress: 4, progress_message: "Reading source video clip…" });
+    const resp = await fetch(videoUrl);
+    if (!resp.ok) {
+      throw new Error(`Could not read source video (HTTP ${resp.status}).`);
+    }
+    sourceBlob = await resp.blob();
+  }
+  if (!sourceBlob || sourceBlob.size <= 0) {
+    throw new Error("Please select or generate a valid video clip before upscaling to 4K.");
+  }
+
+  let sourceMeta = { width: 0, height: 0, duration: 0 };
+  try {
+    sourceMeta = await probeVideoMetadata(sourceBlob);
+  } catch {
+    if (videoUrl) {
+      try {
+        sourceMeta = await probeVideoMetadata(videoUrl);
+      } catch {
+        // continue with default dimensions if metadata probe unavailable
+      }
+    }
+  }
+
+  const target = resolve4kTargetDimensions(aspectRatio, sourceMeta.width, sourceMeta.height);
+  let cloudReason = "";
+
+  // Tier 1: Cloud HF ZeroGPU Video Upscaler via Cloudflare Worker (multi-token pool)
+  if (cleanApi) {
+    emit({
+      phase: "cloud",
+      progress: 8,
+      target,
+      sourceMeta,
+      progress_message: `Checking Cloud 4K ZeroGPU upscaler (${target.label})…`,
+    });
+    try {
+      const canUploadDirectly = sourceBlob.size <= 16 * 1024 * 1024;
+      let upRes;
+      if (canUploadDirectly) {
+        const form = new FormData();
+        form.append("video", sourceBlob, "source-clip.mp4");
+        form.append("aspect_ratio", target.aspectRatio);
+        form.append("source_width", String(sourceMeta.width || 0));
+        form.append("source_height", String(sourceMeta.height || 0));
+        form.append("enhance_sharpness", detailBoost ? "true" : "false");
+        upRes = await studioFetch(`${cleanApi}/api/studio/videos/upscale`, {
+          method: "POST",
+          body: form,
+          signal: createRequestTimeoutSignal(45_000),
+        });
+      } else {
+        upRes = await studioFetch(`${cleanApi}/api/studio/videos/upscale`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            video_url: /^https?:\/\//i.test(videoUrl) ? videoUrl : "",
+            aspect_ratio: target.aspectRatio,
+            source_width: sourceMeta.width || 0,
+            source_height: sourceMeta.height || 0,
+            enhance_sharpness: Boolean(detailBoost),
+            probe_only: !/^https?:\/\//i.test(videoUrl),
+          }),
+          signal: createRequestTimeoutSignal(20_000),
+        });
+      }
+
+      const upData = await safeParseJson(upRes);
+      if (upRes.ok && upData?.job_id && !upData?.fallback_recommended) {
+        const pollPath = upData.poll_url || `/api/studio/jobs/${upData.job_id}`;
+        const pollUrl = pollPath.startsWith("http") ? pollPath : `${cleanApi}${pollPath}`;
+        emit({
+          phase: "cloud",
+          progress: 18,
+          target,
+          sourceMeta,
+          progress_message: upData.progress_message || "Running Cloud HF ZeroGPU 4K Upscaler…",
+        });
+
+        const deadline = Date.now() + 480_000;
+        let transientFailures = 0;
+        while (Date.now() < deadline) {
+          await new Promise(resolve => window.setTimeout(resolve, 2500));
+          let pollRes;
+          try {
+            pollRes = await studioFetch(pollUrl, { signal: createRequestTimeoutSignal(25_000) });
+          } catch {
+            transientFailures += 1;
+            if (transientFailures > 5) throw new Error("Lost connection polling cloud 4K upscaler.");
+            continue;
+          }
+          const job = await safeParseJson(pollRes);
+          if (!pollRes.ok) {
+            if ((pollRes.status >= 500 || pollRes.status === 429) && transientFailures < 5) {
+              transientFailures += 1;
+              continue;
+            }
+            throw new Error(formatApiError(job, `Cloud 4K job failed (HTTP ${pollRes.status}).`));
+          }
+          transientFailures = 0;
+          emit({
+            phase: "cloud",
+            progress: 45,
+            target,
+            sourceMeta,
+            progress_message: job.progress_message || "Upscaling video on HF ZeroGPU…",
+          });
+          if (job.status === "succeeded" && job.video_url) {
+            const dlUrl = job.video_url.startsWith("http") ? job.video_url : `${cleanApi}${job.video_url}`;
+            const dlResp = await studioFetch(dlUrl);
+            if (!dlResp.ok) throw new Error(`Could not download cloud 4K clip (HTTP ${dlResp.status}).`);
+            const cloudBlob = await dlResp.blob();
+            if (!cloudBlob || cloudBlob.size <= 0) throw new Error("Cloud 4K output video is empty.");
+            const cloudMeta = await probeVideoMetadata(cloudBlob).catch(() => ({
+              width: target.width,
+              height: target.height,
+              duration: sourceMeta.duration,
+            }));
+            return {
+              videoUrl: URL.createObjectURL(cloudBlob),
+              videoBlob: cloudBlob,
+              mimeType: cloudBlob.type || "video/mp4",
+              width: cloudMeta.width || target.width,
+              height: cloudMeta.height || target.height,
+              sourceWidth: sourceMeta.width,
+              sourceHeight: sourceMeta.height,
+              durationSeconds: cloudMeta.duration || sourceMeta.duration,
+              aspectRatio: target.aspectRatio,
+              resolutionLabel: "4K Ultra HD",
+              provider: `${job.provider || "Hugging Face ZeroGPU"} (${job.space_id || job.model || "Video Upscaler"})`,
+              fallbackUsed: false,
+              fallbackReason: "",
+            };
+          }
+          if (job.status === "failed") {
+            throw new Error(job.error || job.progress_message || "Cloud HF ZeroGPU 4K job failed.");
+          }
+        }
+        throw new Error("Cloud ZeroGPU 4K queue timed out.");
+      }
+      cloudReason = upRes.status === 404
+        ? "Cloud 4K endpoint pending Worker deploy; running Local 4K Super-Resolution directly."
+        : (upData?.reason || formatApiError(upData, `Cloud status HTTP ${upRes.status}`));
+    } catch (cloudErr) {
+      cloudReason = cloudErr?.message || "Cloud HF ZeroGPU 4K upscaler unavailable.";
+    }
+  }
+
+  // Tier 2: Automatic Local 4K Super-Resolution Fallback (FFmpeg WASM Lanczos + Adaptive Detail Boost)
+  emit({
+    phase: "local",
+    progress: 18,
+    target,
+    sourceMeta,
+    progress_message: cloudReason
+      ? `${cloudReason} Switching to Local 4K Super-Resolution Engine…`
+      : `Starting Local 4K Engine (${target.width}×${target.height})…`,
+  });
+
+  let ffmpeg;
+  const engineUrls = [];
+  try {
+    const [{ FFmpeg }, { fetchFile }] = await Promise.all([import("@ffmpeg/ffmpeg"), import("@ffmpeg/util")]);
+    ffmpeg = new FFmpeg();
+    ffmpeg.on("progress", ({ progress }) => {
+      const pct = Math.max(0, Math.min(100, Math.round((Number(progress) || 0) * 100)));
+      emit({
+        phase: "local",
+        progress: Math.min(96, 26 + Math.round(pct * 0.7)),
+        target,
+        sourceMeta,
+        progress_message: pct >= 99
+          ? `Finalizing 4K MP4 (${target.width}×${target.height})…`
+          : `Upscaling to ${target.width}×${target.height} (Lanczos 4K)… ${pct}%`,
+      });
+    });
+
+    const baseURL = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+    async function loadEngineAsset(url, mime) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Could not load 4K video engine asset (HTTP ${res.status}).`);
+      const blobUrl = URL.createObjectURL(new Blob([await res.arrayBuffer()], { type: mime }));
+      engineUrls.push(blobUrl);
+      return blobUrl;
+    }
+
+    emit({ phase: "local", progress: 22, target, sourceMeta, progress_message: "Loading 4K FFmpeg Lanczos engine…" });
+    const coreURL = await loadEngineAsset(`${baseURL}/ffmpeg-core.js`, "text/javascript");
+    const wasmURL = await loadEngineAsset(`${baseURL}/ffmpeg-core.wasm`, "application/wasm");
+    await ffmpeg.load({ coreURL, wasmURL });
+
+    const inExt = (sourceBlob.type || "").toLowerCase().includes("webm") ? "webm" : "mp4";
+    const inFile = `upscale-in.${inExt}`;
+    const outFile = "upscale-4k.mp4";
+    emit({ phase: "local", progress: 26, target, sourceMeta, progress_message: `Preparing ${target.aspectRatio} 4K frame pipeline…` });
+    await ffmpeg.writeFile(inFile, await fetchFile(sourceBlob));
+
+    const vfChain = [
+      `scale=${target.width}:${target.height}:force_original_aspect_ratio=decrease:flags=lanczos`,
+      `pad=${target.width}:${target.height}:(ow-iw)/2:(oh-ih)/2:black`,
+      ...(detailBoost ? ["unsharp=5:5:0.75:5:5:0.0"] : []),
+      "setsar=1",
+    ].join(",");
+
+    const commonArgs = [
+      "-i", inFile,
+      "-vf", vfChain,
+      "-c:v", "libx264",
+      "-preset", "ultrafast",
+      "-crf", "20",
+      "-pix_fmt", "yuv420p",
+    ];
+
+    let exitCode = await ffmpeg.exec([
+      ...commonArgs,
+      "-c:a", "aac",
+      "-b:a", "192k",
+      "-movflags", "+faststart",
+      outFile,
+    ]);
+    if (exitCode !== 0) {
+      exitCode = await ffmpeg.exec([
+        ...commonArgs,
+        "-an",
+        "-movflags", "+faststart",
+        outFile,
+      ]);
+    }
+    if (exitCode !== 0) {
+      throw new Error(`4K encoding failed with exit code ${exitCode}. Try a shorter clip or check device memory.`);
+    }
+
+    const outData = await ffmpeg.readFile(outFile);
+    const outBlob = new Blob([outData.buffer], { type: "video/mp4" });
+    if (!outBlob || outBlob.size <= 0) {
+      throw new Error("4K upscale finished with an empty video file.");
+    }
+
+    const outMeta = await probeVideoMetadata(outBlob).catch(() => ({
+      width: target.width,
+      height: target.height,
+      duration: sourceMeta.duration,
+    }));
+
+    return {
+      videoUrl: URL.createObjectURL(outBlob),
+      videoBlob: outBlob,
+      mimeType: "video/mp4",
+      width: outMeta.width || target.width,
+      height: outMeta.height || target.height,
+      sourceWidth: sourceMeta.width,
+      sourceHeight: sourceMeta.height,
+      durationSeconds: outMeta.duration || sourceMeta.duration,
+      aspectRatio: target.aspectRatio,
+      resolutionLabel: "4K Ultra HD",
+      provider: "Local 4K Engine (FFmpeg Lanczos + Detail Boost)",
+      fallbackUsed: Boolean(cloudReason),
+      fallbackReason: cloudReason,
+    };
+  } finally {
+    if (ffmpeg) {
+      try { ffmpeg.terminate(); } catch {}
+    }
+    for (const u of engineUrls) {
+      try { URL.revokeObjectURL(u); } catch {}
+    }
+  }
+}

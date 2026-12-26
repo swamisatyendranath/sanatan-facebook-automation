@@ -156,6 +156,39 @@ const DEFAULT_WAN_VIDEO_SPACES = [
   "AST-1320/Wan-2.2-14B-Image-to-Video-Lightning",
 ];
 const DEFAULT_HF_VIDEO_SPACES = [...DEFAULT_LTX_VIDEO_SPACES, ...DEFAULT_WAN_VIDEO_SPACES];
+const DEFAULT_VIDEO_UPSCALE_SPACES = [
+  "kramp/video-upscaler",
+  "mushroom2508/video_upscaler",
+  "Virwirl/ltx-2-5-pixel-video-upscaler",
+];
+
+function resolveTarget4kVideoDimensions(
+  aspectRatio?: unknown,
+  sourceWidth?: unknown,
+  sourceHeight?: unknown,
+): { width: number; height: number; aspect_ratio: string; label: string } {
+  const raw = String(aspectRatio || "auto").trim();
+  const sw = Number(sourceWidth) || 0;
+  const sh = Number(sourceHeight) || 0;
+  let normalized = raw;
+  if (!normalized || normalized === "auto") {
+    if (sw > 0 && sh > 0) {
+      const ratio = sw / sh;
+      if (ratio < 0.85) normalized = "9:16";
+      else if (ratio > 1.15) normalized = "16:9";
+      else normalized = "1:1";
+    } else {
+      normalized = "9:16";
+    }
+  }
+  if (normalized === "16:9") {
+    return { width: 3840, height: 2160, aspect_ratio: "16:9", label: "4K Landscape (3840x2160)" };
+  }
+  if (normalized === "1:1") {
+    return { width: 2160, height: 2160, aspect_ratio: "1:1", label: "4K Square (2160x2160)" };
+  }
+  return { width: 2160, height: 3840, aspect_ratio: "9:16", label: "4K Portrait (2160x3840)" };
+}
 
 export function getStudioMediaStatus(env: Env): Record<string, unknown> {
   const cfAiReady = Boolean(env.AI || (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN));
@@ -220,6 +253,9 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     style_presets: Object.entries(IMAGE_STYLE_PRESETS).map(([id, cfg]) => ({ id, label: cfg.label })),
     aspect_ratios: Object.keys(ASPECT_RATIO_DIMENSIONS),
     upscale_scales: [2, 4],
+    video_upscale_supported: true,
+    video_upscale_spaces: DEFAULT_VIDEO_UPSCALE_SPACES,
+    video_upscale_targets: { "9:16": "2160x3840", "16:9": "3840x2160", "1:1": "2160x2160" },
     camera_motions: Object.keys(CAMERA_MOTION_PROMPTS),
     video_engine_choices: Object.entries(VIDEO_ENGINE_CHOICES).map(([id, label]) => ({ id, label })),
     ai_video_provider_integrated: true,
@@ -1424,6 +1460,41 @@ function buildVideoSpaceArgs(
   opts: { fullMotion: string; durationSeconds: number; seed: number; targetWidth?: number; targetHeight?: number },
 ): { apiName: string; data: unknown[] } {
   const sp = spaceId.toLowerCase();
+
+  // Video 4K Upscale Spaces
+  if (sp.includes("kramp/video-upscaler")) {
+    return {
+      apiName: "process",
+      data: [fileData, true, "animevideov3 (fast / animation)", "4x", false, "audiosr_basic"],
+    };
+  }
+  if (sp.includes("mushroom2508/video_upscaler")) {
+    return {
+      apiName: "start_upscaler",
+      data: [fileData, "R-ESRGAN AnimeVideo", false, 1, true, 192, 8, 2, 8],
+    };
+  }
+  if (sp.includes("virwirl/ltx-2-5-pixel-video-upscaler")) {
+    const targetLong = Math.max(768, Math.min(2048, Number(opts.targetWidth || 0), Number(opts.targetHeight || 0)) || 1280);
+    return {
+      apiName: "upscale_video",
+      data: [
+        fileData,
+        opts.fullMotion || "High quality, crisp natural detail, temporally consistent motion.",
+        String(targetLong),
+        24,
+        "97",
+        "17",
+        1,
+        1,
+        opts.seed || 42,
+        "FP8 cast (recommended)",
+        false,
+        true,
+      ],
+    };
+  }
+
   const clampedDur = Math.max(2, Math.min(6, Number(opts.durationSeconds) || 5));
   const targetW = Math.max(448, Math.min(1024, Math.round((opts.targetWidth || 512) / 32) * 32));
   const targetH = Math.max(448, Math.min(1024, Math.round((opts.targetHeight || 896) / 32) * 32));
@@ -1544,7 +1615,19 @@ async function submitAnimAttempt(opts: {
   session: HfRotationSession;
 }): Promise<boolean> {
   const candidates = opts.job.candidate_spaces || DEFAULT_HF_VIDEO_SPACES;
-  const ext = opts.mimeType.includes("png") ? "png" : opts.mimeType.includes("webp") ? "webp" : "jpg";
+  const isVideoInput = opts.mimeType.startsWith("video/");
+  const ext = isVideoInput
+    ? opts.mimeType.includes("webm")
+      ? "webm"
+      : opts.mimeType.includes("quicktime") || opts.mimeType.includes("mov")
+        ? "mov"
+        : "mp4"
+    : opts.mimeType.includes("png")
+      ? "png"
+      : opts.mimeType.includes("webp")
+        ? "webp"
+        : "jpg";
+  const uploadName = `${isVideoInput ? "clip" : "frame"}.${ext}`;
   let lastErr = opts.job.error || "";
 
   const tokenSummary = await getHfTokensStatus(opts.env);
@@ -1563,12 +1646,12 @@ async function submitAnimAttempt(opts: {
       const { result, tokenIndex } = await callWithHfTokenRotation(
         opts.env,
         async (token) => {
-          const uploadedPath = await uploadBytesToGradio(base, opts.bytes, opts.mimeType, `frame.${ext}`, token);
+          const uploadedPath = await uploadBytesToGradio(base, opts.bytes, opts.mimeType, uploadName, token);
           const fileData = {
             path: uploadedPath,
             url: `${base}/gradio_api/file=${uploadedPath}`,
             mime_type: opts.mimeType,
-            orig_name: `frame.${ext}`,
+            orig_name: uploadName,
             is_stream: false as const,
             meta: { _type: "gradio.FileData" as const },
           };
@@ -1929,6 +2012,221 @@ export async function handleMediaRoutes(
       }
     }
     throw new HttpError(502, "Cloud upscaler (Hugging Face Real-ESRGAN ZeroGPU) is temporarily busy across all tokens.");
+  }
+
+  if (path === "/api/studio/videos/upscale" && method === "POST") {
+    const ctHeader = (request.headers.get("content-type") || "").toLowerCase();
+    let aspectRatio = "auto";
+    let sourceWidth = 0;
+    let sourceHeight = 0;
+    let enhanceSharpness = true;
+    let probeOnly = false;
+    let videoUrlInput = "";
+    let videoBytes: Uint8Array | null = null;
+    let videoMime = "video/mp4";
+    let videoFileName = "clip.mp4";
+
+    if (ctHeader.includes("multipart/form-data")) {
+      const form = await request.formData();
+      aspectRatio = String(form.get("aspect_ratio") || "auto");
+      sourceWidth = Number(form.get("source_width") || 0) || 0;
+      sourceHeight = Number(form.get("source_height") || 0) || 0;
+      enhanceSharpness = String(form.get("enhance_sharpness") || "true").toLowerCase() !== "false";
+      probeOnly = String(form.get("probe_only") || "false").toLowerCase() === "true";
+      const fileEntry = form.get("video") || form.get("file");
+      if (fileEntry && typeof fileEntry !== "string") {
+        const upFile = fileEntry as File;
+        videoFileName = upFile.name || "clip.mp4";
+        videoMime = upFile.type && upFile.type.startsWith("video/") ? upFile.type : "video/mp4";
+        if (upFile.size > 0 && upFile.size <= 16_000_000) {
+          videoBytes = new Uint8Array(await upFile.arrayBuffer());
+        }
+      }
+    } else {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      aspectRatio = String(body.aspect_ratio || "auto");
+      sourceWidth = Number(body.source_width || 0) || 0;
+      sourceHeight = Number(body.source_height || 0) || 0;
+      enhanceSharpness = body.enhance_sharpness !== false;
+      probeOnly = body.probe_only === true;
+      videoUrlInput = String(body.video_url || "").trim();
+      const rawData = String(body.video_data || "").trim();
+      if (rawData.startsWith("data:video/") && rawData.includes(";base64,")) {
+        const [head, b64] = rawData.split(";base64,", 2);
+        videoMime = head.slice(5) || "video/mp4";
+        if (b64.length <= 21_500_000) {
+          videoBytes = base64ToUint8Array(b64);
+        }
+      }
+    }
+
+    const target = resolveTarget4kVideoDimensions(aspectRatio, sourceWidth, sourceHeight);
+    const tokenSummary = await getHfTokensStatus(env);
+    if (Number(tokenSummary.ready_count || 0) === 0) {
+      return jsonResponse(
+        {
+          status: "fallback",
+          fallback_recommended: true,
+          provider: "Local 4K Engine (FFmpeg Lanczos + Detail Boost)",
+          reason: `All ${tokenSummary.token_count || 0} Hugging Face ZeroGPU tokens are resting in cooldown. Running local 4K UHD super-resolution directly.`,
+          target_width: target.width,
+          target_height: target.height,
+          aspect_ratio: target.aspect_ratio,
+          resolution_label: target.label,
+        },
+        200,
+        request,
+        env,
+      );
+    }
+
+    if (probeOnly) {
+      return jsonResponse(
+        {
+          status: "fallback",
+          fallback_recommended: true,
+          provider: "Local 4K Engine (FFmpeg Lanczos + Detail Boost)",
+          reason: "Direct browser 4K engine handles high-bitrate uploaded videos without Worker upload size limits.",
+          target_width: target.width,
+          target_height: target.height,
+          aspect_ratio: target.aspect_ratio,
+          resolution_label: target.label,
+        },
+        200,
+        request,
+        env,
+      );
+    }
+
+    if (!videoBytes && /^https?:\/\//i.test(videoUrlInput)) {
+      try {
+        const fetched = await fetch(videoUrlInput, { signal: AbortSignal.timeout(15_000) });
+        if (fetched.ok) {
+          const buf = new Uint8Array(await fetched.arrayBuffer());
+          if (buf.byteLength > 0 && buf.byteLength <= 16_000_000) {
+            videoBytes = buf;
+            const fetchedCt = (fetched.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+            if (fetchedCt.startsWith("video/")) videoMime = fetchedCt;
+          }
+        }
+      } catch {
+        // Fall through cleanly to local fallback recommendation if remote fetch fails
+      }
+    }
+
+    if (!videoBytes || videoBytes.byteLength === 0) {
+      return jsonResponse(
+        {
+          status: "fallback",
+          fallback_recommended: true,
+          provider: "Local 4K Engine (FFmpeg Lanczos + Detail Boost)",
+          reason: "Clip exceeds 16 MB cloud transfer cap or is browser-local; running direct 4K UHD Lanczos + Detail Boost locally.",
+          target_width: target.width,
+          target_height: target.height,
+          aspect_ratio: target.aspect_ratio,
+          resolution_label: target.label,
+        },
+        200,
+        request,
+        env,
+      );
+    }
+
+    const jobId = crypto.randomUUID();
+    const sourceKvKey = `anim_src:${jobId}`;
+    await kvPutJson(
+      env.STUDIO_KV,
+      sourceKvKey,
+      { b64: arrayBufferToBase64(videoBytes), mimeType: videoMime, fileName: videoFileName },
+      ANIM_JOB_TTL_SECONDS,
+    );
+
+    const detailPrompt = enhanceSharpness
+      ? "Crisp 4K ultra-detailed restoration, sharp silk and ornament textures, clean skin tone, temporally consistent motion."
+      : "Clean high-definition video upscale preserving original textures and natural motion.";
+
+    const job: StudioAnimJob = {
+      job_id: jobId,
+      kind: "animation",
+      project_id: null,
+      scene_number: null,
+      status: "queued",
+      progress_message: `Submitting 4K video upscale (${target.label}) across HF token pool...`,
+      error: "",
+      provider: "Hugging Face ZeroGPU 4K",
+      model: DEFAULT_VIDEO_UPSCALE_SPACES[0],
+      video_engine: "video_4k_upscale",
+      space_id: DEFAULT_VIDEO_UPSCALE_SPACES[0],
+      candidate_spaces: DEFAULT_VIDEO_UPSCALE_SPACES,
+      candidate_index: 0,
+      space_failed_slots: [],
+      full_motion: detailPrompt,
+      target_width: target.width,
+      target_height: target.height,
+      source_kv_key: sourceKvKey,
+      camera_motion: "video_4k_upscale",
+      duration_seconds: 5,
+      fps: 24,
+      motion_strength: 0.5,
+      seed: 42,
+      mime_type: null,
+      video_url: null,
+      remote_video_url: null,
+      created_at: Date.now() / 1000,
+      updated_at: Date.now() / 1000,
+    };
+
+    const hfSession = createHfRotationSession();
+    const submitted = await submitAnimAttempt({
+      env,
+      job,
+      bytes: videoBytes,
+      mimeType: videoMime,
+      startCandIdx: 0,
+      session: hfSession,
+    });
+    await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+
+    if (!submitted) {
+      return jsonResponse(
+        {
+          status: "fallback",
+          fallback_recommended: true,
+          provider: "Local 4K Engine (FFmpeg Lanczos + Detail Boost)",
+          reason: job.error || "Cloud HF ZeroGPU video upscaler is currently busy. Switching to local 4K UHD engine.",
+          target_width: target.width,
+          target_height: target.height,
+          aspect_ratio: target.aspect_ratio,
+          resolution_label: target.label,
+        },
+        200,
+        request,
+        env,
+      );
+    }
+
+    if (job.queue_mode === "queue") {
+      ctx.waitUntil(driveAnimJob(env, ctx, jobId, job));
+    }
+
+    return jsonResponse(
+      {
+        job_id: jobId,
+        poll_url: `/api/studio/jobs/${jobId}`,
+        status: job.status,
+        provider: job.provider,
+        model: job.model,
+        space_id: job.space_id,
+        target_width: target.width,
+        target_height: target.height,
+        aspect_ratio: target.aspect_ratio,
+        resolution_label: target.label,
+        progress_message: job.progress_message,
+      },
+      202,
+      request,
+      env,
+    );
   }
 
   const sceneAnimMatch = path.match(/^\/api\/projects\/([^/]+)\/scenes\/(\d+)\/animate$/);

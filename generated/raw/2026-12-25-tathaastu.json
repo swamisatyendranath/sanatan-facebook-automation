@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-13",
+  "date": "2026-12-25",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,82 +17,83 @@
     }
   },
   "vara": {
-    "name_en": "Sunday",
-    "name_hi": "रविवार",
-    "name_sa": "Ravivāra",
-    "name": "Sunday",
-    "name_local": "रविवार"
+    "name_en": "Friday",
+    "name_hi": "शुक्रवार",
+    "name_sa": "Śukravāra",
+    "name": "Friday",
+    "name_local": "शुक्रवार"
   },
   "tithi": {
-    "number": 4,
-    "name": "Chaturthi",
-    "paksha": "Shukla",
-    "full_name": "Shukla Chaturthi",
+    "number": 2,
+    "name": "Dwitiya",
+    "paksha": "Krishna",
+    "full_name": "Krishna Dwitiya",
     "period": {
-      "start": "2026-12-12 14:06",
-      "end": "2026-12-13 16:48"
+      "start": "2026-12-25 03:07",
+      "end": "2026-12-25 23:26"
     },
-    "name_local": "चतुर्थी",
-    "paksha_local": "शुक्ल",
-    "full_name_local": "शुक्ल चतुर्थी"
+    "name_local": "द्वितीया",
+    "paksha_local": "कृष्ण",
+    "full_name_local": "कृष्ण द्वितीया"
   },
   "nakshatra": {
-    "number": 22,
-    "name": "Shravana",
-    "deity": "Vishnu",
-    "full_name": "Shravana",
+    "number": 7,
+    "name": "Punarvasu",
+    "deity": "Aditi",
+    "full_name": "Punarvasu",
     "period": {
-      "start": "2026-12-13 06:12",
-      "end": "2026-12-14 09:12"
+      "start": "2026-12-25 01:47",
+      "end": "2026-12-25 22:50"
     },
-    "name_local": "श्रवण",
-    "deity_local": "विष्णु",
-    "full_name_local": "श्रावण"
+    "name_local": "पुनर्वसु",
+    "deity_local": "अदिति",
+    "full_name_local": "पुनर्वसु"
   },
   "yoga": {
-    "number": 12,
-    "name": "Dhruva",
-    "full_name": "Dhruva",
+    "number": 25,
+    "name": "Brahma",
+    "full_name": "Brahma",
     "period": {
-      "start": "2026-12-12 11:17",
-      "end": "2026-12-13 12:14"
+      "start": "2026-12-24 12:51",
+      "end": "2026-12-25 08:28"
     },
-    "name_local": "ध्रुव",
-    "full_name_local": "ध्रुव"
+    "name_local": "ब्रह्म",
+    "full_name_local": "ब्रह्म"
   },
   "karana": {
-    "number": 8,
-    "type_num": 7,
-    "name": "Vishti",
-    "full_name": "Vishti",
-    "auspicious": false,
+    "number": 33,
+    "type_num": 4,
+    "name": "Taitila",
+    "full_name": "Taitila",
+    "auspicious": true,
     "period": {
-      "start": "2026-12-13 03:28",
-      "end": "2026-12-13 16:48"
+      "start": "2026-12-25 03:07",
+      "end": "2026-12-25 13:15"
     },
-    "name_local": "विष्टि",
-    "full_name_local": "विष्टि"
+    "name_local": "तैतिल",
+    "full_name_local": "तैतिल"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
-    "purnimanta": "Margashirsha",
-    "saura_maasa": "Vrischika",
+    "purnimanta": "Pausha",
+    "saura_maasa": "Dhanu",
     "year": {
       "vikrama_samvat": 2083,
       "shaka_samvat": 1948,
-      "kali_yuga": 5127
+      "kali_yuga": 5127,
+      "gujarati_samvat": 2083
     },
     "samvatsara": "Vikruti",
     "ayana": "Dakshinayana",
     "ritu": "Hemanta",
     "amanta_month_key": "Margashirsha",
     "amanta_month_num": 9,
-    "purnimanta_month_key": "Margashirsha",
-    "purnimanta_month_num": 9,
+    "purnimanta_month_key": "Pausha",
+    "purnimanta_month_num": 10,
     "is_adhika_maas": 0,
-    "saura_maasa_key": "Vrischika",
-    "saura_maasa_num": 8,
-    "sun_longitude_sidereal": 237.02,
+    "saura_maasa_key": "Dhanu",
+    "saura_maasa_num": 9,
+    "sun_longitude_sidereal": 249.23,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -101,44 +102,45 @@
     "shaka_samvat": 1948,
     "kali_yuga": 5127,
     "ayana_key": "DAKSHINAYANA",
+    "gujarati_samvat": 2083,
     "amanta_local": "मार्गशीर्ष",
-    "purnimanta_local": "मार्गशीर्ष",
-    "saura_maasa_local": "वृश्चिक",
+    "purnimanta_local": "पौष",
+    "saura_maasa_local": "धनु",
     "samvatsara_local": "विकृति",
     "ritu_local": "हेमंत",
     "ayana_local": "दक्षिणायन",
     "amanta_month_local": "मार्गशीर्ष",
-    "purnimanta_month_local": "मार्गशीर्ष"
+    "purnimanta_month_local": "पौष"
   },
   "moon_phase": {
-    "phase_index": 4,
-    "illumination": 15.2
+    "phase_index": 17,
+    "illumination": 97.7
   },
   "special_day_flags": {
     "is_ekadashi": false,
     "is_purnima": false,
     "is_amavasya": false,
     "is_panchak": false,
-    "is_bhadra": true,
+    "is_bhadra": false,
     "observance_level": "NORMAL",
     "observance_level_local": "सामान्य"
   },
   "next_transitions": {
     "tithi": {
-      "current": "Chaturthi",
-      "next": "Panchami",
-      "transition_at": "2026-12-13 16:48",
+      "current": "Dwitiya",
+      "next": "Tritiya",
+      "transition_at": "2026-12-25 23:26",
       "source": "Astronomical",
-      "current_local": "चतुर्थी",
-      "next_local": "पंचमी"
+      "current_local": "द्वितीया",
+      "next_local": "तृतीया"
     },
     "nakshatra": {
-      "current": "Shravana",
-      "next": "Dhanishta",
-      "transition_at": "2026-12-14 09:12",
+      "current": "Punarvasu",
+      "next": "Pushya",
+      "transition_at": "2026-12-25 22:50",
       "source": "Astronomical",
-      "current_local": "श्रावण",
-      "next_local": "धनिष्ठा"
+      "current_local": "पुनर्वसु",
+      "next_local": "पुष्य"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",
