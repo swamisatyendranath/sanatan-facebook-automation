@@ -35,6 +35,7 @@ import {
   exportMediaFile,
   formatApiError,
   getStudioAccessToken,
+  isPhotorealisticStyle,
   mediaFileStamp,
   resizeImageDataUrl,
   safeParseJson,
@@ -42,6 +43,7 @@ import {
   studioFetch,
   studioFetchBlobUrl,
   submitAndPollAnimationJob,
+  submitAndPollChainedAnimationJob,
   unicodeSafeSlug,
 } from "./studioApi.js";
 import {
@@ -49,6 +51,169 @@ import {
   LoaderCircle, Plus, RefreshCw, RotateCcw, Save, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
   CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn, ExternalLink, Palette
 } from "lucide-react";
+
+const MAX_STORY_DURATION_SEC = 300;
+const CLIENT_WASM_MAX_SECONDS = 45;
+
+function sortScenesByIndex(scenes) {
+  if (!Array.isArray(scenes)) return [];
+  return [...scenes].sort((a, b) => {
+    const na = Number(a?.scene_number ?? a?.clip_index ?? 0);
+    const nb = Number(b?.scene_number ?? b?.clip_index ?? 0);
+    if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+    return 0;
+  });
+}
+
+function isValidMediaDataOrUrl(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === "undefined" || trimmed === "null") return false;
+  if (/^(https?:\/\/|blob:)\S+$/i.test(trimmed)) return true;
+  const match = trimmed.match(/^data:(audio|video)\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\r\n]+)$/);
+  return Boolean(match && match[2].replace(/\s+/g, "").length >= 64);
+}
+
+function safeSlugFilename(title, prefix = "FullStory", ext = "mp4") {
+  const base = String(title || "sanatan-story")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48) || "sanatan-story";
+  const cleanPrefix = String(prefix || "fullstory").toLowerCase().replace(/[^a-z0-9-]+/g, "") || "story";
+  const cleanExt = String(ext || "mp4").toLowerCase().replace(/[^a-z0-9]/g, "") || "mp4";
+  const stamp = new Date().toISOString().slice(0, 10);
+  return `${cleanPrefix}-${base}-${stamp}.${cleanExt}`;
+}
+
+function detectSceneSfxCues(scene) {
+  const hay = [
+    scene?.sound_design,
+    scene?.visual_prompt,
+    scene?.animation_prompt,
+    scene?.motion_prompt,
+    scene?.title,
+    scene?.dialogue_hindi,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  const cues = [];
+  if (/(lightning|thunder|bijli|storm|बिजली|गर्जना|तूफ़ान)/.test(hay)) cues.push("lightning");
+  if (/(clash|impact|sword|trishul|trident|gada|mace|arrow|dhanush|weapon|strike|blast|युद्ध|प्रहार|त्रिशूल|गदा|धनुष)/.test(hay)) cues.push("impact");
+  if (/(whoosh|wind|dash|fly|zoom|swoop|rush|leap|air|हवा|तेज|उड़ान)/.test(hay)) cues.push("whoosh");
+  if (/(chime|bell|shankh|conch|ghanti|divine|mantra|om|aarti|halo|glow|blessing|शंख|घंटी|मंत्र|ॐ|दिव्य|आरती)/.test(hay)) cues.push("divine_chime");
+  return Array.from(new Set(cues));
+}
+
+function computeVoSubClipPlan(voDurSec, fallbackSceneDur = 5, maxClipSec = 6.0) {
+  const vo = Number(voDurSec) || 0;
+  const fallback = Math.max(2, Number(fallbackSceneDur) || 5);
+  const effectiveDurSec = vo > 0 ? vo : fallback;
+  const clipCount = effectiveDurSec > maxClipSec ? Math.ceil(effectiveDurSec / maxClipSec) : 1;
+  const perClipSec = Math.max(2.0, Math.min(maxClipSec, Number((effectiveDurSec / clipCount).toFixed(1))));
+  const clipDurations = Array.from({ length: clipCount }, () => perClipSec);
+  return {
+    hasVo: vo > 0,
+    voDurSec: Number(vo.toFixed(1)),
+    effectiveDurSec: Number(effectiveDurSec.toFixed(1)),
+    clipCount,
+    perClipSec,
+    clipDurations,
+    isSplit: clipCount > 1,
+    badgeText: clipCount > 1
+      ? `${effectiveDurSec.toFixed(1)}s ${vo > 0 ? "VO" : "scene"} → ${clipCount} × ${perClipSec.toFixed(1)}s clips`
+      : `${effectiveDurSec.toFixed(1)}s ${vo > 0 ? "VO" : "scene"} → 1 × ${perClipSec.toFixed(1)}s clip`,
+  };
+}
+
+async function measureAudioDataUrlDurationSec(dataUrl) {
+  if (!dataUrl) return 0;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (AudioCtx) {
+    let ctx;
+    try {
+      ctx = new AudioCtx();
+      const buf = await (await fetch(dataUrl)).arrayBuffer();
+      const decoded = await ctx.decodeAudioData(buf);
+      if (Number.isFinite(decoded?.duration) && decoded.duration > 0) {
+        return Number(decoded.duration.toFixed(2));
+      }
+    } catch {
+      // fall through to <audio> metadata probe
+    } finally {
+      if (ctx) {
+        try { await ctx.close(); } catch {}
+      }
+    }
+  }
+  return new Promise(resolve => {
+    const audio = document.createElement("audio");
+    audio.preload = "metadata";
+    const timer = window.setTimeout(() => resolve(0), 6000);
+    audio.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const d = Number.isFinite(audio.duration) && audio.duration > 0 ? Number(audio.duration.toFixed(2)) : 0;
+      audio.removeAttribute("src");
+      resolve(d);
+    };
+    audio.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(0);
+    };
+    audio.src = dataUrl;
+  });
+}
+
+async function generateOutroCtaPngBlob(width, height, ctaText = "Like • Comment • Subscribe • Follow") {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  const isVertical = height > width;
+  const safeMarginX = Math.round(width * (isVertical ? 0.08 : 0.12));
+  const barW = Math.max(220, width - safeMarginX * 2);
+  const barH = Math.max(56, Math.min(116, Math.round(height * (isVertical ? 0.075 : 0.115))));
+  const x0 = Math.round((width - barW) / 2);
+  const bottomSafe = Math.round(height * (isVertical ? 0.11 : 0.08));
+  const y0 = height - bottomSafe - barH;
+  const r = Math.round(barH / 2);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x0 + r, y0);
+  ctx.lineTo(x0 + barW - r, y0);
+  ctx.quadraticCurveTo(x0 + barW, y0, x0 + barW, y0 + r);
+  ctx.lineTo(x0 + barW, y0 + barH - r);
+  ctx.quadraticCurveTo(x0 + barW, y0 + barH, x0 + barW - r, y0 + barH);
+  ctx.lineTo(x0 + r, y0 + barH);
+  ctx.quadraticCurveTo(x0, y0 + barH, x0, y0 + barH - r);
+  ctx.lineTo(x0, y0 + r);
+  ctx.quadraticCurveTo(x0, y0, x0 + r, y0);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(14, 12, 10, 0.86)";
+  ctx.fill();
+  ctx.lineWidth = Math.max(2, Math.round(barH * 0.04));
+  ctx.strokeStyle = "rgba(216, 180, 110, 0.96)";
+  ctx.stroke();
+
+  const label = String(ctaText || "Like • Comment • Subscribe • Follow").trim().slice(0, 64);
+  let fontSize = Math.max(15, Math.round(barH * (isVertical ? 0.30 : 0.36)));
+  ctx.font = `600 ${fontSize}px sans-serif`;
+  while (fontSize > 12 && ctx.measureText(label).width > barW - 32) {
+    fontSize -= 2;
+    ctx.font = `600 ${fontSize}px sans-serif`;
+  }
+  ctx.fillStyle = "#f6e0a8";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, width / 2, y0 + barH / 2);
+  ctx.restore();
+
+  return new Promise(resolve => canvas.toBlob(blob => resolve(blob), "image/png"));
+}
 
 function formatRelativeUsageTime(isoString) {
   if (!isoString) return "Never";
@@ -348,6 +513,19 @@ function App() {
   const [mp4Busy, setMp4Busy] = useState(false);
   const [mp4Progress, setMp4Progress] = useState(0);
   const [mp4Status, setMp4Status] = useState("");
+  const [buildFullStoryBusy, setBuildFullStoryBusy] = useState(false);
+  const [autoTransition, setAutoTransition] = useState("fade");
+  const [outroCtaEnabled, setOutroCtaEnabled] = useState(true);
+  const [outroCtaText, setOutroCtaText] = useState("Like • Comment • Subscribe • Follow");
+  const [ctaLikeCommentSubscribe, setCtaLikeCommentSubscribe] = useState(true);
+  const [ctaFollow, setCtaFollow] = useState(true);
+  const [autoTransitionsAndSfx, setAutoTransitionsAndSfx] = useState(true);
+  const [batchAnimateBusy, setBatchAnimateBusy] = useState(false);
+  const [batchAnimateConcurrency, setBatchAnimateConcurrency] = useState(2);
+  const [batchClipProgress, setBatchClipProgress] = useState({});
+  const [allowStillOverrideForExport, setAllowStillOverrideForExport] = useState(false);
+  const [finalMp4Preview, setFinalMp4Preview] = useState(null);
+  const [manifestFallbackNotice, setManifestFallbackNotice] = useState(null);
   const [voiceoverUrl, setVoiceoverUrl] = useState("");
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceError, setVoiceError] = useState("");
@@ -382,6 +560,7 @@ function App() {
   const [hfDropdownOpen, setHfDropdownOpen] = useState(false);
   const hfDropdownRef = useRef(null);
   const [projectVoiceChoice, setProjectVoiceChoice] = useState("Charon");
+  const [characterVoices, setCharacterVoices] = useState({});
   const [projectImageModel, setProjectImageModel] = useState("qwen_image");
   const [projectVideoEngine, setProjectVideoEngine] = useState("auto_cinematic");
   const [showWatermark, setShowWatermark] = useState(false);
@@ -859,6 +1038,15 @@ function App() {
     setRenderProgress(0);
     setMp4Progress(0);
     setMp4Status("");
+    setBatchClipProgress({});
+    setManifestFallbackNotice(null);
+    setAllowStillOverrideForExport(false);
+    setFinalMp4Preview(prev => {
+      if (prev?.blobUrl?.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.blobUrl); } catch {}
+      }
+      return null;
+    });
     setVoiceError("");
     setRenderError("");
     try {
@@ -876,6 +1064,11 @@ function App() {
       setSelectedPlan(loaded);
       if (loaded) {
         if (loaded.voice_id) setProjectVoiceChoice(loaded.voice_id);
+        setCharacterVoices(
+          loaded.character_voices && typeof loaded.character_voices === "object"
+            ? loaded.character_voices
+            : {}
+        );
         if (loaded.image_model_choice) {
           setProjectImageModel(loaded.image_model_choice === "qwen-image" ? "qwen_image" : loaded.image_model_choice);
         } else {
@@ -900,6 +1093,7 @@ function App() {
       const enriched = {
         ...planToSave,
         voice_id: projectVoiceChoice,
+        character_voices: characterVoices,
         image_model_choice: projectImageModel,
         video_engine: projectVideoEngine,
         show_watermark: showWatermark,
@@ -964,22 +1158,23 @@ function App() {
   async function enhanceScenePrompt(scene) {
     if (!scene?.visual_prompt || sceneEnhanceBusy) return;
     const key = String(scene.scene_number);
-    
-    // Fix 1: Check local prompt cache first
-    if (!skipEnhance) {
-      const cached = getEnhancedPromptFromCache(
-        scene.visual_prompt,
-        scene.style_preset || defaultSceneStyle,
-        selectedProject?.format === "reel" ? "9:16" : "16:9",
-        selectedProject?.language || "Hindi"
-      );
-      if (cached) {
-        updateSceneField(scene.scene_number, "visual_prompt", cached);
-        return;
-      }
+    const busyKey = `${key}:image`;
+    const styleKey = scene.style_preset || defaultSceneStyle;
+    const ratio = selectedProject?.format === "reel" ? "9:16" : "16:9";
+    const lang = selectedProject?.language || "Hindi";
+
+    // Always read local prompt cache first; when skipEnhance is ON, never hit the API on a cache miss
+    const cached = getEnhancedPromptFromCache(scene.visual_prompt, styleKey, ratio, lang);
+    if (cached) {
+      updateSceneField(scene.scene_number, "visual_prompt", cached);
+      return;
     }
-    
-    setSceneEnhanceBusy(key);
+    if (skipEnhance) {
+      setImageError("Skip Enhance is ON and no cached image prompt was found — API enhancement call skipped to save quota.");
+      return;
+    }
+
+    setSceneEnhanceBusy(busyKey);
     setImageError("");
     try {
       const response = await studioFetch(`${API}/api/studio/images/enhance-prompt`, {
@@ -987,26 +1182,121 @@ function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: scene.visual_prompt,
-          style_preset: scene.style_preset || defaultSceneStyle,
-          aspect_ratio: selectedProject?.format === "reel" ? "9:16" : "16:9",
-          language: selectedProject?.language || "Hindi",
+          mode: "image",
+          style_preset: styleKey,
+          aspect_ratio: ratio,
+          language: lang,
         }),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.detail || "Could not enhance scene prompt.");
+      if (!response.ok) throw new Error(data.detail || "Could not enhance image prompt.");
       if (data.enhanced_prompt) {
         updateSceneField(scene.scene_number, "visual_prompt", data.enhanced_prompt);
-        // Save to cache
-        saveEnhancedPromptToCache(
-          scene.visual_prompt,
-          scene.style_preset || defaultSceneStyle,
-          selectedProject?.format === "reel" ? "9:16" : "16:9",
-          selectedProject?.language || "Hindi",
-          data.enhanced_prompt
-        );
+        saveEnhancedPromptToCache(scene.visual_prompt, styleKey, ratio, lang, data.enhanced_prompt);
       }
     } catch (error) {
-      setImageError(error.message || "Scene prompt enhancement failed.");
+      setImageError(error.message || "Image prompt enhancement failed.");
+    } finally {
+      setSceneEnhanceBusy("");
+    }
+  }
+
+  async function enhanceSceneNarration(scene) {
+    const rawText = String(scene?.dialogue_hindi ?? scene?.narration ?? "").trim();
+    if (!rawText || sceneEnhanceBusy) return;
+    const key = String(scene.scene_number);
+    const busyKey = `${key}:narration`;
+    const styleKey = `narration:${scene.style_preset || defaultSceneStyle}`;
+    const ratio = selectedProject?.format === "reel" ? "9:16" : "16:9";
+    const lang = selectedProject?.language || "Hindi";
+
+    const cached = getEnhancedPromptFromCache(rawText, styleKey, ratio, lang);
+    if (cached) {
+      setSelectedPlan(curr => curr?.scenes ? ({
+        ...curr,
+        scenes: curr.scenes.map(sc => Number(sc.scene_number) === Number(scene.scene_number) ? { ...sc, dialogue_hindi: cached, narration: cached } : sc),
+      }) : curr);
+      setPlanDirty(true);
+      return;
+    }
+    if (skipEnhance) {
+      setVoiceError("Skip Enhance is ON and no cached narration was found — API call skipped to save quota.");
+      return;
+    }
+
+    setSceneEnhanceBusy(busyKey);
+    setVoiceError("");
+    try {
+      const response = await studioFetch(`${API}/api/studio/images/enhance-prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: rawText,
+          mode: "narration",
+          style_preset: scene.style_preset || defaultSceneStyle,
+          aspect_ratio: ratio,
+          language: lang,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Could not enhance narration.");
+      if (data.enhanced_prompt) {
+        const nextLine = String(data.enhanced_prompt).trim();
+        setSelectedPlan(curr => curr?.scenes ? ({
+          ...curr,
+          scenes: curr.scenes.map(sc => Number(sc.scene_number) === Number(scene.scene_number) ? { ...sc, dialogue_hindi: nextLine, narration: nextLine } : sc),
+        }) : curr);
+        setPlanDirty(true);
+        saveEnhancedPromptToCache(rawText, styleKey, ratio, lang, nextLine);
+      }
+    } catch (error) {
+      setVoiceError(error.message || "Narration enhancement failed.");
+    } finally {
+      setSceneEnhanceBusy("");
+    }
+  }
+
+  async function enhanceSceneAnimationPrompt(scene) {
+    const rawAnim = String(scene?.animation_prompt || scene?.motion_prompt || "").trim();
+    if (!rawAnim || sceneEnhanceBusy) return;
+    const key = String(scene.scene_number);
+    const busyKey = `${key}:animation`;
+    const styleKey = `animation:${scene.style_preset || defaultSceneStyle}`;
+    const ratio = selectedProject?.format === "reel" ? "9:16" : "16:9";
+    const lang = selectedProject?.language || "Hindi";
+
+    const cached = getEnhancedPromptFromCache(rawAnim, styleKey, ratio, lang);
+    if (cached) {
+      updateSceneField(scene.scene_number, "animation_prompt", cached);
+      return;
+    }
+    if (skipEnhance) {
+      setAnimationError("Skip Enhance is ON and no cached animation prompt was found — API call skipped to save quota.");
+      return;
+    }
+
+    setSceneEnhanceBusy(busyKey);
+    setAnimationError("");
+    try {
+      const response = await studioFetch(`${API}/api/studio/images/enhance-prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: rawAnim,
+          mode: "animation",
+          style_preset: scene.style_preset || defaultSceneStyle,
+          aspect_ratio: ratio,
+          language: lang,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Could not enhance animation prompt.");
+      if (data.enhanced_prompt) {
+        updateSceneField(scene.scene_number, "animation_prompt", data.enhanced_prompt);
+        saveEnhancedPromptToCache(rawAnim, styleKey, ratio, lang, data.enhanced_prompt);
+      }
+    } catch (error) {
+      setAnimationError(error.message || "Animation prompt enhancement failed.");
     } finally {
       setSceneEnhanceBusy("");
     }
@@ -1089,6 +1379,10 @@ function App() {
     ]
       .filter(Boolean)
       .join(", ");
+    if (!isPhotorealisticStyle(defaultSceneStyle)) {
+      const styleLabel = (IMAGE_STYLE_PRESETS.find(p => p.id === defaultSceneStyle) || {}).label || defaultSceneStyle;
+      return `Single-frame full-body character reference sheet in ${styleLabel} style for ${character.display_name}, standing naturally and facing camera, entire figure visible, expressive face clearly drawn. ${canonicalLock ? `${canonicalLock} ` : ""}Identity bible: ${identity.slice(0, 620)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Clean cohesive ink/color/brush style matching ${styleLabel}, consistent proportions, five-fingered hands, uncluttered matching backdrop. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}. ` : ""}No photorealistic live-action photo, no 3D render, no collage, no multiple views, no text, no watermark.`;
+    }
     return `A single-frame PHOTOGRAPH from a big-budget live-action Indian mythological feature film. One real human actor portraying ${character.display_name}, full-body, standing naturally and facing camera, entire figure visible, face clearly visible and sharply focused. ${canonicalLock ? `${canonicalLock} ` : ""}Identity bible: ${identity.slice(0, 620)}. Tradition: ${(character.tradition_note || "").slice(0, 120)}. ${wardrobeLine} Photographed on a real cinematic set with a fitting atmospheric background, anamorphic 50mm cinema lens, shallow depth of field, dramatic motivated key light and subtle rim light, natural human proportions, realistic eyes and hands, restrained film color grade, high dynamic range. ${negativeRule ? `CRITICAL EXCLUSIONS: ${negativeRule}. ` : ""}Must look like a frame captured by a professional movie camera, NOT concept art. Absolutely no illustration, no painting, no cartoon, no anime, no CGI, no 3D render, no game character, no plastic skin, no collage, no multiple views, no text, no watermark.`;
   }
 
@@ -1250,7 +1544,7 @@ function App() {
 
   function computeAutoClipPlanPreview(mode = storyProductionMode, durationSec = storyTargetDuration, scenesVal = storySceneCount) {
     const isDoc = mode === "documentary";
-    const dur = Math.max(20, Number(durationSec) || (isDoc ? 240 : 45));
+    const dur = Math.max(20, Math.min(MAX_STORY_DURATION_SEC, Number(durationSec) || (isDoc ? 240 : 45)));
     const aspect = isDoc ? "16:9 Landscape" : "9:16 Vertical";
     const dims = isDoc ? "1920×1080" : "1080×1920";
     let clips;
@@ -1298,7 +1592,7 @@ function App() {
           production_mode: storyProductionMode,
           scenes: storySceneCount === "auto" ? "auto" : Number(storySceneCount),
           scene_count: storySceneCount === "auto" ? "auto" : Number(storySceneCount),
-          target_duration_seconds: Number(storyTargetDuration) || (preview.isDoc ? 240 : 45),
+          target_duration_seconds: Math.max(20, Math.min(MAX_STORY_DURATION_SEC, Number(storyTargetDuration) || (preview.isDoc ? 240 : 45))),
           story_driven: preview.isDoc || Number(storyTargetDuration) >= 90 || storySceneCount === "auto",
           visual_style: storyVisualStyle,
           voice_preset: storyVoicePreset,
@@ -1328,12 +1622,84 @@ function App() {
       setSceneAudios({});
       setAnimatedClips({});
       setVoiceoverUrl("");
+      setCharacterVoices({});
       setPlanDirty(false);
     } catch (err) {
       setStoryError(err.message || "One-Prompt Storyboard generation failed.");
     } finally {
       setStoryBusy(false);
     }
+  }
+
+  function resolveVoiceForScene(scene) {
+    const bibles = Array.isArray(selectedPlan?.character_bibles) ? selectedPlan.character_bibles : [];
+    const dialogueText = String(scene?.dialogue_hindi ?? scene?.narration ?? "").trim();
+    const explicitCharId = String(scene?.speaker_character_id || "").trim();
+
+    const byId = id => bibles.find(c => String(c.character_id || "") === id);
+    let pickedChar = null;
+    let chosenVoiceId = "";
+
+    if (explicitCharId === "narrator") {
+      chosenVoiceId = projectVoiceChoice;
+    } else if (explicitCharId && byId(explicitCharId)) {
+      pickedChar = byId(explicitCharId);
+      chosenVoiceId = characterVoices[explicitCharId] || "";
+    } else {
+      // Auto-match speaker prefix in dialogue (e.g. "कृष्ण:", "सुदामा:", "Krishna:")
+      const prefixMatch = dialogueText.match(/^([^:：\n]{1,40})[:：]/);
+      if (prefixMatch) {
+        const prefixLow = prefixMatch[1].trim().toLowerCase();
+        const prefixedChar = bibles.find(c => {
+          const cidLow = String(c.character_id || "").toLowerCase();
+          const cnameLow = String(c.display_name || "").toLowerCase();
+          const nameTokens = cnameLow.split(/[\s,()/]+/).filter(t => t.length >= 2);
+          return (
+            (cnameLow && (prefixLow.includes(cnameLow) || cnameLow.includes(prefixLow))) ||
+            (cidLow && prefixLow.includes(cidLow.replace(/-/g, " "))) ||
+            nameTokens.some(t => prefixLow.includes(t))
+          );
+        });
+        if (prefixedChar) {
+          pickedChar = prefixedChar;
+          chosenVoiceId = characterVoices[prefixedChar.character_id] || "";
+        }
+      }
+      // Fallback: if scene matches a single character (or first overridden character in scene)
+      if (!chosenVoiceId && bibles.length) {
+        const sceneChars = matchCharactersForScene(scene);
+        const overridden = sceneChars.find(c => Boolean(characterVoices[c.character_id]));
+        if (overridden) {
+          pickedChar = overridden;
+          chosenVoiceId = characterVoices[overridden.character_id];
+        } else if (!pickedChar && sceneChars.length === 1) {
+          pickedChar = sceneChars[0];
+        }
+      }
+    }
+
+    const usedFallback = !chosenVoiceId;
+    const effectiveVoiceId = chosenVoiceId || projectVoiceChoice || "Charon";
+    const opt = PROJECT_VOICE_OPTIONS.find(v => v.id === effectiveVoiceId) || PROJECT_VOICE_OPTIONS[0];
+    const isToddler = Boolean(opt?.presetId);
+    const voicePreset = opt?.presetId === "hindi_toddler_boy_3_4"
+      ? "toddler_boy"
+      : opt?.presetId === "hindi_toddler_girl_2"
+        ? "toddler_girl"
+        : (opt?.id === "Aoede" || opt?.id === "Gacrux")
+          ? "female_hindi"
+          : "male_hindi";
+
+    return {
+      voiceId: effectiveVoiceId,
+      voice: isToddler ? "" : effectiveVoiceId,
+      preset_id: opt?.presetId || "",
+      toddler_articulation: isToddler,
+      voice_preset: voicePreset,
+      label: opt?.label || effectiveVoiceId,
+      speakerName: pickedChar?.display_name || "Narrator",
+      usedFallback,
+    };
   }
 
   async function generateSceneAudio(scene, projectOverride = selectedProject) {
@@ -1344,19 +1710,17 @@ function App() {
     setSceneAudioBusy(key);
     setVoiceError("");
     try {
-      const genderPreset =
-        scene.speaker_gender === "female"
-          ? "female_hindi"
-          : scene.speaker_gender === "child"
-            ? (storyVoicePreset.includes("toddler") ? storyVoicePreset : "toddler_boy")
-            : storyVoicePreset;
+      const resolvedVoice = resolveVoiceForScene(scene);
       const response = await studioFetch(`${API}/api/voiceover/gemini`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: textVal,
           language: proj.language || "Hindi",
-          voice_preset: genderPreset,
+          voice: resolvedVoice.voice || undefined,
+          preset_id: resolvedVoice.preset_id || undefined,
+          toddler_articulation: resolvedVoice.toddler_articulation,
+          voice_preset: resolvedVoice.voice_preset,
           project_id: proj.id,
           project_title: proj.title,
           scene_number: scene.scene_number,
@@ -1365,8 +1729,35 @@ function App() {
       const data = await safeParseJson(response);
       if (!response.ok) throw new Error(data.detail || "Scene Hindi audio generation failed.");
       const dataUrl = `data:${data.mime_type || "audio/wav"};base64,${data.audio_data}`;
-      const meta = { provider: data.provider, model: data.model, voice: data.voice, mimeType: data.mime_type || "audio/wav" };
+      const voiceOverDurationSec = await measureAudioDataUrlDurationSec(dataUrl);
+      const meta = {
+        provider: data.provider,
+        model: data.model,
+        voice: data.voice || resolvedVoice.voiceId,
+        voiceLabel: resolvedVoice.label,
+        speakerName: resolvedVoice.speakerName,
+        mimeType: data.mime_type || "audio/wav",
+        voiceOverDurationSec: voiceOverDurationSec > 0 ? voiceOverDurationSec : null,
+      };
       setSceneAudios(curr => ({ ...curr, [key]: { dataUrl, metadata: meta } }));
+      if (voiceOverDurationSec > 0) {
+        const syncedSingleDur = Math.max(2.5, Math.min(6.0, Math.ceil(voiceOverDurationSec * 2) / 2));
+        setSelectedPlan(curr => {
+          if (!curr?.scenes) return curr;
+          return {
+            ...curr,
+            scenes: curr.scenes.map(sc => {
+              if (Number(sc.scene_number) !== Number(scene.scene_number)) return sc;
+              const next = { ...sc, vo_duration_sec: voiceOverDurationSec };
+              if (!sc.anim_duration_override) {
+                next.anim_duration_seconds = syncedSingleDur;
+              }
+              return next;
+            }),
+          };
+        });
+        setPlanDirty(true);
+      }
       try { await saveSceneAudio(proj.id, key, dataUrl, meta); } catch { /* ignore storage quota */ }
       if (driveStatus?.connected) loadDriveStatusAndAssets();
       return dataUrl;
@@ -1405,7 +1796,7 @@ function App() {
       // created character references are available in this same batch.
       const availableImages = await loadProjectImages(selectedProject.id);
       setSceneImages(availableImages);
-      for (const scene of selectedPlan.scenes) {
+      for (const scene of sortScenesByIndex(selectedPlan.scenes)) {
         const key = String(scene.scene_number);
         if (isValidImageDataUrl(availableImages[key])) continue;
         const ok = await generateSceneImage(scene, availableImages);
@@ -1413,6 +1804,58 @@ function App() {
         availableImages[key] = ok;
       }
     } finally { setBatchBusy(false); }
+  }
+
+  async function animateAllApprovedImages(onlyFailed = false) {
+    if (!selectedProject || !selectedPlan?.scenes?.length || batchAnimateBusy) return;
+    const orderedScenes = sortScenesByIndex(selectedPlan.scenes);
+    const targets = orderedScenes.filter(sc => {
+      const k = String(sc.scene_number);
+      const hasImg = isValidImageDataUrl(sceneImages[k]);
+      const isApproved = !imageApprovalGate || approvedImages[k] === true;
+      const hasVid = isValidMediaDataOrUrl(animatedClips[k]?.dataUrl);
+      if (!hasImg || !isApproved) return false;
+      if (onlyFailed) return batchClipProgress[k]?.status === "error";
+      return !hasVid;
+    });
+    if (!targets.length) return;
+
+    setBatchAnimateBusy(true);
+    setAnimationError("");
+    const initProgress = { ...batchClipProgress };
+    targets.forEach(sc => {
+      initProgress[String(sc.scene_number)] = { status: "queued", error: "" };
+    });
+    setBatchClipProgress(initProgress);
+
+    const concurrency = Math.max(1, Math.min(2, Number(batchAnimateConcurrency) || 2));
+    let cursor = 0;
+
+    async function worker() {
+      while (cursor < targets.length) {
+        const idx = cursor;
+        cursor += 1;
+        const sc = targets[idx];
+        const k = String(sc.scene_number);
+        setBatchClipProgress(curr => ({ ...curr, [k]: { status: "running", error: "" } }));
+        try {
+          const videoUrl = await generateSceneVideoSmart(sc);
+          if (videoUrl) {
+            setBatchClipProgress(curr => ({ ...curr, [k]: { status: "done", error: "" } }));
+          } else {
+            setBatchClipProgress(curr => ({ ...curr, [k]: { status: "error", error: "No video returned — tap Retry" } }));
+          }
+        } catch (err) {
+          setBatchClipProgress(curr => ({ ...curr, [k]: { status: "error", error: err?.message || "Failed" } }));
+        }
+      }
+    }
+
+    try {
+      await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
+    } finally {
+      setBatchAnimateBusy(false);
+    }
   }
 
   async function downloadSceneImage(scene) {
@@ -1439,25 +1882,54 @@ function App() {
     setAnimationStatusText("Queueing ZeroGPU animation job...");
     setAnimationError("");
     try {
-      const requestedDur = Math.max(2.0, Math.min(6.0, Number(scene.anim_duration_seconds) || 4.0));
-      const data = await submitAndPollAnimationJob(
-        `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
-        {
-          image_data: imgSrc,
-          motion_prompt: `${motion}. Natural breathing, wind-flowing hair and garments, drifting atmospheric particles and subtle facial life with smooth parallax motion.`,
-          aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
-          camera_motion: scene.camera_motion || "dolly_push_in",
-          video_engine: projectVideoEngine,
-          duration_seconds: requestedDur,
-          fps: Number(scene.anim_fps) || 24,
-          motion_strength: Number(scene.motion_strength) || 0.65,
-          seed: 42
-        },
-        API,
-        jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Animating...")
-      );
+      const voDurSec = Number(scene.vo_duration_sec || sceneAudios[sceneNumber]?.metadata?.voiceOverDurationSec || 0);
+      const isManualOverride = Boolean(scene.anim_duration_override);
+      const fallbackDur = Math.max(2.0, Math.min(6.0, Number(scene.anim_duration_seconds) || 4.0));
+      const splitPlan = !isManualOverride && voDurSec > 6.0 ? computeVoSubClipPlan(voDurSec, fallbackDur, 6.0) : null;
+      const syncedSingleDur = !isManualOverride && voDurSec > 0 && voDurSec <= 6.0
+        ? Math.max(2.5, Math.min(6.0, Math.ceil(voDurSec * 2) / 2))
+        : fallbackDur;
+      const requestedDur = splitPlan ? splitPlan.perClipSec : syncedSingleDur;
+      const basePayload = {
+        image_data: imgSrc,
+        motion_prompt: `${motion}. Natural breathing, wind-flowing hair and garments, drifting atmospheric particles and subtle facial life with smooth parallax motion.`,
+        aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
+        camera_motion: scene.camera_motion || "dolly_push_in",
+        video_engine: projectVideoEngine,
+        duration_seconds: requestedDur,
+        fps: Number(scene.anim_fps) || 24,
+        motion_strength: Number(scene.motion_strength) || 0.65,
+        seed: 42
+      };
+      const data = splitPlan
+        ? await submitAndPollChainedAnimationJob(
+            `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
+            basePayload,
+            API,
+            splitPlan.clipDurations,
+            jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Chaining sub-clips...")
+          )
+        : await submitAndPollAnimationJob(
+            `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
+            basePayload,
+            API,
+            jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Animating...")
+          );
       const videoUrl = data.videoDataUrl || (data.video_data ? `data:${data.mime_type || "video/mp4"};base64,${data.video_data}` : "");
-      const record = { dataUrl: videoUrl, metadata: { provider: data.provider, model: data.model, duration_seconds: data.duration_seconds, fps: data.fps, resolution_note: data.resolution_note } };
+      const record = {
+        dataUrl: videoUrl,
+        metadata: {
+          provider: data.provider,
+          model: data.model,
+          duration_seconds: data.duration_seconds,
+          fps: data.fps,
+          resolution_note: data.resolution_note,
+          auto_split: Boolean(data.auto_split),
+          sub_clip_count: data.sub_clip_count || 1,
+          sub_clip_durations: data.sub_clip_durations || [Number(data.duration_seconds) || requestedDur],
+          sub_clips: Array.isArray(data.sub_clips) ? data.sub_clips : undefined,
+        },
+      };
       if (data.videoBlobUrl && data.videoBlobUrl.startsWith("blob:")) {
         try { URL.revokeObjectURL(data.videoBlobUrl); } catch {}
       }
@@ -1586,8 +2058,9 @@ function App() {
       // Fix 2: Per-scene retry isolation
       const results = { success: 0, imageFailures: [], audioFailures: [], videoFailures: [] };
       
-      for (let i = 0; i < total; i += 1) {
-        const scene = selectedPlan.scenes[i];
+      const orderedScenes = sortScenesByIndex(selectedPlan.scenes);
+      for (let i = 0; i < orderedScenes.length; i += 1) {
+        const scene = orderedScenes[i];
         const key = String(scene.scene_number);
         
         try {
@@ -1723,9 +2196,9 @@ function App() {
     });
   }
   async function renderCinematicDraft() {
-    const scenes = (selectedPlan?.scenes || []).filter(scene => {
+    const scenes = sortScenesByIndex(selectedPlan?.scenes || []).filter(scene => {
       const num = String(scene.scene_number);
-      return Boolean(animatedClips[num]?.dataUrl || sceneImages[num]);
+      return Boolean(isValidMediaDataOrUrl(animatedClips[num]?.dataUrl) || isValidImageDataUrl(sceneImages[num]));
     });
     if (!scenes.length) { setRenderError("Generate at least one scene image or AI animation before rendering."); return; }
     if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { setRenderError("This browser does not support video export. Try the latest Chrome on desktop."); return; }
@@ -1749,27 +2222,38 @@ function App() {
             el.src = sceneImages[key];
           });
         }
-        let video = null;
-        if (animatedClips[key]?.dataUrl) {
-          video = await new Promise(resolve => {
-            const vid = document.createElement("video");
-            vid.muted = true;
-            vid.playsInline = true;
-            vid.loop = true;
-            vid.preload = "auto";
-            let settled = false;
-            const done = result => {
-              if (!settled) { settled = true; resolve(result); }
-            };
-            vid.onloadeddata = () => done(vid);
-            vid.onerror = () => done(null);
-            window.setTimeout(() => done(vid.readyState >= 2 ? vid : null), 5000);
-            vid.src = animatedClips[key].dataUrl;
-            vid.load();
-          });
-          if (video) videoElementsToCleanup.push(video);
+        const clipRec = animatedClips[key];
+        const rawSubUrls = Array.isArray(clipRec?.metadata?.sub_clips) && clipRec.metadata.sub_clips.length > 1
+          ? clipRec.metadata.sub_clips.map(sc => sc?.dataUrl).filter(Boolean)
+          : clipRec?.dataUrl
+            ? [clipRec.dataUrl]
+            : [];
+        const loadVid = (src, shouldLoop) => new Promise(resolve => {
+          const vid = document.createElement("video");
+          vid.muted = true;
+          vid.playsInline = true;
+          vid.loop = shouldLoop;
+          vid.preload = "auto";
+          let settled = false;
+          const done = result => {
+            if (!settled) { settled = true; resolve(result); }
+          };
+          vid.onloadeddata = () => done(vid);
+          vid.onerror = () => done(null);
+          window.setTimeout(() => done(vid.readyState >= 2 ? vid : null), 5000);
+          vid.src = src;
+          vid.load();
+        });
+        const subVideos = [];
+        for (const u of rawSubUrls) {
+          const v = await loadVid(u, false);
+          if (v) {
+            subVideos.push(v);
+            videoElementsToCleanup.push(v);
+          }
         }
-        return { scene, img, video };
+        const video = subVideos[0] || null;
+        return { scene, img, video, subVideos, activeSubIdx: 0 };
       }));
       const mimeType = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(type => MediaRecorder.isTypeSupported(type));
       if (!mimeType) throw new Error("This browser has no supported WebM video encoder.");
@@ -1880,28 +2364,29 @@ function App() {
         }
       }
 
-      const CROSSFADE_MS = 380;
+      const CROSSFADE_MS = !autoTransitionsAndSfx || autoTransition === "none" ? 0 : 400;
       const AUDIO_LEAD_IN_SEC = 0.22;
       const AUDIO_TAIL_PAD_MS = 480;
       const sceneAudioSources = [];
       let prestartedVideoEntry = null;
 
-      const drawEntryVisual = (targetEntry, targetT, alpha = 1) => {
+      const drawEntryVisual = (targetEntry, targetT, alpha = 1, offsetX = 0) => {
         if (!targetEntry || alpha <= 0) return;
         ctx.save();
         ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-        if (targetEntry.video && targetEntry.video.readyState >= 2 && targetEntry.video.videoWidth > 0) {
-          const vw = targetEntry.video.videoWidth;
-          const vh = targetEntry.video.videoHeight;
+        const activeVid = (targetEntry.subVideos && targetEntry.subVideos[targetEntry.activeSubIdx || 0]) || targetEntry.video;
+        if (activeVid && activeVid.readyState >= 2 && activeVid.videoWidth > 0) {
+          const vw = activeVid.videoWidth;
+          const vh = activeVid.videoHeight;
           const vScale = Math.max(width / vw, height / vh);
           const dw = vw * vScale;
           const dh = vh * vScale;
-          ctx.drawImage(targetEntry.video, (width - dw) / 2, (height - dh) / 2, dw, dh);
+          ctx.drawImage(activeVid, (width - dw) / 2 + offsetX, (height - dh) / 2, dw, dh);
         } else if (targetEntry.img) {
           const img = targetEntry.img;
           const scale = Math.max(width / img.width, height / img.height) * (1.02 + 0.08 * targetT);
           const dw = img.width * scale, dh = img.height * scale;
-          ctx.drawImage(img, (width - dw) / 2 - (targetT - 0.5) * 24, (height - dh) / 2, dw, dh);
+          ctx.drawImage(img, (width - dw) / 2 - (targetT - 0.5) * 24 + offsetX, (height - dh) / 2, dw, dh);
         }
         ctx.restore();
       };
@@ -1935,6 +2420,7 @@ function App() {
             ? (entry.scene.has_lip_sync ? "dialogue" : "narration")
             : captionStyle;
 
+          entry.activeSubIdx = 0;
           if (entry.video) {
             if (prestartedVideoEntry !== entry) {
               entry.video.currentTime = 0;
@@ -1948,10 +2434,25 @@ function App() {
             const elapsedMs = performance.now() - start;
             const remainingMs = Math.max(0, sceneMs - elapsedMs);
             const t = Math.min(1, elapsedMs / sceneMs);
-            const inCrossfade = Boolean(nextEntry) && remainingMs <= CROSSFADE_MS;
+            // Advance seamlessly across chained VO sub-clips instead of looping a single clip
+            if (entry.subVideos && entry.subVideos.length > 1) {
+              const targetIdx = Math.min(entry.subVideos.length - 1, Math.floor(t * entry.subVideos.length));
+              if (targetIdx !== entry.activeSubIdx) {
+                const prevVid = entry.subVideos[entry.activeSubIdx];
+                if (prevVid) prevVid.pause();
+                entry.activeSubIdx = targetIdx;
+                const nextSub = entry.subVideos[targetIdx];
+                if (nextSub) {
+                  nextSub.currentTime = 0;
+                  nextSub.play().catch(() => {});
+                }
+              }
+            }
+            const inCrossfade = CROSSFADE_MS > 0 && Boolean(nextEntry) && remainingMs <= CROSSFADE_MS;
 
             if (inCrossfade && nextEntry.video && prestartedVideoEntry !== nextEntry) {
               prestartedVideoEntry = nextEntry;
+              nextEntry.activeSubIdx = 0;
               nextEntry.video.currentTime = 0;
               nextEntry.video.play().catch(() => {});
             }
@@ -1959,8 +2460,13 @@ function App() {
             ctx.fillStyle = "#080707"; ctx.fillRect(0, 0, width, height);
             if (inCrossfade) {
               const fadeProgress = Math.max(0, Math.min(1, 1 - remainingMs / CROSSFADE_MS));
-              drawEntryVisual(nextEntry, fadeProgress * 0.04, 1);
-              drawEntryVisual(entry, t, 1 - fadeProgress);
+              if (autoTransition === "smoothleft") {
+                drawEntryVisual(entry, t, 1, -width * fadeProgress);
+                drawEntryVisual(nextEntry, fadeProgress * 0.04, 1, width * (1 - fadeProgress));
+              } else {
+                drawEntryVisual(nextEntry, fadeProgress * 0.04, autoTransition === "dissolve" ? fadeProgress : 1);
+                drawEntryVisual(entry, t, 1 - fadeProgress);
+              }
             } else {
               const openingAlpha = index === 0 && elapsedMs < 180 ? Math.max(0, Math.min(1, elapsedMs / 180)) : 1;
               drawEntryVisual(entry, t, openingAlpha);
@@ -1993,7 +2499,9 @@ function App() {
             if (Math.round(t * 100) % 10 === 0) setRenderProgress(Math.round(((index + t) / loaded.length) * 100));
             await new Promise(resolve => requestAnimationFrame(resolve));
           }
-          if (entry.video) {
+          if (entry.subVideos?.length) {
+            entry.subVideos.forEach(sv => { try { sv.pause(); } catch {} });
+          } else if (entry.video) {
             entry.video.pause();
           }
         }
@@ -2016,7 +2524,8 @@ function App() {
         title: `${selectedProject.title} WebM Draft`,
       });
       setRenderProgress(100);
-    } catch (error) { setRenderError(error.message || "Could not render the video draft."); }
+      return blob;
+    } catch (error) { setRenderError(error.message || "Could not render the video draft."); return null; }
     finally {
       videoElementsToCleanup.forEach(vid => { try { vid.pause(); vid.removeAttribute("src"); } catch { /* ignore */ } });
       if (stream) stream.getTracks().forEach(track => track.stop());
@@ -2024,11 +2533,288 @@ function App() {
     }
   }
 
-  async function convertDraftToMp4() {
-    if (!webmBlob) { setRenderError("Render a cinematic WebM draft first."); return; }
+  function getEffectiveOutroCtaText() {
+    const parts = [];
+    if (ctaLikeCommentSubscribe) parts.push("Like • Comment • Subscribe");
+    if (ctaFollow) parts.push("Follow");
+    return parts.join(" • ");
+  }
+
+  function estimateTotalStorySeconds() {
+    const scenes = sortScenesByIndex(selectedPlan?.scenes || []);
+    return scenes.reduce((sum, sc) => {
+      const k = String(sc.scene_number);
+      const voDur = Number(sc.vo_duration_sec || sceneAudios[k]?.metadata?.voiceOverDurationSec || 0);
+      const clipDur = Number(animatedClips[k]?.metadata?.duration_seconds || 0);
+      const planned = Number(sc.duration_sec || sc.duration_seconds || 5);
+      return sum + Math.max(voDur, clipDur, planned, 2);
+    }, 0);
+  }
+
+  async function buildStoryExportManifest() {
+    const isReel = selectedProject?.format === "reel";
+    const width = isReel ? 1080 : 1920;
+    const height = isReel ? 1920 : 1080;
+    const scenes = sortScenesByIndex(selectedPlan?.scenes || []);
+    const clips = [];
+    const sfxTracks = [];
+    let runningOffset = 0;
+    const effTransType = autoTransitionsAndSfx ? (autoTransition || "fade") : "none";
+    const effTransDur = effTransType === "none" ? 0 : 0.4;
+
+    for (const sc of scenes) {
+      const k = String(sc.scene_number);
+      const rec = animatedClips[k];
+      const voRec = sceneAudios[k];
+      const voDur = Number(sc.vo_duration_sec || voRec?.metadata?.voiceOverDurationSec || 0);
+      const fallbackDur = Number(sc.duration_sec || sc.duration_seconds || 5);
+      const totalDur = Math.max(2, voDur || Number(rec?.metadata?.duration_seconds) || fallbackDur);
+      const subClips = Array.isArray(rec?.metadata?.sub_clips) && rec.metadata.sub_clips.length ? rec.metadata.sub_clips : null;
+
+      if (autoTransitionsAndSfx) {
+        for (const cue of detectSceneSfxCues(sc)) {
+          sfxTracks.push({
+            scene_number: Number(sc.scene_number),
+            type: cue,
+            start_sec: Number(runningOffset.toFixed(2)),
+          });
+        }
+      }
+
+      if (subClips) {
+        for (let i = 0; i < subClips.length; i += 1) {
+          const sub = subClips[i];
+          const subDur = Math.max(2, Number(sub.duration_seconds) || totalDur / subClips.length);
+          clips.push({
+            scene_number: Number(sc.scene_number),
+            sub_clip_index: i,
+            duration_sec: Number(subDur.toFixed(2)),
+            video_data: sub.dataUrl?.startsWith("data:") ? sub.dataUrl : undefined,
+            video_url: sub.dataUrl?.startsWith("http") ? sub.dataUrl : undefined,
+            audio_data: i === 0 && isValidMediaDataOrUrl(voRec?.dataUrl) && voRec.dataUrl.startsWith("data:") ? voRec.dataUrl : undefined,
+            audio_url: i === 0 && isValidMediaDataOrUrl(voRec?.dataUrl) && voRec.dataUrl.startsWith("http") ? voRec.dataUrl : undefined,
+          });
+          runningOffset = Math.max(0, runningOffset + subDur - effTransDur);
+        }
+      } else if (isValidMediaDataOrUrl(rec?.dataUrl) || isValidImageDataUrl(sceneImages[k])) {
+        clips.push({
+          scene_number: Number(sc.scene_number),
+          sub_clip_index: 0,
+          duration_sec: Number(totalDur.toFixed(2)),
+          video_data: isValidMediaDataOrUrl(rec?.dataUrl) && rec.dataUrl.startsWith("data:") ? rec.dataUrl : undefined,
+          video_url: isValidMediaDataOrUrl(rec?.dataUrl) && rec.dataUrl.startsWith("http") ? rec.dataUrl : undefined,
+          image_data: !isValidMediaDataOrUrl(rec?.dataUrl) && isValidImageDataUrl(sceneImages[k]) && sceneImages[k].startsWith("data:") ? sceneImages[k] : undefined,
+          audio_data: isValidMediaDataOrUrl(voRec?.dataUrl) && voRec.dataUrl.startsWith("data:") ? voRec.dataUrl : undefined,
+          audio_url: isValidMediaDataOrUrl(voRec?.dataUrl) && voRec.dataUrl.startsWith("http") ? voRec.dataUrl : undefined,
+        });
+        runningOffset = Math.max(0, runningOffset + totalDur - effTransDur);
+      }
+    }
+
+    // Double-enforce strict numeric clip ordering in manifest
+    clips.sort((a, b) => (a.scene_number - b.scene_number) || (a.sub_clip_index - b.sub_clip_index));
+
+    const effectiveCtaText = getEffectiveOutroCtaText();
+    const effectiveCtaEnabled = Boolean(effectiveCtaText);
+    let stickerB64 = "";
+    if (effectiveCtaEnabled) {
+      const pngBlob = await generateOutroCtaPngBlob(width, height, effectiveCtaText);
+      if (pngBlob) {
+        stickerB64 = await new Promise(resolve => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => resolve("");
+          reader.readAsDataURL(pngBlob);
+        });
+      }
+    }
+
+    return {
+      project_id: selectedProject?.id,
+      title: selectedPlan?.title || selectedProject?.title || "Sanatan Story",
+      output_filename: safeSlugFilename(selectedProject?.title || "sanatan-story", "full-story", "mp4"),
+      width,
+      height,
+      fps: 24,
+      cta_flags: {
+        include_like_comment_subscribe: Boolean(ctaLikeCommentSubscribe),
+        include_follow: Boolean(ctaFollow),
+      },
+      transition: {
+        type: effTransType,
+        duration_sec: effTransDur,
+      },
+      sfx_enabled: Boolean(autoTransitionsAndSfx),
+      sfx_tracks: sfxTracks,
+      outro_cta: {
+        enabled: effectiveCtaEnabled,
+        duration_sec: 4.5,
+        text: effectiveCtaText,
+        ...(stickerB64 ? { sticker_png_base64: stickerB64 } : {}),
+      },
+      clips,
+    };
+  }
+
+  async function buildFullStoryMp4() {
+    if (!selectedProject || !selectedPlan?.scenes?.length || buildFullStoryBusy || renderBusy || mp4Busy) return;
+    const totalEstSec = Math.min(MAX_STORY_DURATION_SEC, estimateTotalStorySeconds());
+    setBuildFullStoryBusy(true);
+    setRenderError("");
+    setManifestFallbackNotice(null);
+    setMp4Progress(2);
+
+    try {
+      if (totalEstSec <= CLIENT_WASM_MAX_SECONDS) {
+        setMp4Status(`Short story (~${Math.round(totalEstSec)}s ≤ ${CLIENT_WASM_MAX_SECONDS}s): Rendering + stitching real MP4 on-device (tablet-safe WASM)…`);
+        const renderedBlob = await renderCinematicDraft();
+        if (renderedBlob) {
+          await convertDraftToMp4(renderedBlob, totalEstSec);
+        }
+        return;
+      }
+
+      // >45s (up to 300s / 5 min): real server-side or GitHub Actions FFmpeg stitch (NEVER auto-open raw JSON or print dialog)
+      setMp4Status(`Full story (~${Math.round(totalEstSec)}s > ${CLIENT_WASM_MAX_SECONDS}s): Preparing ordered FFmpeg stitch job…`);
+      setMp4Progress(15);
+      const manifest = await buildStoryExportManifest();
+      if (!manifest.clips.length) {
+        throw new Error("Generate at least one scene image or video clip before building MP4.");
+      }
+
+      setMp4Status("Sending ordered clips + SFX + CTA to FFmpeg stitch backend…");
+      setMp4Progress(35);
+      try {
+        const resp = await studioFetch(`${API}/api/studio/export/stitch-manifest`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: createRequestTimeoutSignal(300_000),
+          body: JSON.stringify(manifest),
+        });
+        if (resp.ok) {
+          const mp4Blob = await resp.blob();
+          const prevUrl = finalMp4Preview?.blobUrl;
+          if (prevUrl?.startsWith("blob:")) {
+            try { URL.revokeObjectURL(prevUrl); } catch {}
+          }
+          const previewUrl = URL.createObjectURL(mp4Blob);
+          setFinalMp4Preview({
+            blobUrl: previewUrl,
+            blob: mp4Blob,
+            fileName: manifest.output_filename,
+            sizeBytes: mp4Blob.size,
+            source: "Python + FFmpeg Stitch Backend",
+          });
+          await exportMediaFile({
+            blob: mp4Blob,
+            fileName: manifest.output_filename,
+            title: `${selectedProject.title} Full Story MP4`,
+          });
+          setMp4Progress(100);
+          setMp4Status("Full Story MP4 ready — preview below & downloaded!");
+          return;
+        }
+        if (![404, 405, 501].includes(resp.status)) {
+          const errData = await resp.json().catch(() => ({}));
+          throw new Error(errData.detail || `Backend FFmpeg stitch HTTP ${resp.status}`);
+        }
+      } catch (backendErr) {
+        if (backendErr?.name !== "TypeError") {
+          console.warn("Backend stitch returned error:", backendErr);
+        }
+      }
+
+      // Fallback 2: Dispatch real GitHub Actions FFmpeg workflow via Worker proxy (URL-only manifest, never huge inline base64)
+      const urlOnlyClips = manifest.clips.map(c => ({
+        scene_number: c.scene_number,
+        sub_clip_index: c.sub_clip_index,
+        duration_sec: c.duration_sec,
+        ...(c.video_url ? { video_url: c.video_url } : {}),
+        ...(c.image_url ? { image_url: c.image_url } : {}),
+        ...(c.audio_url ? { audio_url: c.audio_url } : {}),
+      }));
+      const urlOnlyManifest = {
+        ...manifest,
+        outro_cta: {
+          enabled: manifest.outro_cta.enabled,
+          duration_sec: manifest.outro_cta.duration_sec,
+          text: manifest.outro_cta.text,
+        },
+        clips: urlOnlyClips,
+      };
+      const hasMissingRemoteUrls = urlOnlyClips.some(c => !c.video_url && !c.image_url);
+      if (hasMissingRemoteUrls) {
+        setMp4Progress(0);
+        setMp4Status("Backend FFmpeg stitch unreachable — local media clips require the Python backend /api/studio/export/stitch-manifest (exceeds GitHub dispatch 60 KB limit).");
+        setManifestFallbackNotice({
+          manifest: urlOnlyManifest,
+          fileName: manifest.output_filename.replace(/\.mp4$/i, ".manifest.json"),
+          reason: "Local-only media clips cannot fit inside GitHub workflow_dispatch (60 KB cap). Start/connect the Python FFmpeg backend at /api/studio/export/stitch-manifest, or host clips on public HTTPS URLs to dispatch GitHub Actions.",
+          actionsUrl: "https://github.com/swamisatyendranath/sanatan-facebook-automation/actions/workflows/story-stitch-mp4.yml",
+        });
+        return;
+      }
+
+      setMp4Status("Trying GitHub Actions FFmpeg stitch workflow (compact URL manifest)…");
+      setMp4Progress(60);
+      try {
+        const ghResp = await studioFetch(`${API}/api/studio/export/trigger-github-stitch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            manifest: urlOnlyManifest,
+            output_name: manifest.output_filename,
+            ref: "premium-upgrade",
+          }),
+        });
+        const ghData = await ghResp.json().catch(() => ({}));
+        if (ghResp.ok && ghData.dispatched) {
+          setMp4Progress(100);
+          setMp4Status(`GitHub Actions FFmpeg stitch dispatched for ${ghData.output_name}! Download the MP4 artifact once completed.`);
+          setManifestFallbackNotice({
+            manifest: urlOnlyManifest,
+            fileName: manifest.output_filename.replace(/\.mp4$/i, ".manifest.json"),
+            reason: "Workflow dispatched! Open Actions to monitor and download the consolidated MP4 artifact.",
+            actionsUrl: ghData.actions_url,
+          });
+          return;
+        }
+        setManifestFallbackNotice({
+          manifest: urlOnlyManifest,
+          fileName: manifest.output_filename.replace(/\.mp4$/i, ".manifest.json"),
+          reason: ghData.detail || "Connect Python FFmpeg backend or set GITHUB_DISPATCH_TOKEN secret on Worker to stitch >45s stories automatically.",
+          actionsUrl: "https://github.com/swamisatyendranath/sanatan-facebook-automation/actions/workflows/story-stitch-mp4.yml",
+        });
+      } catch (ghErr) {
+        setManifestFallbackNotice({
+          manifest: urlOnlyManifest,
+          fileName: manifest.output_filename.replace(/\.mp4$/i, ".manifest.json"),
+          reason: ghErr?.message || "Server-side FFmpeg stitch endpoint is not reachable yet.",
+          actionsUrl: "https://github.com/swamisatyendranath/sanatan-facebook-automation/actions/workflows/story-stitch-mp4.yml",
+        });
+      }
+      setMp4Progress(0);
+      setMp4Status("Action needed: enable Python FFmpeg backend or GITHUB_DISPATCH_TOKEN for >45s stories.");
+    } catch (err) {
+      setRenderError(err.message || "Full Story MP4 build failed.");
+      setMp4Status("Build stopped.");
+    } finally {
+      setBuildFullStoryBusy(false);
+    }
+  }
+
+  async function convertDraftToMp4(blobOverride = null, durationOverride = null) {
+    const sourceBlob = blobOverride instanceof Blob ? blobOverride : webmBlob;
+    if (!sourceBlob) { setRenderError("Render a cinematic WebM draft first."); return; }
+    const estDurationSec = Number(durationOverride || estimateTotalStorySeconds() || 0);
+    if (estDurationSec > CLIENT_WASM_MAX_SECONDS) {
+      setRenderError(`In-browser FFmpeg WASM is guarded to ≤ ${CLIENT_WASM_MAX_SECONDS}s on 8GB Android tablets. Use "Build Full Story MP4" for manifest-based backend / GitHub Actions FFmpeg stitching (up to 300s).`);
+      return;
+    }
     setMp4Busy(true); setMp4Progress(1); setMp4Status("Starting MP4 converter…"); setRenderError("");
     let ffmpeg;
     const engineUrls = [];
+    const tempFilesToClean = [];
     try {
       setMp4Status("Preparing converter modules…");
       const [{ FFmpeg }, { fetchFile }] = await Promise.all([import("@ffmpeg/ffmpeg"), import("@ffmpeg/util")]);
@@ -2064,17 +2850,45 @@ function App() {
       await ffmpeg.load({ coreURL, wasmURL });
       setMp4Progress(25);
       setMp4Status("Preparing your video…");
-      await ffmpeg.writeFile("sanatan-input.webm", await fetchFile(webmBlob));
+      await ffmpeg.writeFile("sanatan-input.webm", await fetchFile(sourceBlob));
+      tempFilesToClean.push("sanatan-input.webm");
+
+      const execArgs = ["-i", "sanatan-input.webm"];
+      const effCtaText = getEffectiveOutroCtaText();
+      if (effCtaText && estDurationSec >= 5) {
+        const isReel = selectedProject?.format === "reel";
+        const ctaBlob = await generateOutroCtaPngBlob(isReel ? 720 : 1280, isReel ? 1280 : 720, effCtaText);
+        if (ctaBlob) {
+          await ffmpeg.writeFile("outro-cta.png", await fetchFile(ctaBlob));
+          tempFilesToClean.push("outro-cta.png");
+          const ctaStart = Math.max(0, estDurationSec - 4.5).toFixed(2);
+          execArgs.push(
+            "-loop", "1", "-i", "outro-cta.png",
+            "-filter_complex", `[1:v]format=rgba,fade=t=in:st=${ctaStart}:d=0.6:alpha=1[cta];[0:v][cta]overlay=0:0:enable='between(t,${ctaStart},${estDurationSec.toFixed(2)})':shortest=1[vout]`,
+            "-map", "[vout]", "-map", "0:a?"
+          );
+        }
+      }
       setMp4Status("Encoding MP4…");
-      await ffmpeg.exec(["-i", "sanatan-input.webm", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "sanatan-output.mp4"]);
+      execArgs.push("-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "sanatan-output.mp4");
+      tempFilesToClean.push("sanatan-output.mp4");
+      await ffmpeg.exec(execArgs);
       setMp4Status("Preparing download…");
       const output = await ffmpeg.readFile("sanatan-output.mp4");
       const mp4 = new Blob([output.buffer], { type: "video/mp4" });
-      const mp4FileName = buildDescriptiveFileName({
-        prefix: "Project",
-        title: selectedProject.title,
-        fallback: "FinalVideo",
-        ext: "mp4",
+      try { await ffmpeg.deleteFile("sanatan-input.webm"); } catch {}
+      try { await ffmpeg.deleteFile("outro-cta.png"); } catch {}
+      try { await ffmpeg.deleteFile("sanatan-output.mp4"); } catch {}
+      const mp4FileName = safeSlugFilename(selectedProject.title, "full-story", "mp4");
+      if (finalMp4Preview?.blobUrl?.startsWith("blob:")) {
+        try { URL.revokeObjectURL(finalMp4Preview.blobUrl); } catch {}
+      }
+      setFinalMp4Preview({
+        blobUrl: URL.createObjectURL(mp4),
+        blob: mp4,
+        fileName: mp4FileName,
+        sizeBytes: mp4.size,
+        source: "Client FFmpeg WASM (≤45s tablet-safe)",
       });
       await exportMediaFile({ blob: mp4, fileName: mp4FileName, title: `${selectedProject.title} MP4` });
       if (driveStatus?.connected) {
@@ -2139,8 +2953,11 @@ function App() {
         setRenderError("MP4 conversion failed: " + (error.message || "browser memory or codec limitation") + ". On phone/tablet, try a shorter draft or use desktop Chrome.");
       }
     } finally {
-      // Fix 5: Safe cleanup - terminate FFmpeg and revoke all blob URLs
+      // Fix 5: Safe cleanup - delete WASM FS files, terminate FFmpeg, and revoke all blob URLs
       if (ffmpeg) {
+        for (const fname of tempFilesToClean) {
+          try { await ffmpeg.deleteFile(fname); } catch {}
+        }
         try {
           ffmpeg.terminate();
         } catch (termErr) {
@@ -2245,9 +3062,7 @@ function App() {
             { value: 120, label: "2 min (120s)" },
             { value: 180, label: "3 min (180s)" },
             { value: 240, label: "4 min (240s)" },
-            { value: 300, label: "5 min (300s)" },
-            { value: 480, label: "8 min (480s)" },
-            { value: 600, label: "10 min (600s)" },
+            { value: 300, label: "5 min (300s max)" },
           ]
         : [
             { value: 30, label: "30 seconds" },
@@ -2255,8 +3070,9 @@ function App() {
             { value: 60, label: "60 seconds" },
             { value: 90, label: "90 seconds (Story-Driven)" },
             { value: 120, label: "120 seconds (2 min Story)" },
-            { value: 150, label: "150 seconds (2.5 min Story)" },
-            { value: 180, label: "180 seconds (3 min Full Story)" },
+            { value: 180, label: "180 seconds (3 min Story)" },
+            { value: 240, label: "240 seconds (4 min Story)" },
+            { value: 300, label: "300 seconds (5 min max)" },
           ];
 
     return (
@@ -2677,7 +3493,7 @@ function App() {
 
               <div className="two-fields">
                 <div><label className="field-label">LANGUAGE</label><select className="text-input" value={form.language} onChange={e => setForm({...form,language:e.target.value})}><option>Hindi</option><option>English</option><option>Hinglish</option></select></div>
-                <div><label className="field-label">DURATION</label><select className="text-input" value={form.duration} onChange={e => setForm({...form,duration:e.target.value})}><option value="30">30 seconds</option><option value="60">60 seconds</option><option value="180">3 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="900">15 minutes</option></select></div>
+                <div><label className="field-label">DURATION</label><select className="text-input" value={form.duration} onChange={e => setForm({...form,duration:e.target.value})}><option value="30">30 seconds</option><option value="60">60 seconds</option><option value="120">2 minutes</option><option value="180">3 minutes</option><option value="240">4 minutes</option><option value="300">5 minutes (max)</option></select></div>
               </div>
               <label className="field-label">VISUAL DIRECTION</label>
               <select className="text-input" value={form.style} onChange={e => setForm({...form,style:e.target.value})}>
@@ -2734,7 +3550,7 @@ function App() {
             <div className="plan-block"><label>FULL NARRATION</label><p className="narration-text">{selectedPlan.full_narration}</p>
               <div className="voiceover-tools">
                 <label className="vs-inline-select">
-                  <span>Project Voice</span>
+                  <span>Project Voice (Narrator)</span>
                   <select
                     value={projectVoiceChoice}
                     onChange={e => {
@@ -2748,6 +3564,35 @@ function App() {
                 <button className="secondary-btn" type="button" onClick={generateVoiceover} disabled={voiceBusy}>{voiceBusy ? <LoaderCircle className="spin" size={15}/> : <AudioLines size={15}/>} {voiceBusy ? "Generating Hindi voice…" : voiceoverUrl ? "Regenerate voiceover" : "Generate AI voiceover"}</button>
                 {voiceoverUrl && <button className="secondary-btn" type="button" onClick={downloadVoiceover}><Download size={15}/> Download WAV</button>}
               </div>
+              {Array.isArray(selectedPlan.character_bibles) && selectedPlan.character_bibles.length > 0 && (
+                <div style={{ marginTop: "10px", display: "grid", gap: "8px" }}>
+                  <label style={{ fontSize: "10px", letterSpacing: "1.2px", color: "#d6b878", fontWeight: 700 }}>
+                    CHARACTER VOICES (FALLBACK → PROJECT VOICE)
+                  </label>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                    {selectedPlan.character_bibles.map(ch => {
+                      const cid = String(ch.character_id || "");
+                      if (!cid) return null;
+                      return (
+                        <label className="vs-inline-select" key={cid}>
+                          <span>{ch.display_name || cid}</span>
+                          <select
+                            value={characterVoices[cid] || ""}
+                            onChange={e => {
+                              const val = e.target.value;
+                              setCharacterVoices(curr => ({ ...curr, [cid]: val }));
+                              setPlanDirty(true);
+                            }}
+                          >
+                            <option value="">Use Project Voice (Fallback)</option>
+                            {PROJECT_VOICE_OPTIONS.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               {voiceoverUrl && <audio className="voiceover-player" controls controlsList="nodownload" preload="metadata" src={voiceoverUrl}/>}
               {voiceError && <div className="notice"><AlertCircle size={16}/>{voiceError}</div>}
             </div>
@@ -2884,15 +3729,162 @@ function App() {
               </button>
               <button className="secondary-btn" type="button" onClick={generateAllSceneImages} disabled={batchBusy || allScenesBatchBusy || !!imageBusy || characterSheetBusy || imageServiceConfigured === false}>{batchBusy || characterSheetBusy ? <LoaderCircle className="spin" size={15}/> : <Image size={15}/>} {batchBusy || characterSheetBusy ? "Building character sheets & scenes…" : "Generate character sheets + all scenes"}</button>
               {imageServiceConfigured === false && <span className="service-warning">Configure NVIDIA, Gemini, or Cloudflare credentials in Render to enable image generation.</span>}
-              <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || (!Object.keys(sceneImages).length && !Object.keys(animatedClips).length)}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
-              <button className="secondary-btn" type="button" onClick={convertDraftToMp4} disabled={mp4Busy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
-              {(mp4Busy || mp4Status) && <div className="mp4-progress-panel" role="status" aria-live="polite"><div className="mp4-progress-copy"><span>{mp4Status}</span><strong>{mp4Progress}%</strong></div><div className="mp4-progress-track"><div className="mp4-progress-fill" style={{width: mp4Progress + "%"}}/></div></div>}
+              <label className="vs-inline-select">
+                <span>Auto Transition</span>
+                <select value={autoTransition} onChange={e => setAutoTransition(e.target.value)} disabled={!autoTransitionsAndSfx}>
+                  <option value="fade">Smooth Crossfade (0.4s)</option>
+                  <option value="dissolve">Dissolve (0.4s)</option>
+                  <option value="smoothleft">Smooth Slide Left (0.4s)</option>
+                  <option value="none">Hard Cut (None)</option>
+                </select>
+              </label>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "10px 14px", width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid #3c3428", background: "#14120f" }}>
+                <label className="vs-inline-select watermark-toggle-label" style={{ cursor: "pointer" }}>
+                  <input type="checkbox" checked={ctaLikeCommentSubscribe} onChange={e => setCtaLikeCommentSubscribe(e.target.checked)} />
+                  <span>Include Like / Comment / Subscribe</span>
+                </label>
+                <label className="vs-inline-select watermark-toggle-label" style={{ cursor: "pointer" }}>
+                  <input type="checkbox" checked={ctaFollow} onChange={e => setCtaFollow(e.target.checked)} />
+                  <span>Include Follow</span>
+                </label>
+                <label className="vs-inline-select watermark-toggle-label" style={{ cursor: "pointer" }}>
+                  <input type="checkbox" checked={autoTransitionsAndSfx} onChange={e => setAutoTransitionsAndSfx(e.target.checked)} />
+                  <span>Auto-apply Transitions &amp; SFX (lightning, impact, whoosh, chime)</span>
+                </label>
+              </div>
+              <button
+                className="primary-btn"
+                type="button"
+                onClick={buildFullStoryMp4}
+                disabled={buildFullStoryBusy || renderBusy || mp4Busy || (!Object.keys(sceneImages).length && !Object.keys(animatedClips).length)}
+                title="≤45s uses tablet-safe client FFmpeg WASM; >45s (up to 300s) uses backend / GitHub Actions FFmpeg stitch"
+              >
+                {buildFullStoryBusy || renderBusy || mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>}
+                {buildFullStoryBusy || renderBusy || mp4Busy
+                  ? `Building MP4 ${renderBusy ? renderProgress : mp4Progress}%`
+                  : "Build Full Story MP4"}
+              </button>
+              <button className="secondary-btn" type="button" onClick={renderCinematicDraft} disabled={renderBusy || buildFullStoryBusy || (!Object.keys(sceneImages).length && !Object.keys(animatedClips).length)}>{renderBusy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>} {renderBusy ? `Rendering ${renderProgress}%` : "Render cinematic draft"}</button>
+              <button className="secondary-btn" type="button" onClick={() => convertDraftToMp4()} disabled={mp4Busy || buildFullStoryBusy || !webmBlob}>{mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {mp4Busy ? `Converting MP4 ${mp4Progress}%` : "Export MP4"}</button>
+              {(renderBusy || mp4Busy || buildFullStoryBusy || mp4Status) && <div className="mp4-progress-panel" role="status" aria-live="polite"><div className="mp4-progress-copy"><span>{renderBusy ? `Rendering draft timeline… ${renderProgress}%` : mp4Status}</span><strong>{renderBusy ? renderProgress : mp4Progress}%</strong></div><div className="mp4-progress-track"><div className="mp4-progress-fill" style={{width: (renderBusy ? renderProgress : mp4Progress) + "%"}}/></div></div>}
+              {finalMp4Preview?.blobUrl && (
+                <div className="plan-block" style={{ width: "100%", marginTop: "8px", borderColor: "#2f6b4b" }}>
+                  <div className="prompt-label-row">
+                    <label>FINAL FULL-STORY MP4 READY ({Math.max(1, Math.round((finalMp4Preview.sizeBytes || 0) / 1024))} KB · {finalMp4Preview.source})</label>
+                    <button
+                      className="primary-btn"
+                      type="button"
+                      onClick={() => exportMediaFile({ blob: finalMp4Preview.blob, fileName: finalMp4Preview.fileName, title: finalMp4Preview.fileName })}
+                    >
+                      <Download size={14}/> Download MP4
+                    </button>
+                  </div>
+                  <video controls playsInline preload="metadata" src={finalMp4Preview.blobUrl} style={{ width: "100%", maxHeight: "420px", borderRadius: "8px", background: "#000" }} />
+                </div>
+              )}
+              {manifestFallbackNotice && (
+                <div className="notice" style={{ width: "100%", flexDirection: "column", alignItems: "flex-start", gap: "8px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <AlertCircle size={16}/>
+                    <span>{manifestFallbackNotice.reason}</span>
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                    {manifestFallbackNotice.actionsUrl && (
+                      <a className="secondary-btn" href={manifestFallbackNotice.actionsUrl} target="_blank" rel="noreferrer">
+                        <ExternalLink size={14}/> Open GitHub Stitch Workflow
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      className="text-copy-btn"
+                      onClick={() => exportMediaFile({
+                        blob: new Blob([JSON.stringify(manifestFallbackNotice.manifest, null, 2)], { type: "application/json" }),
+                        fileName: manifestFallbackNotice.fileName,
+                        title: manifestFallbackNotice.fileName,
+                      })}
+                    >
+                      <Download size={13}/> Download manifest JSON (advanced)
+                    </button>
+                  </div>
+                </div>
+              )}
               {planSavedNote && <span className="draft-status">{planSavedNote}</span>}
               <button className="secondary-btn" type="button" onClick={downloadPromptPack}><Download size={15}/> Download prompt pack</button>
-              <button className="secondary-btn" type="button" onClick={() => copyPrompt((selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\n${scene.visual_prompt || ""}`).join("\n\n"), "all")}>
+              <button className="secondary-btn" type="button" onClick={() => copyPrompt(sortScenesByIndex(selectedPlan.scenes || []).map(scene => `SCENE ${scene.scene_number}\n${scene.visual_prompt || ""}`).join("\n\n"), "all")}>
                 {copiedPrompt === "all" ? <Check size={15}/> : <Copy size={15}/>} {copiedPrompt === "all" ? "Copied all" : "Copy all image prompts"}
               </button>
             </div>
+            {(() => {
+              const ordered = sortScenesByIndex(selectedPlan.scenes || []);
+              const total = ordered.length;
+              const imgReady = ordered.filter(s => isValidImageDataUrl(sceneImages[String(s.scene_number)])).length;
+              const imgApproved = ordered.filter(s => isValidImageDataUrl(sceneImages[String(s.scene_number)]) && (!imageApprovalGate || approvedImages[String(s.scene_number)] === true)).length;
+              const audReady = ordered.filter(s => isValidMediaDataOrUrl(sceneAudios[String(s.scene_number)]?.dataUrl)).length;
+              const vidReady = ordered.filter(s => isValidMediaDataOrUrl(animatedClips[String(s.scene_number)]?.dataUrl)).length;
+              const pendingAnimateCount = ordered.filter(s => {
+                const k = String(s.scene_number);
+                return isValidImageDataUrl(sceneImages[k]) && (!imageApprovalGate || approvedImages[k] === true) && !isValidMediaDataOrUrl(animatedClips[k]?.dataUrl);
+              }).length;
+              const failedCount = ordered.filter(s => batchClipProgress[String(s.scene_number)]?.status === "error").length;
+              return (
+                <div
+                  style={{
+                    position: "sticky",
+                    top: "8px",
+                    zIndex: 8,
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    padding: "10px 14px",
+                    margin: "10px 0 12px",
+                    borderRadius: "10px",
+                    border: "1px solid #5c4b2c",
+                    background: "rgba(22, 18, 14, 0.96)",
+                    backdropFilter: "blur(6px)",
+                  }}
+                >
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", fontSize: "12px", color: "#eee3cf" }}>
+                    <strong>Images Ready: {imgReady} / {total}</strong>
+                    <span>·</span>
+                    <span>Approved: {imgApproved} / {total}</span>
+                    <span>·</span>
+                    <span>Audio: {audReady} / {total}</span>
+                    <span>·</span>
+                    <span>Video: {vidReady} / {total}</span>
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+                    <label className="vs-inline-select" style={{ margin: 0 }}>
+                      <span>Concurrency</span>
+                      <select value={batchAnimateConcurrency} onChange={e => setBatchAnimateConcurrency(Number(e.target.value))}>
+                        <option value={1}>1 (Safest)</option>
+                        <option value={2}>2 (8GB Tablet)</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      disabled={batchAnimateBusy || pendingAnimateCount === 0}
+                      onClick={() => animateAllApprovedImages(false)}
+                    >
+                      {batchAnimateBusy ? <LoaderCircle className="spin" size={14}/> : <Film size={14}/>}
+                      {batchAnimateBusy ? "Animating Batch…" : `Animate All Approved Images (${pendingAnimateCount})`}
+                    </button>
+                    {failedCount > 0 && (
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        disabled={batchAnimateBusy}
+                        onClick={() => animateAllApprovedImages(true)}
+                      >
+                        <RotateCcw size={13}/> Retry Failed ({failedCount})
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
             {(selectedPlan.character_bibles || []).map(character => {
               const sheetKey = `character-sheet:${character.character_id}`;
               const sheetImg = sceneImages[sheetKey];
@@ -2915,12 +3907,25 @@ function App() {
               );
             })}
             {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}{animationError && <div className="notice"><AlertCircle size={16}/>{animationError}</div>}{renderError && <div className="notice"><AlertCircle size={16}/>{renderError}</div>}
-            <div className="scene-grid">{(selectedPlan.scenes || []).map(scene => {
+            <div className="scene-grid">{sortScenesByIndex(selectedPlan.scenes || []).map(scene => {
               const sceneKey = String(scene.scene_number);
-              const clip = animatedClips[sceneKey];
+              const rawClip = animatedClips[sceneKey];
+              const hasValidVideo = isValidMediaDataOrUrl(rawClip?.dataUrl);
+              const clip = hasValidVideo ? rawClip : null;
               const sceneImg = isValidImageDataUrl(sceneImages[sceneKey]) ? sceneImages[sceneKey] : "";
-              const sceneAud = sceneAudios[sceneKey];
+              const rawAud = sceneAudios[sceneKey];
+              const hasValidAudio = isValidMediaDataOrUrl(rawAud?.dataUrl);
+              const sceneAud = hasValidAudio ? rawAud : null;
               const dialogueVal = scene.dialogue_hindi ?? scene.narration ?? "";
+              const voDurVal = Number(scene.vo_duration_sec || sceneAud?.metadata?.voiceOverDurationSec || 0);
+              const splitInfo = computeVoSubClipPlan(voDurVal, scene.duration_sec || scene.duration_seconds || 5, 6.0);
+              const existingClipDur = Number(clip?.metadata?.duration_seconds || 0);
+              const hasMismatch = voDurVal > 0 && existingClipDur > 0 && existingClipDur + 0.6 < voDurVal;
+              const syncedAnimDur = voDurVal > 0 && !scene.anim_duration_override
+                ? (voDurVal > 6.0 ? splitInfo.effectiveDurSec : Math.max(2.5, Math.min(6.0, Math.ceil(voDurVal * 2) / 2)))
+                : (Number(scene.anim_duration_seconds) || 4.0);
+              const batchState = batchClipProgress[sceneKey];
+              const isLipSync = Boolean(scene.has_lip_sync);
               return (
                 <article className="scene-card" key={scene.scene_number}>
                   <div className="scene-card-top">
@@ -2929,24 +3934,61 @@ function App() {
                       {scene.chapter && <small style={{ display: "block", color: "#d4af37", fontSize: 11 }}>{scene.chapter}</small>}
                     </div>
                     <div className="scene-card-meta-badges">
-                      <span className="scene-timing-meta">{scene.duration_sec || scene.duration_seconds}s · {scene.aspect_ratio || (selectedProject?.format === "reel" ? "9:16" : "16:9")} · {scene.has_lip_sync ? "LIP-SYNC" : "I2V MOTION"}</span>
+                      <span className="scene-timing-meta">{scene.duration_sec || scene.duration_seconds}s · {scene.aspect_ratio || (selectedProject?.format === "reel" ? "9:16" : "16:9")} · {isLipSync ? "LIP-SYNC" : "ANIMATE"}</span>
+                      {(splitInfo.isSplit || hasMismatch || voDurVal > 0) && (
+                        <span
+                          className="scene-asset-pill"
+                          style={{
+                            borderColor: hasMismatch ? "#a84a2d" : "#7a6133",
+                            background: hasMismatch ? "#2b1510" : "#221b11",
+                            color: hasMismatch ? "#ffb199" : "#f0cf88",
+                          }}
+                        >
+                          {hasMismatch
+                            ? `Mismatch: ${voDurVal.toFixed(1)}s VO vs ${existingClipDur.toFixed(1)}s clip`
+                            : splitInfo.badgeText}
+                        </span>
+                      )}
+                      {batchState?.status && (
+                        <span
+                          className="scene-asset-pill"
+                          style={{
+                            borderColor: batchState.status === "error" ? "#a84a2d" : batchState.status === "done" ? "#2f6b4b" : "#7a6133",
+                            color: batchState.status === "error" ? "#ffb199" : batchState.status === "done" ? "#7ed8a6" : "#f0cf88",
+                          }}
+                        >
+                          Batch: {batchState.status.toUpperCase()}
+                        </span>
+                      )}
                       <div className="scene-asset-badges">
                         <span className={`scene-asset-pill ${sceneImg ? "done" : ""}`}>Image {sceneImg ? "✓" : "—"}</span>
-                        <span className={`scene-asset-pill ${sceneAud?.dataUrl ? "done" : ""}`}>Audio {sceneAud?.dataUrl ? "✓" : "—"}</span>
-                        <span className={`scene-asset-pill ${clip?.dataUrl ? "done" : ""}`}>Video {clip?.dataUrl ? "✓" : "—"}</span>
+                        <span className={`scene-asset-pill ${hasValidAudio ? "done" : ""}`}>Audio {hasValidAudio ? "✓" : "—"}</span>
+                        <span className={`scene-asset-pill ${hasValidVideo ? "done" : ""}`}>Video {hasValidVideo ? "✓" : "—"}</span>
                       </div>
                     </div>
                   </div>
                   <div className="prompt-label-row">
-                    <label>HINDI DIALOGUE / NARRATION (EDITABLE)</label>
-                    <label className="vs-inline-select" style={{ gap: "6px", cursor: "pointer" }}>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(scene.has_lip_sync)}
-                        onChange={e => updateSceneField(scene.scene_number, "has_lip_sync", e.target.checked)}
-                      />
-                      <span>Lip-Sync</span>
-                    </label>
+                    <label>VOICE / HINDI NARRATION (EDITABLE)</label>
+                    <div className="song-label-actions" style={{ alignItems: "center" }}>
+                      <button
+                        className="text-copy-btn"
+                        type="button"
+                        onClick={() => enhanceSceneNarration(scene)}
+                        disabled={sceneEnhanceBusy === `${sceneKey}:narration` || !dialogueVal.trim()}
+                        title={skipEnhance ? "Skip Enhance is ON: uses local cache only" : "Polish Hindi narration/dialogue"}
+                      >
+                        {sceneEnhanceBusy === `${sceneKey}:narration` ? <LoaderCircle className="spin" size={12}/> : <WandSparkles size={12}/>}
+                        {sceneEnhanceBusy === `${sceneKey}:narration` ? "Enhancing…" : "Enhance Narration"}
+                      </button>
+                      <label className="vs-inline-select" style={{ gap: "6px", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={isLipSync}
+                          onChange={e => updateSceneField(scene.scene_number, "has_lip_sync", e.target.checked)}
+                        />
+                        <span>Lip-Sync</span>
+                      </label>
+                    </div>
                   </div>
                   <textarea
                     className="scene-inline-textarea"
@@ -2968,12 +4010,34 @@ function App() {
                       setPlanDirty(true);
                     }}
                   />
-                  <div className="scene-image-actions" style={{ margin: "6px 0" }}>
+                  <div className="scene-image-actions" style={{ margin: "6px 0", flexWrap: "wrap", alignItems: "center" }}>
+                    <label className="vs-inline-select" style={{ marginRight: "4px" }}>
+                      <span>Speaker Voice</span>
+                      <select
+                        value={scene.speaker_character_id || ""}
+                        onChange={e => updateSceneField(scene.scene_number, "speaker_character_id", e.target.value)}
+                      >
+                        <option value="">Auto ({resolveVoiceForScene(scene).speakerName} · {resolveVoiceForScene(scene).usedFallback ? "Project Voice" : "Assigned"})</option>
+                        <option value="narrator">Narrator (Project Voice)</option>
+                        {(selectedPlan.character_bibles || []).map(ch => {
+                          const cid = String(ch.character_id || "");
+                          if (!cid) return null;
+                          const assignedId = characterVoices[cid];
+                          const assignedOpt = assignedId ? PROJECT_VOICE_OPTIONS.find(v => v.id === assignedId) : null;
+                          return (
+                            <option key={cid} value={cid}>
+                              {ch.display_name || cid}{assignedOpt ? ` · ${assignedOpt.id}` : " (Fallback)"}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </label>
                     <button
                       className="text-copy-btn"
                       type="button"
                       onClick={() => generateSceneAudio(scene)}
                       disabled={!dialogueVal.trim() || sceneAudioBusy === sceneKey}
+                      title={`Using voice: ${resolveVoiceForScene(scene).label}`}
                     >
                       {sceneAudioBusy === sceneKey ? <LoaderCircle className="spin" size={13}/> : <AudioLines size={13}/>}
                       {sceneAudioBusy === sceneKey ? "Generating Audio…" : sceneAud?.dataUrl ? "Regenerate Hindi Audio" : "Generate Hindi Audio"}
@@ -2985,7 +4049,14 @@ function App() {
                     )}
                   </div>
                   {sceneAud?.dataUrl && (
-                    <audio className="voiceover-player" controls controlsList="nodownload" preload="metadata" src={sceneAud.dataUrl} style={{ marginBottom: "8px" }}/>
+                    <>
+                      <audio className="voiceover-player" controls controlsList="nodownload" preload="metadata" src={sceneAud.dataUrl} style={{ marginBottom: "4px" }}/>
+                      {(sceneAud.metadata?.voiceLabel || sceneAud.metadata?.voice) && (
+                        <small style={{ color: "#9c9488", display: "block", marginBottom: "6px" }}>
+                          Voice: {sceneAud.metadata.speakerName ? `${sceneAud.metadata.speakerName} · ` : ""}{sceneAud.metadata.voiceLabel || sceneAud.metadata.voice}
+                        </small>
+                      )}
+                    </>
                   )}
                   {sceneImg && (
                     <>
@@ -3085,16 +4156,36 @@ function App() {
                       </select>
                     </label>
                     <label>
-                      <span>Anim Dur</span>
+                      <span>Anim Dur{voDurVal > 0 && !scene.anim_duration_override ? " (VO Auto)" : ""}</span>
                       <select
-                        value={Number(scene.anim_duration_seconds) || 4.0}
-                        onChange={e => updateSceneField(scene.scene_number, "anim_duration_seconds", Number(e.target.value))}
+                        value={scene.anim_duration_override ? (Number(scene.anim_duration_seconds) || 4.0) : (voDurVal > 0 ? "auto_vo" : (Number(scene.anim_duration_seconds) || 4.0))}
+                        onChange={e => {
+                          if (e.target.value === "auto_vo") {
+                            setSelectedPlan(curr => curr?.scenes ? ({
+                              ...curr,
+                              scenes: curr.scenes.map(sc => Number(sc.scene_number) === Number(scene.scene_number) ? { ...sc, anim_duration_override: false } : sc),
+                            }) : curr);
+                            setPlanDirty(true);
+                          } else {
+                            const val = Number(e.target.value);
+                            setSelectedPlan(curr => curr?.scenes ? ({
+                              ...curr,
+                              scenes: curr.scenes.map(sc => Number(sc.scene_number) === Number(scene.scene_number) ? { ...sc, anim_duration_seconds: val, anim_duration_override: true } : sc),
+                            }) : curr);
+                            setPlanDirty(true);
+                          }
+                        }}
                       >
-                        <option value={2.5}>2.5s</option>
-                        <option value={3.5}>3.5s</option>
-                        <option value={4.0}>4.0s</option>
-                        <option value={5.0}>5.0s</option>
-                        <option value={6.0}>6.0s</option>
+                        {voDurVal > 0 && (
+                          <option value="auto_vo">
+                            Auto: {syncedAnimDur.toFixed(1)}s{splitInfo.isSplit ? ` (${splitInfo.clipCount}×${splitInfo.perClipSec.toFixed(1)}s)` : " (VO)"}
+                          </option>
+                        )}
+                        <option value={2.5}>2.5s (Override)</option>
+                        <option value={3.5}>3.5s (Override)</option>
+                        <option value={4.0}>4.0s (Override)</option>
+                        <option value={5.0}>5.0s (Override)</option>
+                        <option value={6.0}>6.0s (Override)</option>
                       </select>
                     </label>
                     <label>
@@ -3109,13 +4200,27 @@ function App() {
                     </label>
                   </div>
 
-                  <button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneVideoSmart(scene)} disabled={!sceneImg || !!animationBusy || allScenesBatchBusy}>
+                  <button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneVideoSmart(scene)} disabled={!sceneImg || !!animationBusy || allScenesBatchBusy || batchAnimateBusy}>
                     {animationBusy === sceneKey ? <LoaderCircle className="spin" size={14}/> : <Film size={14}/>}
                     {animationBusy === sceneKey
-                      ? (animationStatusText || (scene.has_lip_sync ? "Lip-Syncing…" : "Animating…"))
+                      ? (animationStatusText || (isLipSync ? "Lip-Syncing…" : "Animating…"))
                       : clip
-                        ? (scene.has_lip_sync ? "Regenerate Lip-Sync Video" : "Regenerate AI video")
-                        : (scene.has_lip_sync ? "Generate Scene Video (Lip-Sync)" : "Generate Scene Video (Animate)")}
+                        ? (isLipSync ? "Regenerate Lip-Sync" : "Re-animate Scene")
+                        : (isLipSync ? "Lip-Sync Scene" : "Animate Scene")}
+                  </button>
+                  <button
+                    className="secondary-btn scene-generate-btn"
+                    type="button"
+                    onClick={() => enhanceScenePrompt(scene)}
+                    disabled={sceneEnhanceBusy === `${sceneKey}:image` || !(scene.visual_prompt || "").trim()}
+                    title={skipEnhance ? "Skip Enhance is ON: uses local prompt cache only (no API call on cache miss)" : "Reads local cache first; calls image prompt enhancer on cache miss"}
+                  >
+                    {sceneEnhanceBusy === `${sceneKey}:image` ? <LoaderCircle className="spin" size={14}/> : <WandSparkles size={14}/>}
+                    {sceneEnhanceBusy === `${sceneKey}:image`
+                      ? "Enhancing Image Prompt…"
+                      : skipEnhance
+                        ? "Enhance Image Prompt (Cache Only)"
+                        : "Enhance Image Prompt"}
                   </button>
                   <button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneImage(scene)} disabled={!!imageBusy}>
                     {imageBusy === sceneKey ? <LoaderCircle className="spin" size={14}/> : <Image size={14}/>}
@@ -3125,9 +4230,9 @@ function App() {
                   <div className="prompt-label-row">
                     <label>IMAGE PROMPT (EDITABLE)</label>
                     <div className="song-label-actions">
-                      <button className="text-copy-btn" type="button" onClick={() => enhanceScenePrompt(scene)} disabled={sceneEnhanceBusy === sceneKey}>
-                        {sceneEnhanceBusy === sceneKey ? <LoaderCircle className="spin" size={12}/> : <WandSparkles size={12}/>}
-                        {sceneEnhanceBusy === sceneKey ? "Enhancing…" : "Enhance"}
+                      <button className="text-copy-btn" type="button" onClick={() => enhanceScenePrompt(scene)} disabled={sceneEnhanceBusy === `${sceneKey}:image`}>
+                        {sceneEnhanceBusy === `${sceneKey}:image` ? <LoaderCircle className="spin" size={12}/> : <WandSparkles size={12}/>}
+                        {sceneEnhanceBusy === `${sceneKey}:image` ? "Enhancing…" : "Enhance Image"}
                       </button>
                       <button className="text-copy-btn" type="button" onClick={() => copyPrompt(scene.visual_prompt || "", sceneKey)}>
                         {copiedPrompt === sceneKey ? <Check size={13}/> : <Copy size={13}/>} {copiedPrompt === sceneKey ? "Copied" : "Copy"}
@@ -3169,17 +4274,29 @@ function App() {
 
                   <div className="prompt-label-row">
                     <label>ANIMATION PROMPT (EDITABLE)</label>
-                    <button
-                      className="song-clear-btn"
-                      type="button"
-                      disabled={!(scene.animation_prompt || "").trim()}
-                      onClick={() => {
-                        setUndoClear({ field: `scene-anim:${sceneKey}`, value: scene.animation_prompt || "" });
-                        updateSceneField(scene.scene_number, "animation_prompt", "");
-                      }}
-                    >
-                      <X size={12}/> Clear
-                    </button>
+                    <div className="song-label-actions">
+                      <button
+                        className="text-copy-btn"
+                        type="button"
+                        onClick={() => enhanceSceneAnimationPrompt(scene)}
+                        disabled={sceneEnhanceBusy === `${sceneKey}:animation` || !(scene.animation_prompt || scene.motion_prompt || "").trim()}
+                        title={skipEnhance ? "Skip Enhance is ON: uses local cache only" : "Enhance motion/animation prompt"}
+                      >
+                        {sceneEnhanceBusy === `${sceneKey}:animation` ? <LoaderCircle className="spin" size={12}/> : <WandSparkles size={12}/>}
+                        {sceneEnhanceBusy === `${sceneKey}:animation` ? "Enhancing…" : "Enhance Animation"}
+                      </button>
+                      <button
+                        className="song-clear-btn"
+                        type="button"
+                        disabled={!(scene.animation_prompt || "").trim()}
+                        onClick={() => {
+                          setUndoClear({ field: `scene-anim:${sceneKey}`, value: scene.animation_prompt || "" });
+                          updateSceneField(scene.scene_number, "animation_prompt", "");
+                        }}
+                      >
+                        <X size={12}/> Clear
+                      </button>
+                    </div>
                   </div>
                   {undoClear?.field === `scene-anim:${sceneKey}` && (
                     <div className="undo-toast" role="status">
@@ -3207,15 +4324,48 @@ function App() {
                 </article>
               );
             })}</div>
-            <div className="plan-block">
-              <div className="storyboard-sfx-header">
-                <div>
-                  <label>PROJECT SOUND EFFECTS TIMELINE</label>
-                  <p>Attach temple bells, conch, flute or ambient soundscapes directly into your rendered MP4 mix.</p>
+            {(() => {
+              const ordered = sortScenesByIndex(selectedPlan.scenes || []);
+              const total = ordered.length;
+              const vidsReady = ordered.filter(s => isValidMediaDataOrUrl(animatedClips[String(s.scene_number)]?.dataUrl)).length;
+              const allVideosReady = total > 0 && vidsReady === total;
+              const canBuild = allVideosReady || (allowStillOverrideForExport && total > 0);
+              return (
+                <div className="plan-block" style={{ marginTop: "14px", borderColor: allVideosReady ? "#2f6b4b" : "#5c4b2c" }}>
+                  <div className="prompt-label-row" style={{ flexWrap: "wrap", gap: "10px" }}>
+                    <div>
+                      <label>BUILD COMPLETE STORY VIDEO ({vidsReady} / {total} CLIPS ANIMATED)</label>
+                      <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#b7afa2" }}>
+                        Export: {selectedProject?.format === "reel" ? "720×1280 on-device (≤45s WASM) · 1080×1920 full HD backend (>45s)" : "1280×720 on-device (≤45s WASM) · 1920×1080 full HD backend (>45s)"} · Transitions &amp; SFX: {autoTransitionsAndSfx ? "ON" : "OFF"} · CTA: {getEffectiveOutroCtaText() || "OFF"}
+                      </p>
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
+                      {!allVideosReady && (
+                        <label className="vs-inline-select watermark-toggle-label" style={{ cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
+                            checked={allowStillOverrideForExport}
+                            onChange={e => setAllowStillOverrideForExport(e.target.checked)}
+                          />
+                          <span>Override: allow still images for missing clips</span>
+                        </label>
+                      )}
+                      <button
+                        type="button"
+                        className="primary-btn"
+                        disabled={!canBuild || buildFullStoryBusy || renderBusy || mp4Busy}
+                        onClick={buildFullStoryMp4}
+                      >
+                        {buildFullStoryBusy || renderBusy || mp4Busy ? <LoaderCircle className="spin" size={15}/> : <Film size={15}/>}
+                        {buildFullStoryBusy || renderBusy || mp4Busy
+                          ? `Building ${renderBusy ? renderProgress : mp4Progress}%`
+                          : "Build Complete Story Video"}
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <SoundEffectsPanel effects={soundEffects} onChange={updateSoundEffects} />
-            </div>
+              );
+            })()}
             <div className="plan-block">
               <div className="prompt-label-row">
                 <label>THUMBNAIL PROMPT &amp; CANVA PRO DESIGN (1280×720)</label>

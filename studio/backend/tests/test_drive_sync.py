@@ -45,8 +45,9 @@ class _SQLiteConn:
         self._conn = conn
         self._commit = commit
 
-    def execute(self, sql: str, params: dict | None = None) -> _SQLiteResult:
-        cur = self._conn.execute(sql, params or {})
+    def execute(self, sql: object, params: dict | None = None) -> _SQLiteResult:
+        query = str(sql.text) if hasattr(sql, "text") else str(sql)
+        cur = self._conn.execute(query, params or {})
         return _SQLiteResult(cur)
 
     def __enter__(self) -> "_SQLiteConn":

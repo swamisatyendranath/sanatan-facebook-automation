@@ -144,7 +144,7 @@ class ProjectCreate(BaseModel):
     format: Literal["reel", "youtube"] = "reel"
     language: Literal["Hindi", "English", "Hinglish"] = "Hindi"
     style: str = Field(default="Cinematic devotional documentary", max_length=120)
-    duration_seconds: int = Field(default=60, ge=15, le=3600)
+    duration_seconds: int = Field(default=60, ge=15, le=300)
 
 
 def init_db() -> None:
@@ -267,7 +267,7 @@ def patch_project_plan(project_id: str, payload: PlanPatchRequest) -> dict:
 
     merged_plan = json.loads(existing_row["plan_json"]) if existing_row else {}
     incoming = payload.plan or {}
-    for top_key in ("title", "hook", "intro", "full_narration", "thumbnail_prompt", "description", "hashtags", "youtube_tags", "editing_notes", "watermark_text", "show_watermark", "voice_id", "image_model_choice", "video_engine"):
+    for top_key in ("title", "hook", "intro", "full_narration", "thumbnail_prompt", "description", "hashtags", "youtube_tags", "editing_notes", "watermark_text", "show_watermark", "voice_id", "character_voices", "image_model_choice", "video_engine"):
         if top_key in incoming:
             merged_plan[top_key] = incoming[top_key]
     if isinstance(incoming.get("scenes"), list):
@@ -283,12 +283,23 @@ def patch_project_plan(project_id: str, payload: PlanPatchRequest) -> dict:
     return {"plan": merged_plan, "saved": True, "updated_at": now_iso}
 
 
+def _is_photorealistic_project_style(style: str) -> bool:
+    s = (style or "").strip().lower()
+    return s in ("photorealistic_mythology", "cinematic_documentary") or "photorealistic" in s or "documentary" in s
+
+
 def build_gemini_prompt(project: dict) -> str:
     language = project["language"]
-    duration = int(project["duration_seconds"])
-    scene_count = max(4, min(14, round(duration / 12)))
+    duration = max(20, min(300, int(project["duration_seconds"])))
+    scene_count = max(4, min(20, round(duration / 12)))
     aspect = "9:16 vertical" if project["format"] == "reel" else "16:9 horizontal"
     topic_lower = f"{project.get('title', '')} {project.get('topic', '')}".lower()
+    style_val = str(project.get("style") or "")
+    style_requirement_block = (
+        "VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Create a single photorealistic live-action film frame, as if photographed on location for a premium Indian mythological feature film. Show believable human performers with natural anatomy, real skin texture, individual hair, physically crafted textiles and metal ornaments, practical sets/locations, motivated natural or practical lighting, real lens depth and restrained film color. Specify one clear subject, one action, one location, foreground/midground/background, camera distance, lens and light source. Avoid poster layouts and concept-art presentation. No cartoon, anime, illustration, painting, game art, plastic CGI, toy-like skin, exaggerated anatomy, collage, split panels, lettering or watermark."
+        if _is_photorealistic_project_style(style_val)
+        else f'VISUAL STYLE REQUIREMENT (HIGHEST PRIORITY): Strictly follow the selected style "{style_val}". Keep consistent linework, medium, color palette, and character proportions across every scene (strictly two arms and five fingers per hand unless specified, no text/watermark). Do NOT force live-action photorealism when a 2D storybook, comic, miniature, watercolor, or painted style is selected.'
+    )
     iconography_guidance = ""
     if any(term in topic_lower for term in ("shiva", "mahadev", "shiv", "शिव", "महादेव", "शंकर", "नीलकंठ")):
         iconography_guidance = """
@@ -301,10 +312,10 @@ Create a premium, emotionally engaging devotional/mythological video production 
 PROJECT TITLE: {project['title']}
 TOPIC: {project['topic']}
 LANGUAGE: {language}
-TARGET DURATION: {duration} seconds
+TARGET DURATION: {duration} seconds (max 300s / 5 min)
 FORMAT: {aspect}
 VISUAL STYLE: {project['style']}
-VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Create a single photorealistic live-action film frame, as if photographed on location for a premium Indian mythological feature film. Show believable human performers with natural anatomy, real skin texture, individual hair, physically crafted textiles and metal ornaments, practical sets/locations, motivated natural or practical lighting, real lens depth and restrained film color. Specify one clear subject, one action, one location, foreground/midground/background, camera distance, lens and light source. Avoid poster layouts and concept-art presentation. No cartoon, anime, illustration, painting, game art, plastic CGI, toy-like skin, exaggerated anatomy, collage, split panels, lettering or watermark.
+{style_requirement_block}
 ICONOGRAPHY ACCURACY IS ESSENTIAL: Follow established Hindu scriptural and widely recognized traditional iconography for the named deity. Do not invent, omit, swap or duplicate sacred attributes. Describe the deity's canonical attributes explicitly in each relevant scene; if a detail varies by tradition, choose a widely recognized form and keep it consistent throughout. Keep the depiction reverent and culturally respectful. Do not add random extra arms, weapons, crowns, jewelry or symbols. Never put title text inside the generated image.
 {iconography_guidance}
 Create approximately {scene_count} scenes whose durations add up to about {duration} seconds.
@@ -494,6 +505,7 @@ class SceneImageRequest(BaseModel):
         "cinematic_documentary",
         "spiritual_3d_unreal",
         "divine_watercolor",
+        "flat_2d_storybook",
     ] = "photorealistic_mythology"
     model_choice: Literal[
         "auto",
@@ -556,9 +568,11 @@ class PromptEnhanceRequest(BaseModel):
         "cinematic_documentary",
         "spiritual_3d_unreal",
         "divine_watercolor",
+        "flat_2d_storybook",
     ] = "photorealistic_mythology"
     aspect_ratio: Literal["9:16", "16:9", "1:1", "4:5"] = "9:16"
     language: str = Field(default="Hindi", max_length=40)
+    mode: Literal["image", "narration", "animation"] = "image"
 
 
 class ImageUpscaleRequest(BaseModel):
@@ -716,6 +730,27 @@ async def generate_standalone_image(payload: SceneImageRequest) -> dict:
 
 @app.post("/api/studio/images/enhance-prompt")
 async def enhance_studio_prompt(payload: PromptEnhanceRequest) -> dict:
+    if payload.mode == "animation":
+        cleaned = payload.prompt.strip()
+        return {
+            "original_prompt": cleaned,
+            "enhanced_prompt": (
+                f"{cleaned}. Gentle natural breathing, subtle expressive gaze, softly swaying garments "
+                "and drifting ambient particles with smooth forward camera parallax."
+            ),
+            "mode": "animation",
+            "provider": "Builtin Prompt Enhancer",
+            "model": "sanatan-template-enhancer",
+        }
+    if payload.mode == "narration":
+        cleaned = payload.prompt.strip()
+        return {
+            "original_prompt": cleaned,
+            "enhanced_prompt": cleaned,
+            "mode": "narration",
+            "provider": "Builtin Prompt Enhancer",
+            "model": "sanatan-template-enhancer",
+        }
     return await asyncio.to_thread(
         enhance_image_prompt,
         prompt=payload.prompt,
@@ -3114,3 +3149,42 @@ async def google_drive_backup() -> dict:
         raise HTTPException(status_code=502, detail=f"Google Drive upload failed (HTTP {exc.response.status_code}).") from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail="Google Drive upload service is unavailable.") from exc
+
+
+@app.post("/api/studio/export/stitch-manifest")
+async def export_stitch_manifest(request: Request) -> FileResponse:
+    """Consolidate ordered sub-clips + VO tracks + transitions + outro CTA sticker into one MP4 via FFmpeg."""
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+    from starlette.background import BackgroundTask
+    from .story_stitch import stitch_story_manifest
+
+    manifest = await request.json()
+    if not isinstance(manifest, dict) or not manifest.get("clips"):
+        raise HTTPException(status_code=422, detail="Manifest JSON must include a non-empty 'clips' list.")
+
+    tmp_dir = _tempfile.mkdtemp(prefix="sanatan_export_")
+    out_name = str(manifest.get("output_filename") or "sanatan-full-story.mp4").replace("/", "_").replace("\\", "_")
+    if not out_name.lower().endswith(".mp4"):
+        out_name = f"{out_name}.mp4"
+    out_path = _Path(tmp_dir) / out_name
+
+    def _cleanup() -> None:
+        import shutil as _shutil
+        _shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    try:
+        await asyncio.to_thread(stitch_story_manifest, manifest, out_path, allow_local_files=False)
+    except ValueError as exc:
+        _cleanup()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        _cleanup()
+        raise HTTPException(status_code=502, detail=f"FFmpeg stitch failed: {str(exc)[:300]}") from exc
+
+    return FileResponse(
+        path=str(out_path),
+        media_type="video/mp4",
+        filename=out_name,
+        background=BackgroundTask(_cleanup),
+    )

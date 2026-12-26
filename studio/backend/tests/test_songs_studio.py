@@ -3198,41 +3198,45 @@ class SongsStudioFastAPITests(unittest.TestCase):
         token = "a" * 32
         client = TestClient(app)
 
-        with patch.dict(os.environ, {"STUDIO_ACCESS_TOKEN": token}, clear=False):
-            with patch("app.main.read_hf_song_audio", return_value=(b"ID3\x03\x00test-mp3", "audio/mpeg")):
-                missing = client.get("/api/songs/audio", params={"job_id": "hf-test123"})
-                self.assertEqual(missing.status_code, 401)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            audio_path = os.path.join(tmpdir, "test.mp3")
+            with open(audio_path, "wb") as f:
+                f.write(b"ID3\x03\x00test-mp3")
+            with patch.dict(os.environ, {"STUDIO_ACCESS_TOKEN": token}, clear=False):
+                with patch("app.main.get_hf_song_audio_file", return_value=(audio_path, "audio/mpeg")):
+                    missing = client.get("/api/songs/audio", params={"job_id": "hf-test123"})
+                    self.assertEqual(missing.status_code, 401)
 
-                wrong = client.get("/api/songs/audio", params={"job_id": "hf-test123", "key": "wrong"})
-                self.assertEqual(wrong.status_code, 401)
+                    wrong = client.get("/api/songs/audio", params={"job_id": "hf-test123", "key": "wrong"})
+                    self.assertEqual(wrong.status_code, 401)
 
-                by_header = client.get(
-                    "/api/songs/audio",
-                    params={"job_id": "hf-test123"},
-                    headers={"X-Studio-Access-Token": token},
-                )
-                self.assertEqual(by_header.status_code, 200)
-                self.assertEqual(by_header.headers["content-type"], "audio/mpeg")
+                    by_header = client.get(
+                        "/api/songs/audio",
+                        params={"job_id": "hf-test123"},
+                        headers={"X-Studio-Access-Token": token},
+                    )
+                    self.assertEqual(by_header.status_code, 200)
+                    self.assertEqual(by_header.headers["content-type"], "audio/mpeg")
 
-                by_key = client.get("/api/songs/audio", params={"job_id": "hf-test123", "key": token})
-                self.assertEqual(by_key.status_code, 200)
-                self.assertTrue(by_key.content.startswith(b"ID3"))
+                    by_key = client.get("/api/songs/audio", params={"job_id": "hf-test123", "key": token})
+                    self.assertEqual(by_key.status_code, 200)
+                    self.assertTrue(by_key.content.startswith(b"ID3"))
 
-                by_access_key = client.get("/api/songs/audio", params={"job_id": "hf-test123", "access_key": token})
-                self.assertEqual(by_access_key.status_code, 200)
+                    by_access_key = client.get("/api/songs/audio", params={"job_id": "hf-test123", "access_key": token})
+                    self.assertEqual(by_access_key.status_code, 200)
 
-                other_route = client.get("/api/songs/status", params={"key": token})
-                self.assertEqual(other_route.status_code, 401)
+                    other_route = client.get("/api/songs/status", params={"key": token})
+                    self.assertEqual(other_route.status_code, 401)
 
-                tokens_unauth = client.get("/api/songs/tokens-status")
-                self.assertEqual(tokens_unauth.status_code, 401)
+                    tokens_unauth = client.get("/api/songs/tokens-status")
+                    self.assertEqual(tokens_unauth.status_code, 401)
 
-                with patch.dict(os.environ, {"HF_TOKENS": "hf_route_one,hf_route_two", "HF_TOKEN": ""}, clear=False):
-                    tokens_resp = client.get("/api/songs/tokens-status", headers={"X-Studio-Access-Token": token})
-                    self.assertEqual(tokens_resp.status_code, 200)
-                    payload = tokens_resp.json()
-                    self.assertEqual(payload["token_count"], 2)
-                    self.assertEqual(payload["mode"], "token-rotation")
+                    with patch.dict(os.environ, {"HF_TOKENS": "hf_route_one,hf_route_two", "HF_TOKEN": ""}, clear=False):
+                        tokens_resp = client.get("/api/songs/tokens-status", headers={"X-Studio-Access-Token": token})
+                        self.assertEqual(tokens_resp.status_code, 200)
+                        payload = tokens_resp.json()
+                        self.assertEqual(payload["token_count"], 2)
+                        self.assertEqual(payload["mode"], "token-rotation")
 
     def test_voice_presets_crud_routes_require_auth_and_persist(self):
         import base64

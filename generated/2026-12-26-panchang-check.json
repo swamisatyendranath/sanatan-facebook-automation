@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-26",
+  "engine": "swisseph",
+  "mismatches": [],
+  "display": {
+    "date_line": "शनिवार, 26 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "पौष कृष्ण पक्ष",
+    "tithi": "तृतीया",
+    "tithi_sub": "रात्रि 08:05 तक\nतत्पश्चात चतुर्थी",
+    "nakshatra": "पुष्य",
+    "nakshatra_sub": "रात्रि 08:13 तक\nतत्पश्चात आश्लेषा",
+    "yoga": "वैधृति",
+    "yoga_sub": "रात्रि 12:22 तक (27 दिस.)\nतत्पश्चात विष्कम्भ",
+    "karana": "वणिज",
+    "karana_sub": "प्रातः 09:42 तक\nतत्पश्चात विष्टि (भद्रा)",
+    "moon_rashi": "कर्क",
+    "sunrise": "07:11 AM",
+    "sunset": "05:31 PM",
+    "moonrise": "08:14 PM",
+    "moonset": "09:16 AM",
+    "rahukaal": [
+      "09:46 AM",
+      "11:04 AM"
+    ],
+    "yamaganda": [
+      "01:39 PM",
+      "02:56 PM"
+    ],
+    "gulika": [
+      "07:11 AM",
+      "08:29 AM"
+    ],
+    "abhijit": [
+      "12:00 PM",
+      "12:42 PM"
+    ],
+    "abhijit_note": "",
+    "special": "तृतीया तिथि माता गौरी की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.9392767159533323,
+    "waxing": false,
+    "_backend": "swisseph"
+  }
+}

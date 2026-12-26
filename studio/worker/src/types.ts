@@ -34,6 +34,8 @@ export interface Env {
   ACESTEP_API_KEY?: string;
   ACESTEP_SPACE_ID?: string;
   ACESTEP_SPACES?: string;
+  GITHUB_DISPATCH_TOKEN?: string;
+  GITHUB_REPO?: string;
   STUDIO_CORS_ORIGINS?: string;
 }
 

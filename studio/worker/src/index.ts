@@ -2,6 +2,7 @@ import {
   Env,
   HttpError,
   ProjectRecord,
+  arrayBufferToBase64,
   corsHeaders,
   htmlResponse,
   jsonResponse,
@@ -69,12 +70,21 @@ function enforceStudioAccessGuard(request: Request, env: Env, url: URL): Respons
   return null;
 }
 
+function isPhotorealisticStyle(style: string): boolean {
+  const s = String(style || "").trim().toLowerCase();
+  return s === "photorealistic_mythology" || s === "cinematic_documentary" || s.includes("photorealistic") || s.includes("documentary");
+}
+
 function buildGeminiPrompt(project: ProjectRecord): string {
   const language = project.language;
-  const duration = Math.max(20, Math.min(360, Number(project.duration_seconds || 90)));
+  const duration = Math.max(20, Math.min(300, Number(project.duration_seconds || 90)));
   const sceneCount = Math.max(4, Math.min(20, Math.round(duration / 9)));
   const aspect = project.format === "reel" ? "9:16 vertical" : "16:9 horizontal";
   const topicLower = `${project.title} ${project.topic}`.toLowerCase();
+  const useRealismLock = isPhotorealisticStyle(project.style);
+  const styleRequirementBlock = useRealismLock
+    ? `VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Create a single photorealistic live-action film frame, as if photographed on location for a premium Indian mythological feature film. Show believable human performers with natural anatomy (strictly two arms and five fingers per hand), real skin texture, individual hair, physically crafted textiles and metal ornaments, practical sets/locations, motivated natural or practical lighting, real lens depth and restrained film color. No cartoon, anime, illustration, painting, plastic CGI, collage, split panels, lettering or watermark.`
+    : `VISUAL STYLE REQUIREMENT (HIGHEST PRIORITY): Strictly follow the chosen style "${project.style}". Maintain uniform linework/medium, color palette, character proportions, and lighting across every scene (strictly two arms and five fingers per hand unless specified, no text/watermark). Do NOT force live-action photorealism when a 2D storybook, comic, miniature, watercolor, or painted style is selected.`;
 
   let iconographyGuidance = "";
   if (["shiva", "mahadev", "shiv", "शिव", "महादेव", "शंकर", "नीलकंठ"].some((t) => topicLower.includes(t))) {
@@ -89,10 +99,10 @@ Create a complete, viewer-friendly, emotionally engaging devotional/mythological
 PROJECT TITLE: ${project.title}
 TOPIC: ${project.topic}
 LANGUAGE: ${language}
-TARGET DURATION: ${duration} seconds (story-driven pacing up to ~180s for full narrative arcs)
+TARGET DURATION: ${duration} seconds (story-driven pacing up to 300s / 5 min max)
 FORMAT: ${aspect}
 VISUAL STYLE: ${project.style}
-VISUAL REALISM REQUIREMENT (HIGHEST PRIORITY): Create a single photorealistic live-action film frame, as if photographed on location for a premium Indian mythological feature film. Show believable human performers with natural anatomy (strictly two arms and five fingers per hand), real skin texture, individual hair, physically crafted textiles and metal ornaments, practical sets/locations, motivated natural or practical lighting, real lens depth and restrained film color. No cartoon, anime, illustration, painting, plastic CGI, collage, split panels, lettering or watermark.
+${styleRequirementBlock}
 ICONOGRAPHY ACCURACY IS ESSENTIAL: Follow established Hindu scriptural and widely recognized traditional iconography for the named deity. Never put title text inside the generated image.
 ${iconographyGuidance}
 First construct "story_arc" (setup, escalation_turning_point, climax, resolution, required_characters) so NO required character or plot beat disappears mid-story, then write approximately ${sceneCount} scenes totaling about ${duration} seconds.
@@ -179,7 +189,7 @@ async function handleProjectRoutes(request: Request, env: Env, url: URL): Promis
     const format = body.format === "youtube" ? "youtube" : "reel";
     const language = body.language === "English" || body.language === "Hinglish" ? body.language : "Hindi";
     const style = String(body.style || "Cinematic devotional documentary").slice(0, 120);
-    const duration = Math.max(15, Math.min(3600, Math.round(Number(body.duration_seconds || 60))));
+    const duration = Math.max(15, Math.min(300, Math.round(Number(body.duration_seconds || 60))));
 
     const project: ProjectRecord = {
       id: crypto.randomUUID(),
@@ -234,6 +244,7 @@ async function handleProjectRoutes(request: Request, env: Env, url: URL): Promis
         "watermark_text",
         "show_watermark",
         "voice_id",
+        "character_voices",
         "image_model_choice",
         "video_engine",
       ];
@@ -382,6 +393,69 @@ export default {
             script_generation_configured: splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY).length > 0,
           },
           200,
+          request,
+          env,
+        );
+      }
+
+      if (url.pathname === "/api/studio/export/trigger-github-stitch" && method === "POST") {
+        const ghToken = (env.GITHUB_DISPATCH_TOKEN || "").trim();
+        const ghRepo = (env.GITHUB_REPO || "swamisatyendranath/sanatan-facebook-automation").trim();
+        if (!ghToken) {
+          return jsonResponse(
+            {
+              detail:
+                "Server-side FFmpeg is unavailable on Cloudflare Workers and GITHUB_DISPATCH_TOKEN is not configured. Configure the Python backend URL or add GITHUB_DISPATCH_TOKEN secret to dispatch story-stitch-mp4.yml.",
+            },
+            503,
+            request,
+            env,
+          );
+        }
+        const body = (await request.json()) as { manifest?: Record<string, unknown>; output_name?: string; ref?: string };
+        const manifestJson = JSON.stringify(body.manifest || {});
+        const manifestB64 = arrayBufferToBase64(new TextEncoder().encode(manifestJson));
+        if (manifestB64.length > 60_000) {
+          return jsonResponse(
+            { detail: "Manifest exceeds GitHub workflow_dispatch inline input cap (60 KB). Upload media to public HTTPS URLs or use the Python backend FFmpeg stitch endpoint." },
+            413,
+            request,
+            env,
+          );
+        }
+        const outName = String(body.output_name || "sanatan-full-story.mp4").replace(/[^A-Za-z0-9._-]+/g, "_");
+        const ref = String(body.ref || "premium-upgrade");
+        const ghResp = await fetch(
+          `https://api.github.com/repos/${ghRepo}/actions/workflows/story-stitch-mp4.yml/dispatches`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${ghToken}`,
+              Accept: "application/vnd.github+json",
+              "User-Agent": "Sanatan-Studio-Worker",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              ref,
+              inputs: {
+                manifest_json_b64: manifestB64,
+                output_name: outName,
+              },
+            }),
+          },
+        );
+        if (!ghResp.ok) {
+          const errText = (await ghResp.text()).slice(0, 240);
+          return jsonResponse({ detail: `GitHub dispatch failed (HTTP ${ghResp.status}): ${errText}` }, 502, request, env);
+        }
+        return jsonResponse(
+          {
+            dispatched: true,
+            workflow: "story-stitch-mp4.yml",
+            actions_url: `https://github.com/${ghRepo}/actions/workflows/story-stitch-mp4.yml`,
+            output_name: outName,
+          },
+          202,
           request,
           env,
         );
