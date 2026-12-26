@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-25",
+  "date": "2026-12-26",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Friday",
-    "name_hi": "शुक्रवार",
-    "name_sa": "Śukravāra",
-    "name": "Friday",
-    "name_local": "शुक्रवार"
+    "name_en": "Saturday",
+    "name_hi": "शनिवार",
+    "name_sa": "Śanivāra",
+    "name": "Saturday",
+    "name_local": "शनिवार"
   },
   "tithi": {
-    "number": 2,
-    "name": "Dwitiya",
+    "number": 3,
+    "name": "Tritiya",
     "paksha": "Krishna",
-    "full_name": "Krishna Dwitiya",
+    "full_name": "Krishna Tritiya",
     "period": {
-      "start": "2026-12-25 03:07",
-      "end": "2026-12-25 23:26"
+      "start": "2026-12-25 23:26",
+      "end": "2026-12-26 20:05"
     },
-    "name_local": "द्वितीया",
+    "name_local": "तृतीया",
     "paksha_local": "कृष्ण",
-    "full_name_local": "कृष्ण द्वितीया"
+    "full_name_local": "कृष्ण तृतीया"
   },
   "nakshatra": {
-    "number": 7,
-    "name": "Punarvasu",
-    "deity": "Aditi",
-    "full_name": "Punarvasu",
+    "number": 8,
+    "name": "Pushya",
+    "deity": "Brihaspati",
+    "full_name": "Pushya",
     "period": {
-      "start": "2026-12-25 01:47",
-      "end": "2026-12-25 22:50"
+      "start": "2026-12-25 22:50",
+      "end": "2026-12-26 20:13"
     },
-    "name_local": "पुनर्वसु",
-    "deity_local": "अदिति",
-    "full_name_local": "पुनर्वसु"
+    "name_local": "पुष्य",
+    "deity_local": "बृहस्पति",
+    "full_name_local": "पुष्य"
   },
   "yoga": {
-    "number": 25,
-    "name": "Brahma",
-    "full_name": "Brahma",
+    "number": 27,
+    "name": "Vaidhriti",
+    "full_name": "Vaidhriti",
     "period": {
-      "start": "2026-12-24 12:51",
-      "end": "2026-12-25 08:28"
+      "start": "2026-12-26 04:16",
+      "end": "2026-12-27 00:22"
     },
-    "name_local": "ब्रह्म",
-    "full_name_local": "ब्रह्म"
+    "name_local": "वैधृति",
+    "full_name_local": "वैधृति"
   },
   "karana": {
-    "number": 33,
-    "type_num": 4,
-    "name": "Taitila",
-    "full_name": "Taitila",
+    "number": 35,
+    "type_num": 6,
+    "name": "Vanija",
+    "full_name": "Vanija",
     "auspicious": true,
     "period": {
-      "start": "2026-12-25 03:07",
-      "end": "2026-12-25 13:15"
+      "start": "2026-12-25 23:26",
+      "end": "2026-12-26 09:42"
     },
-    "name_local": "तैतिल",
-    "full_name_local": "तैतिल"
+    "name_local": "वणिज",
+    "full_name_local": "वणिज"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -93,7 +93,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Dhanu",
     "saura_maasa_num": 9,
-    "sun_longitude_sidereal": 249.23,
+    "sun_longitude_sidereal": 250.25,
     "samvatsara_key": "Vikruti",
     "samvatsara_num": 24,
     "ritu_key": "Hemanta",
@@ -113,8 +113,8 @@
     "purnimanta_month_local": "पौष"
   },
   "moon_phase": {
-    "phase_index": 17,
-    "illumination": 97.7
+    "phase_index": 18,
+    "illumination": 92.7
   },
   "special_day_flags": {
     "is_ekadashi": false,
@@ -127,20 +127,20 @@
   },
   "next_transitions": {
     "tithi": {
-      "current": "Dwitiya",
-      "next": "Tritiya",
-      "transition_at": "2026-12-25 23:26",
+      "current": "Tritiya",
+      "next": "Chaturthi",
+      "transition_at": "2026-12-26 20:05",
       "source": "Astronomical",
-      "current_local": "द्वितीया",
-      "next_local": "तृतीया"
+      "current_local": "तृतीया",
+      "next_local": "चतुर्थी"
     },
     "nakshatra": {
-      "current": "Punarvasu",
-      "next": "Pushya",
-      "transition_at": "2026-12-25 22:50",
+      "current": "Pushya",
+      "next": "Ashlesha",
+      "transition_at": "2026-12-26 20:13",
       "source": "Astronomical",
-      "current_local": "पुनर्वसु",
-      "next_local": "पुष्य"
+      "current_local": "पुष्य",
+      "next_local": "आश्लेषा"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",
