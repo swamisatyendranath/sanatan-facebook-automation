@@ -34,9 +34,14 @@ import {
   createRequestTimeoutSignal,
   exportMediaFile,
   formatApiError,
+  getPartKey,
+  getPartLabel,
   getStudioAccessToken,
   isPhotorealisticStyle,
+  lookupBySceneKey,
   mediaFileStamp,
+  normalizePartLabel,
+  normalizeSceneKey,
   resizeImageDataUrl,
   safeParseJson,
   setStudioAccessToken,
@@ -74,6 +79,25 @@ function isValidMediaDataOrUrl(value) {
   if (/^(https?:\/\/|blob:)\S+$/i.test(trimmed)) return true;
   const match = trimmed.match(/^data:(audio|video)\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\r\n]+)$/);
   return Boolean(match && match[2].replace(/\s+/g, "").length >= 64);
+}
+
+function isClipComplete(clip, expectedPartCount = 1) {
+  if (!clip || !isValidMediaDataOrUrl(clip.dataUrl)) return false;
+  if (clip.metadata?.partial) return false;
+  const requiredParts = Math.max(1, Number(expectedPartCount) || Number(clip.metadata?.expected_part_count) || 1);
+  if (requiredParts > 1 && Array.isArray(clip.metadata?.sub_clips)) {
+    const validSubs = clip.metadata.sub_clips.filter(s => isValidMediaDataOrUrl(s?.dataUrl)).length;
+    if (validSubs < requiredParts) return false;
+  }
+  return true;
+}
+
+function getClipCompletedPartCount(clip) {
+  if (!clip) return 0;
+  if (Array.isArray(clip.metadata?.sub_clips) && clip.metadata.sub_clips.length) {
+    return clip.metadata.sub_clips.filter(s => isValidMediaDataOrUrl(s?.dataUrl)).length;
+  }
+  return isValidMediaDataOrUrl(clip.dataUrl) ? 1 : 0;
 }
 
 function safeSlugFilename(title, prefix = "FullStory", ext = "mp4") {
@@ -125,9 +149,10 @@ function computeVoSubClipPlan(voDurSec, fallbackSceneDur = 5, maxClipSec = 5.5, 
   // Round UP to 0.1s so total animated length is always >= vo_sec
   const perClipSec = Math.max(2.0, Math.min(hardCap, Math.ceil(rawPer * 10) / 10));
   const clipDurations = Array.from({ length: clipCount }, () => perClipSec);
+  const normSceneNum = normalizeSceneKey(sceneNum) || "1";
   const partLabels = clipCount > 1
-    ? Array.from({ length: clipCount }, (_, i) => `${sceneNum}${String.fromCharCode(65 + i)}`)
-    : [String(sceneNum)];
+    ? Array.from({ length: clipCount }, (_, i) => getPartLabel(normSceneNum, i, clipCount))
+    : [normSceneNum];
   const totalAnimSec = Number(clipDurations.reduce((acc, d) => acc + d, 0).toFixed(1));
   return {
     hasVo: vo > 0,
@@ -425,13 +450,14 @@ async function loadProjectImages(projectId) {
     req.onerror = () => reject(req.error);
   });
   db.close();
-  return Object.fromEntries(rows.map(row => [String(row.sceneNumber), row.dataUrl]));
+  return Object.fromEntries(rows.map(row => [normalizeSceneKey(row.sceneNumber), row.dataUrl]));
 }
 async function saveSceneVideo(projectId, sceneNumber, dataUrl, metadata = {}) {
+  const normKey = normalizeSceneKey(sceneNumber);
   const db = await openMediaDB();
   await new Promise((resolve, reject) => {
     const tx = db.transaction(VIDEO_STORE, "readwrite");
-    tx.objectStore(VIDEO_STORE).put({ key: projectId + ":" + sceneNumber, projectId, sceneNumber, dataUrl, metadata });
+    tx.objectStore(VIDEO_STORE).put({ key: projectId + ":" + normKey, projectId, sceneNumber: normKey, dataUrl, metadata });
     tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
   });
   db.close();
@@ -444,7 +470,7 @@ async function loadProjectVideos(projectId) {
     req.onerror = () => reject(req.error);
   });
   db.close();
-  return Object.fromEntries(rows.map(row => [String(row.sceneNumber), row]));
+  return Object.fromEntries(rows.map(row => [normalizeSceneKey(row.sceneNumber), row]));
 }
 async function saveVoiceover(projectId, dataUrl) {
   const db = await openMediaDB();
@@ -1077,8 +1103,14 @@ function App() {
     setSceneImages({});
     setSceneAudios({});
     setAnimatedClips({});
+    setAnimationBusy("");
+    setAnimationStatusText("");
     setAnimationError("");
+    setImageBusy("");
     setImageError("");
+    setSceneAudioBusy("");
+    setBatchAnimateBusy(false);
+    setBatchEnhanceBusy(false);
     setVoiceoverUrl("");
     setSoundEffects([]);
     setWebmBlob(null);
@@ -1590,9 +1622,17 @@ function App() {
         return {
           ...curr,
           scenes: curr.scenes.map(sc => {
-            const matching = returned.filter(it => Number(it.scene_number) === Number(sc.scene_number));
+            const scNorm = normalizeSceneKey(sc.scene_number);
+            const matching = returned.filter(it => normalizeSceneKey(it.scene_number) === scNorm);
             if (!matching.length) return sc;
-            const first = matching[0];
+            const normalizedParts = matching.map((m, idx) => ({
+              part_label: normalizePartLabel(m.part_label, scNorm, idx, matching.length),
+              motion_prompt: m.motion_prompt,
+              camera_angle: m.camera_angle,
+              subject_count: m.subject_count,
+              negative_prompt: m.negative_prompt,
+            }));
+            const first = normalizedParts[0];
             return {
               ...sc,
               animation_prompt: first.motion_prompt || sc.animation_prompt,
@@ -1600,13 +1640,7 @@ function App() {
               camera_angle: first.camera_angle || sc.camera_angle,
               subject_count: first.subject_count || sc.subject_count,
               negative_prompt: first.negative_prompt || sc.negative_prompt,
-              animation_parts: matching.map(m => ({
-                part_label: m.part_label,
-                motion_prompt: m.motion_prompt,
-                camera_angle: m.camera_angle,
-                subject_count: m.subject_count,
-                negative_prompt: m.negative_prompt,
-              })),
+              animation_parts: normalizedParts,
             };
           }),
         };
@@ -1981,23 +2015,34 @@ function App() {
     if (!selectedProject || !selectedPlan?.scenes?.length || batchAnimateBusy) return;
     const orderedScenes = sortScenesByIndex(selectedPlan.scenes);
     const targets = orderedScenes.filter(sc => {
-      const k = String(sc.scene_number);
-      const hasImg = isValidImageDataUrl(sceneImages[k]);
-      const isApproved = !imageApprovalGate || approvedImages[k] === true;
-      const hasVid = isValidMediaDataOrUrl(animatedClips[k]?.dataUrl);
+      const k = normalizeSceneKey(sc.scene_number);
+      const hasImg = isValidImageDataUrl(lookupBySceneKey(sceneImages, k));
+      const isApproved = !imageApprovalGate || lookupBySceneKey(approvedImages, k) === true;
+      const audRec = lookupBySceneKey(sceneAudios, k);
+      const voDur = Number(sc.vo_duration_sec || audRec?.metadata?.voiceOverDurationSec || 0);
+      const sp = !sc.anim_duration_override && voDur > 5.0
+        ? computeVoSubClipPlan(voDur, sc.duration_sec || sc.duration_seconds || 5, 5.5, k)
+        : null;
+      const existingClip = lookupBySceneKey(animatedClips, k);
+      const isDone = isClipComplete(existingClip, sp ? sp.clipCount : 1);
       if (!hasImg || !isApproved) return false;
-      if (onlyFailed) return batchClipProgress[k]?.status === "error";
-      return !hasVid;
+      if (onlyFailed) {
+        return !isDone && (batchClipProgress[k]?.status === "error" || Boolean(existingClip?.metadata?.partial));
+      }
+      return !isDone;
     });
     if (!targets.length) return;
 
     setBatchAnimateBusy(true);
     setAnimationError("");
-    const initProgress = { ...batchClipProgress };
-    targets.forEach(sc => {
-      initProgress[String(sc.scene_number)] = { status: "queued", error: "" };
+    setBatchClipProgress(curr => {
+      const next = { ...curr };
+      targets.forEach(sc => {
+        const k = normalizeSceneKey(sc.scene_number);
+        next[k] = { ...(curr[k] || {}), status: "queued", error: "" };
+      });
+      return next;
     });
-    setBatchClipProgress(initProgress);
 
     const concurrency = Math.max(1, Math.min(2, Number(batchAnimateConcurrency) || 2));
     let cursor = 0;
@@ -2007,17 +2052,24 @@ function App() {
         const idx = cursor;
         cursor += 1;
         const sc = targets[idx];
-        const k = String(sc.scene_number);
-        setBatchClipProgress(curr => ({ ...curr, [k]: { status: "running", error: "" } }));
+        const k = normalizeSceneKey(sc.scene_number);
+        setBatchClipProgress(curr => ({ ...curr, [k]: { ...(curr[k] || {}), status: "running", error: "" } }));
         try {
-          const videoUrl = await generateSceneVideoSmart(sc);
+          const videoUrl = await generateSceneVideoSmart(sc, null, null, { isBatch: true });
           if (videoUrl) {
-            setBatchClipProgress(curr => ({ ...curr, [k]: { status: "done", error: "" } }));
+            setBatchClipProgress(curr => ({ ...curr, [k]: { ...(curr[k] || {}), status: "done", error: "" } }));
           } else {
-            setBatchClipProgress(curr => ({ ...curr, [k]: { status: "error", error: "No video returned — tap Retry" } }));
+            setBatchClipProgress(curr => ({
+              ...curr,
+              [k]: {
+                ...(curr[k] || {}),
+                status: "error",
+                error: curr[k]?.error || "Incomplete — tap Retry",
+              },
+            }));
           }
         } catch (err) {
-          setBatchClipProgress(curr => ({ ...curr, [k]: { status: "error", error: err?.message || "Failed" } }));
+          setBatchClipProgress(curr => ({ ...curr, [k]: { ...(curr[k] || {}), status: "error", error: err?.message || "Failed" } }));
         }
       }
     }
@@ -2044,19 +2096,40 @@ function App() {
     });
   }
 
-  async function animateScene(scene, imagesOverride = null) {
-    const imgSrc = (imagesOverride || sceneImages)[String(scene.scene_number)];
+  async function animateScene(scene, imagesOverride = null, options = {}) {
+    const sceneNumber = normalizeSceneKey(scene?.scene_number);
+    const imgMap = imagesOverride || sceneImages;
+    const imgSrc = lookupBySceneKey(imgMap, sceneNumber);
     const motion = scene?.animation_prompt || scene?.motion_prompt || "subtle cinematic devotional camera push-in";
-    if (!selectedProject || !imgSrc) return "";
-    const sceneNumber = String(scene.scene_number);
-    setAnimationBusy(sceneNumber);
-    setAnimationStatusText("Queueing ZeroGPU animation job...");
+    if (!selectedProject || !sceneNumber) return "";
+    if (!imgSrc) {
+      const msg = `Generate Scene ${sceneNumber} image first before animating.`;
+      setAnimationError(msg);
+      setBatchClipProgress(curr => ({ ...curr, [sceneNumber]: { ...(curr[sceneNumber] || {}), status: "error", error: msg } }));
+      return "";
+    }
+    const isBatch = Boolean(options?.isBatch);
+    const onlyPartIndex = Number.isInteger(options?.onlyPartIndex) ? options.onlyPartIndex : null;
+    if (!isBatch) {
+      setAnimationBusy(sceneNumber);
+      setAnimationStatusText("Queueing ZeroGPU animation job...");
+    }
+    setBatchClipProgress(curr => ({
+      ...curr,
+      [sceneNumber]: {
+        ...(curr[sceneNumber] || {}),
+        status: "running",
+        error: "",
+        progressMessage: "Queueing ZeroGPU animation job...",
+      },
+    }));
     setAnimationError("");
     try {
-      const voDurSec = Number(scene.vo_duration_sec || sceneAudios[sceneNumber]?.metadata?.voiceOverDurationSec || 0);
+      const audRec = lookupBySceneKey(sceneAudios, sceneNumber);
+      const voDurSec = Number(scene.vo_duration_sec || audRec?.metadata?.voiceOverDurationSec || 0);
       const isManualOverride = Boolean(scene.anim_duration_override);
       const fallbackDur = Math.max(2.0, Math.min(6.0, Number(scene.anim_duration_seconds) || 4.0));
-      const splitPlan = !isManualOverride && voDurSec > 5.0 ? computeVoSubClipPlan(voDurSec, fallbackDur, 5.5, scene.scene_number) : null;
+      const splitPlan = !isManualOverride && voDurSec > 5.0 ? computeVoSubClipPlan(voDurSec, fallbackDur, 5.5, sceneNumber) : null;
       const syncedSingleDur = !isManualOverride && voDurSec > 0 && voDurSec <= 5.0
         ? Math.max(2.0, Math.min(5.0, Math.ceil(voDurSec * 10) / 10))
         : fallbackDur;
@@ -2081,37 +2154,76 @@ function App() {
         motion_strength: Number(scene.motion_strength) || 0.65,
         seed: 42
       };
+      const existingClip = lookupBySceneKey(animatedClips, sceneNumber);
+      const existingSubClips = Array.isArray(options?.existingSubClips)
+        ? options.existingSubClips
+        : (Array.isArray(existingClip?.metadata?.sub_clips) ? existingClip.metadata.sub_clips : []);
+
       const partImages = splitPlan
         ? splitPlan.clipDurations.map((_, pIdx) => {
-            const distinct = (imagesOverride || sceneImages)[`${sceneNumber}:part:${pIdx}`];
+            const distinct = imgMap[getPartKey(sceneNumber, pIdx)];
             return isValidImageDataUrl(distinct) ? distinct : (pIdx === 0 ? imgSrc : "");
           })
         : [imgSrc];
       const partMotionPrompts = splitPlan
         ? splitPlan.clipDurations.map((__, pIdx) => {
-            const specPart = Array.isArray(scene.animation_parts) ? scene.animation_parts[pIdx] : null;
+            const pLbl = splitPlan.partLabels[pIdx];
+            const specPart = Array.isArray(scene.animation_parts)
+              ? (scene.animation_parts.find(ap => normalizePartLabel(ap?.part_label, sceneNumber, pIdx, splitPlan.clipCount) === pLbl) || scene.animation_parts[pIdx])
+              : null;
             return specPart?.motion_prompt || beats.partMotionPrompts[pIdx];
           })
         : [];
+      const handleProgress = jobUpdate => {
+        const msg = jobUpdate.progress_message || jobUpdate.status || "Animating...";
+        if (!isBatch) setAnimationStatusText(msg);
+        setBatchClipProgress(curr => ({
+          ...curr,
+          [sceneNumber]: { ...(curr[sceneNumber] || {}), status: "running", progressMessage: msg },
+        }));
+      };
+      const handlePartStatus = (partIndex, partLabel, pStatus, info = {}) => {
+        const normLbl = normalizePartLabel(partLabel, sceneNumber, partIndex, splitPlan?.clipCount || 1);
+        setBatchClipProgress(curr => {
+          const prev = curr[sceneNumber] || {};
+          const prevParts = prev.parts || {};
+          return {
+            ...curr,
+            [sceneNumber]: {
+              ...prev,
+              parts: {
+                ...prevParts,
+                [normLbl]: { status: pStatus, error: info.error || "", reused: Boolean(info.reused) },
+              },
+            },
+          };
+        });
+      };
+
       const data = splitPlan
         ? await submitAndPollChainedAnimationJob(
             `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
-            basePayload,
+            { ...basePayload, scene_number: Number(sceneNumber) },
             API,
             splitPlan.clipDurations,
-            jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Chaining sub-clips..."),
+            handleProgress,
             {
               partLabels: splitPlan.partLabels,
               partMotionPrompts,
               partNarrations: beats.partNarrations,
               partImages,
+              existingSubClips,
+              onlyPartIndex,
+              onPartStatus: handlePartStatus,
+              maxAttempts: 3,
             },
           )
         : await submitAndPollAnimationJob(
             `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
-            basePayload,
+            { ...basePayload, scene_number: Number(sceneNumber), part_label: sceneNumber },
             API,
-            jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Animating...")
+            handleProgress,
+            { maxAttempts: 3 },
           );
       const videoUrl = data.videoDataUrl || (data.video_data ? `data:${data.mime_type || "video/mp4"};base64,${data.video_data}` : "");
       const record = {
@@ -2123,6 +2235,8 @@ function App() {
           fps: data.fps,
           resolution_note: data.resolution_note,
           auto_split: Boolean(data.auto_split),
+          partial: false,
+          expected_part_count: data.expected_part_count || (splitPlan ? splitPlan.clipCount : 1),
           sub_clip_count: data.sub_clip_count || 1,
           sub_clip_durations: data.sub_clip_durations || [Number(data.duration_seconds) || requestedDur],
           sub_clips: Array.isArray(data.sub_clips) ? data.sub_clips : undefined,
@@ -2133,41 +2247,81 @@ function App() {
       }
       await saveSceneVideo(selectedProject.id, sceneNumber, videoUrl, record.metadata);
       setAnimatedClips(current => ({ ...current, [sceneNumber]: record }));
-      setBatchClipProgress(curr => ({ ...curr, [sceneNumber]: { status: "done", error: "" } }));
+      setBatchClipProgress(curr => ({
+        ...curr,
+        [sceneNumber]: { ...(curr[sceneNumber] || {}), status: "done", error: "", progressMessage: "" },
+      }));
       if (driveStatus?.connected) loadDriveStatusAndAssets();
       return videoUrl;
     } catch (error) {
-      setAnimationError(error.message || "The free AI video queue is unavailable. Your still image is safe.");
+      // Preserve completed sub-clips (e.g., 1A) when a later part (e.g., 1B) fails
+      if (Array.isArray(error?.partialSubClips) && error.partialSubClips.length) {
+        const partialSubs = error.partialSubClips;
+        const partialRecord = {
+          dataUrl: partialSubs[0].dataUrl,
+          metadata: {
+            partial: true,
+            auto_split: true,
+            expected_part_count: error.expectedPartCount || partialSubs.length + 1,
+            sub_clip_count: partialSubs.length,
+            sub_clip_durations: error.subClipDurations || [],
+            sub_clips: partialSubs,
+            duration_seconds: Number(partialSubs.reduce((a, b) => a + (Number(b.duration_seconds) || 0), 0).toFixed(1)),
+            resolution_note: `Partial (${partialSubs.length}/${error.expectedPartCount || "?"}) — tap Retry ${error.failedPartLabel || "missing part"}`,
+          },
+        };
+        try { await saveSceneVideo(selectedProject.id, sceneNumber, partialRecord.dataUrl, partialRecord.metadata); } catch {}
+        setAnimatedClips(current => ({ ...current, [sceneNumber]: partialRecord }));
+      }
+      const errMsg = error?.message || "The free AI video queue is unavailable. Your still image is safe.";
+      setAnimationError(errMsg);
+      setBatchClipProgress(curr => ({
+        ...curr,
+        [sceneNumber]: { ...(curr[sceneNumber] || {}), status: "error", error: errMsg, progressMessage: "" },
+      }));
       return "";
     } finally {
-      setAnimationBusy("");
-      setAnimationStatusText("");
+      if (!isBatch) {
+        setAnimationBusy("");
+        setAnimationStatusText("");
+      }
     }
   }
 
-  async function generateSceneVideoSmart(scene, imagesOverride = null, audiosOverride = null) {
+  async function generateSceneVideoSmart(scene, imagesOverride = null, audiosOverride = null, options = {}) {
     if (!selectedProject) return "";
-    const sceneKey = String(scene.scene_number);
-    const imgSrc = (imagesOverride || sceneImages)[sceneKey];
+    const sceneKey = normalizeSceneKey(scene?.scene_number);
+    const imgSrc = lookupBySceneKey(imagesOverride || sceneImages, sceneKey);
     if (!imgSrc) {
-      setAnimationError(`Generate Scene ${sceneKey} image first before creating video.`);
+      const msg = `Generate Scene ${sceneKey} image first before creating video.`;
+      setAnimationError(msg);
+      setBatchClipProgress(curr => ({ ...curr, [sceneKey]: { ...(curr[sceneKey] || {}), status: "error", error: msg } }));
       return "";
     }
     if (!scene.has_lip_sync) {
-      return animateScene(scene, imagesOverride);
+      return animateScene(scene, imagesOverride, options);
     }
 
-    let audioSrc = (audiosOverride || sceneAudios)[sceneKey]?.dataUrl || "";
+    const isBatch = Boolean(options?.isBatch);
+    let audioSrc = lookupBySceneKey(audiosOverride || sceneAudios, sceneKey)?.dataUrl || "";
     if (!audioSrc) {
       audioSrc = await generateSceneAudio(scene, selectedProject);
       if (!audioSrc) {
-        setAnimationError(`Could not generate Hindi audio for Scene ${sceneKey} lip-sync.`);
+        const msg = `Could not generate Hindi audio for Scene ${sceneKey} lip-sync.`;
+        setAnimationError(msg);
+        setBatchClipProgress(curr => ({ ...curr, [sceneKey]: { ...(curr[sceneKey] || {}), status: "error", error: msg } }));
         return "";
       }
     }
 
-    setAnimationBusy(sceneKey);
-    setAnimationStatusText("Queueing ZeroGPU Lip-Sync job...");
+    if (!isBatch) {
+      setAnimationBusy(sceneKey);
+      setAnimationStatusText("Queueing ZeroGPU Lip-Sync job...");
+    }
+    setBatchClipProgress(curr => ({
+      ...curr,
+      [sceneKey]: { ...(curr[sceneKey] || {}), status: "running", error: "", progressMessage: "Queueing Lip-Sync..." },
+    }));
     setAnimationError("");
     try {
       const data = await submitAndPollAnimationJob(
@@ -2176,11 +2330,16 @@ function App() {
           image_data: imgSrc,
           audio_data: audioSrc,
           project_id: selectedProject.id,
-          scene_number: scene.scene_number,
+          scene_number: Number(sceneKey) || scene.scene_number,
           seed: 420,
         },
         API,
-        jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Lip-syncing...")
+        jobUpdate => {
+          const msg = jobUpdate.progress_message || jobUpdate.status || "Lip-syncing...";
+          if (!isBatch) setAnimationStatusText(msg);
+          setBatchClipProgress(curr => ({ ...curr, [sceneKey]: { ...(curr[sceneKey] || {}), status: "running", progressMessage: msg } }));
+        },
+        { maxAttempts: 3 },
       );
       const videoUrl = data.videoDataUrl || (data.video_data ? `data:${data.mime_type || "video/mp4"};base64,${data.video_data}` : "");
       const record = {
@@ -2191,6 +2350,8 @@ function App() {
           duration_seconds: data.duration_seconds || scene.duration_seconds || 5,
           fps: data.fps || 24,
           has_lip_sync: true,
+          partial: false,
+          expected_part_count: 1,
         },
       };
       if (data.videoBlobUrl && data.videoBlobUrl.startsWith("blob:")) {
@@ -2198,14 +2359,19 @@ function App() {
       }
       await saveSceneVideo(selectedProject.id, sceneKey, videoUrl, record.metadata);
       setAnimatedClips(current => ({ ...current, [sceneKey]: record }));
+      setBatchClipProgress(curr => ({ ...curr, [sceneKey]: { ...(curr[sceneKey] || {}), status: "done", error: "", progressMessage: "" } }));
       if (driveStatus?.connected) loadDriveStatusAndAssets();
       return videoUrl;
     } catch (error) {
-      setAnimationError(error.message || "ZeroGPU Lip-Sync failed. Your image and Hindi audio remain saved.");
+      const msg = error?.message || "ZeroGPU Lip-Sync failed. Your image and Hindi audio remain saved.";
+      setAnimationError(msg);
+      setBatchClipProgress(curr => ({ ...curr, [sceneKey]: { ...(curr[sceneKey] || {}), status: "error", error: msg, progressMessage: "" } }));
       return "";
     } finally {
-      setAnimationBusy("");
-      setAnimationStatusText("");
+      if (!isBatch) {
+        setAnimationBusy("");
+        setAnimationStatusText("");
+      }
     }
   }
 
@@ -2762,9 +2928,10 @@ function App() {
     const effTransDur = effTransType === "none" ? 0 : 0.4;
 
     for (const sc of scenes) {
-      const k = String(sc.scene_number);
-      const rec = animatedClips[k];
-      const voRec = sceneAudios[k];
+      const k = normalizeSceneKey(sc.scene_number);
+      const rec = lookupBySceneKey(animatedClips, k);
+      const voRec = lookupBySceneKey(sceneAudios, k);
+      const scImg = lookupBySceneKey(sceneImages, k);
       const voDur = Number(sc.vo_duration_sec || voRec?.metadata?.voiceOverDurationSec || 0);
       const fallbackDur = Number(sc.duration_sec || sc.duration_seconds || 5);
       const totalDur = Math.max(2, voDur || Number(rec?.metadata?.duration_seconds) || fallbackDur);
@@ -2773,7 +2940,7 @@ function App() {
       if (autoTransitionsAndSfx) {
         for (const cue of detectSceneSfxCues(sc)) {
           sfxTracks.push({
-            scene_number: Number(sc.scene_number),
+            scene_number: Number(k) || Number(sc.scene_number),
             type: cue,
             start_sec: Number(runningOffset.toFixed(2)),
           });
@@ -2789,9 +2956,9 @@ function App() {
         for (let i = 0; i < subClips.length; i += 1) {
           const sub = subClips[i];
           const subDur = Math.max(2, Number(sub.duration_seconds) || totalDur / subClips.length);
-          const partLabel = sub.part_label || `${sc.scene_number}${String.fromCharCode(65 + i)}`;
+          const partLabel = normalizePartLabel(sub.part_label, k, i, subClips.length);
           clips.push({
-            scene_number: Number(sc.scene_number),
+            scene_number: Number(k) || Number(sc.scene_number),
             sub_clip_index: i,
             part_label: partLabel,
             narration_beat: sub.narration_beat || "",
@@ -2810,15 +2977,15 @@ function App() {
           voOffset += subDur;
           runningOffset = Math.max(0, runningOffset + subDur - effTransDur);
         }
-      } else if (isValidMediaDataOrUrl(rec?.dataUrl) || isValidImageDataUrl(sceneImages[k])) {
+      } else if (isValidMediaDataOrUrl(rec?.dataUrl) || isValidImageDataUrl(scImg)) {
         const scRatio = sc.aspect_ratio || selectedPlan?.aspect_ratio || (isReel ? "9:16" : "16:9");
         const scAngle = String(sc.camera_angle || `full-body ${scRatio} eye-level wide`).trim();
         const scCount = Math.max(1, Number(sc.subject_count) || (Array.isArray(sc.character_ids) && sc.character_ids.length) || 1);
         const scNeg = String(sc.negative_prompt || DEFAULT_VIDEO_NEGATIVE_PROMPT).trim();
         clips.push({
-          scene_number: Number(sc.scene_number),
+          scene_number: Number(k) || Number(sc.scene_number),
           sub_clip_index: 0,
-          part_label: String(sc.scene_number),
+          part_label: k,
           motion_prompt: sc.animation_prompt || sc.motion_prompt || "",
           camera_angle: scAngle,
           subject_count: scCount,
@@ -2827,7 +2994,7 @@ function App() {
           audio_offset_sec: 0,
           video_data: isValidMediaDataOrUrl(rec?.dataUrl) && rec.dataUrl.startsWith("data:") ? rec.dataUrl : undefined,
           video_url: isValidMediaDataOrUrl(rec?.dataUrl) && rec.dataUrl.startsWith("http") ? rec.dataUrl : undefined,
-          image_data: !isValidMediaDataOrUrl(rec?.dataUrl) && isValidImageDataUrl(sceneImages[k]) && sceneImages[k].startsWith("data:") ? sceneImages[k] : undefined,
+          image_data: !isValidMediaDataOrUrl(rec?.dataUrl) && isValidImageDataUrl(scImg) && scImg.startsWith("data:") ? scImg : undefined,
           audio_data: isValidMediaDataOrUrl(voRec?.dataUrl) && voRec.dataUrl.startsWith("data:") ? voRec.dataUrl : undefined,
           audio_url: isValidMediaDataOrUrl(voRec?.dataUrl) && voRec.dataUrl.startsWith("http") ? voRec.dataUrl : undefined,
         });
@@ -4057,17 +4224,33 @@ function App() {
             {(() => {
               const ordered = sortScenesByIndex(selectedPlan.scenes || []);
               const total = ordered.length;
-              const imgReady = ordered.filter(s => isValidImageDataUrl(sceneImages[String(s.scene_number)])).length;
-              const imgApproved = ordered.filter(s => isValidImageDataUrl(sceneImages[String(s.scene_number)]) && (!imageApprovalGate || approvedImages[String(s.scene_number)] === true)).length;
-              const audReady = ordered.filter(s => isValidMediaDataOrUrl(sceneAudios[String(s.scene_number)]?.dataUrl)).length;
-              const vidReady = ordered.filter(s => isValidMediaDataOrUrl(animatedClips[String(s.scene_number)]?.dataUrl)).length;
+              const getExpectedParts = s => {
+                const k = normalizeSceneKey(s.scene_number);
+                const aud = lookupBySceneKey(sceneAudios, k);
+                const vo = Number(s.vo_duration_sec || aud?.metadata?.voiceOverDurationSec || 0);
+                if (!s.anim_duration_override && vo > 5.0) {
+                  return computeVoSubClipPlan(vo, s.duration_sec || s.duration_seconds || 5, 5.5, k).clipCount;
+                }
+                return 1;
+              };
+              const imgReady = ordered.filter(s => isValidImageDataUrl(lookupBySceneKey(sceneImages, s.scene_number))).length;
+              const imgApproved = ordered.filter(s => {
+                const k = normalizeSceneKey(s.scene_number);
+                return isValidImageDataUrl(lookupBySceneKey(sceneImages, k)) && (!imageApprovalGate || lookupBySceneKey(approvedImages, k) === true);
+              }).length;
+              const audReady = ordered.filter(s => isValidMediaDataOrUrl(lookupBySceneKey(sceneAudios, s.scene_number)?.dataUrl)).length;
+              const vidReady = ordered.filter(s => isClipComplete(lookupBySceneKey(animatedClips, s.scene_number), getExpectedParts(s))).length;
               const pendingAnimateCount = ordered.filter(s => {
-                const k = String(s.scene_number);
-                return isValidImageDataUrl(sceneImages[k]) && (!imageApprovalGate || approvedImages[k] === true) && !isValidMediaDataOrUrl(animatedClips[k]?.dataUrl);
+                const k = normalizeSceneKey(s.scene_number);
+                const hasImg = isValidImageDataUrl(lookupBySceneKey(sceneImages, k));
+                const isAppr = !imageApprovalGate || lookupBySceneKey(approvedImages, k) === true;
+                return hasImg && isAppr && !isClipComplete(lookupBySceneKey(animatedClips, k), getExpectedParts(s));
               }).length;
               const failedCount = ordered.filter(s => {
-                const k = String(s.scene_number);
-                return batchClipProgress[k]?.status === "error" && !isValidMediaDataOrUrl(animatedClips[k]?.dataUrl);
+                const k = normalizeSceneKey(s.scene_number);
+                const rec = lookupBySceneKey(animatedClips, k);
+                const isDone = isClipComplete(rec, getExpectedParts(s));
+                return !isDone && (batchClipProgress[k]?.status === "error" || Boolean(rec?.metadata?.partial));
               }).length;
               return (
                 <div
@@ -4108,7 +4291,7 @@ function App() {
                     <button
                       type="button"
                       className="secondary-btn"
-                      disabled={batchEnhanceBusy || imgApproved === 0}
+                      disabled={batchEnhanceBusy || (imgReady === 0 && total === 0)}
                       onClick={batchEnhanceAllAnimationPrompts}
                       title="Single Gemini batch call enhancing motion_prompt, camera_angle, subject_count & negative_prompt for all clips/parts"
                     >
@@ -4161,24 +4344,46 @@ function App() {
             })}
             {imageError && <div className="notice"><AlertCircle size={16}/>{imageError}</div>}{animationError && <div className="notice"><AlertCircle size={16}/>{animationError}</div>}{renderError && <div className="notice"><AlertCircle size={16}/>{renderError}</div>}
             <div className="scene-grid">{sortScenesByIndex(selectedPlan.scenes || []).map(scene => {
-              const sceneKey = String(scene.scene_number);
-              const rawClip = animatedClips[sceneKey];
-              const hasValidVideo = isValidMediaDataOrUrl(rawClip?.dataUrl);
-              const clip = hasValidVideo ? rawClip : null;
-              const sceneImg = isValidImageDataUrl(sceneImages[sceneKey]) ? sceneImages[sceneKey] : "";
-              const rawAud = sceneAudios[sceneKey];
+              const sceneKey = normalizeSceneKey(scene.scene_number);
+              const rawClip = lookupBySceneKey(animatedClips, sceneKey);
+              const sceneImgRaw = lookupBySceneKey(sceneImages, sceneKey);
+              const sceneImg = isValidImageDataUrl(sceneImgRaw) ? sceneImgRaw : "";
+              const rawAud = lookupBySceneKey(sceneAudios, sceneKey);
               const hasValidAudio = isValidMediaDataOrUrl(rawAud?.dataUrl);
               const sceneAud = hasValidAudio ? rawAud : null;
               const dialogueVal = scene.dialogue_hindi ?? scene.narration ?? "";
               const voDurVal = Number(scene.vo_duration_sec || sceneAud?.metadata?.voiceOverDurationSec || 0);
-              const splitInfo = computeVoSubClipPlan(voDurVal, scene.duration_sec || scene.duration_seconds || 5, 5.5, scene.scene_number);
+              const splitInfo = computeVoSubClipPlan(voDurVal, scene.duration_sec || scene.duration_seconds || 5, 5.5, sceneKey);
+              const expectedPartCount = !scene.anim_duration_override && splitInfo.isSplit ? splitInfo.clipCount : 1;
+              const hasAnyVideo = isValidMediaDataOrUrl(rawClip?.dataUrl);
+              const hasValidVideo = isClipComplete(rawClip, expectedPartCount);
+              const isPartialVideo = hasAnyVideo && !hasValidVideo;
+              const clip = hasAnyVideo ? rawClip : null;
               const existingClipDur = Number(clip?.metadata?.duration_seconds || 0);
               const hasMismatch = voDurVal > 0 && existingClipDur > 0 && existingClipDur + 0.5 < voDurVal;
               const syncedAnimDur = voDurVal > 0 && !scene.anim_duration_override
                 ? splitInfo.totalAnimSec
                 : (Number(scene.anim_duration_seconds) || 4.0);
               const batchState = batchClipProgress[sceneKey];
+              const isSceneRunning = animationBusy === sceneKey || batchState?.status === "running";
+              const isSceneApproved = !imageApprovalGate || lookupBySceneKey(approvedImages, sceneKey) === true;
               const isLipSync = Boolean(scene.has_lip_sync);
+              const completedSubCount = getClipCompletedPartCount(clip);
+              const animStatusLabel = hasValidVideo
+                ? "Video Ready"
+                : isSceneRunning
+                  ? (batchState?.progressMessage || animationStatusText || "Animating…")
+                  : isPartialVideo
+                    ? `Partial ${completedSubCount}/${expectedPartCount}`
+                    : batchState?.status === "error"
+                      ? "Failed — Retry"
+                      : batchState?.status === "queued"
+                        ? "Queued"
+                        : !sceneImg
+                          ? "Needs Image"
+                          : !isSceneApproved
+                            ? "Needs Approval"
+                            : "Ready to Animate";
               return (
                 <article className="scene-card" key={scene.scene_number}>
                   <div className="scene-card-top">
@@ -4216,7 +4421,9 @@ function App() {
                       <div className="scene-asset-badges">
                         <span className={`scene-asset-pill ${sceneImg ? "done" : ""}`}>Image {sceneImg ? "✓" : "—"}</span>
                         <span className={`scene-asset-pill ${hasValidAudio ? "done" : ""}`}>Audio {hasValidAudio ? "✓" : "—"}</span>
-                        <span className={`scene-asset-pill ${hasValidVideo ? "done" : ""}`}>Video {hasValidVideo ? "✓" : "—"}</span>
+                        <span className={`scene-asset-pill ${hasValidVideo ? "done" : ""}`}>
+                          {hasValidVideo ? "Video ✓" : isPartialVideo ? `Video ${completedSubCount}/${expectedPartCount}` : "Video —"}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -4394,78 +4601,156 @@ function App() {
                     </div>
                   )}
 
-                  <div className="scene-mini-controls">
-                    <label>
-                      <span>Style</span>
-                      <select
-                        value={scene.style_preset || defaultSceneStyle}
-                        onChange={e => updateSceneField(scene.scene_number, "style_preset", e.target.value)}
-                      >
-                        {IMAGE_STYLE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
-                      </select>
-                    </label>
-                    <label>
-                      <span>Camera Motion</span>
-                      <select
-                        value={scene.camera_motion || "dolly_push_in"}
-                        onChange={e => updateSceneField(scene.scene_number, "camera_motion", e.target.value)}
-                      >
-                        {CAMERA_MOTION_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
-                      </select>
-                    </label>
-                    <label>
-                      <span>Anim Dur{voDurVal > 0 && !scene.anim_duration_override ? " (VO Auto)" : ""}</span>
-                      <select
-                        value={scene.anim_duration_override ? (Number(scene.anim_duration_seconds) || 4.0) : (voDurVal > 0 ? "auto_vo" : (Number(scene.anim_duration_seconds) || 4.0))}
-                        onChange={e => {
-                          if (e.target.value === "auto_vo") {
-                            setSelectedPlan(curr => curr?.scenes ? ({
-                              ...curr,
-                              scenes: curr.scenes.map(sc => Number(sc.scene_number) === Number(scene.scene_number) ? { ...sc, anim_duration_override: false } : sc),
-                            }) : curr);
-                            setPlanDirty(true);
-                          } else {
-                            const val = Number(e.target.value);
-                            setSelectedPlan(curr => curr?.scenes ? ({
-                              ...curr,
-                              scenes: curr.scenes.map(sc => Number(sc.scene_number) === Number(scene.scene_number) ? { ...sc, anim_duration_seconds: val, anim_duration_override: true } : sc),
-                            }) : curr);
-                            setPlanDirty(true);
-                          }
+                  <div
+                    style={{
+                      marginTop: "8px",
+                      padding: "10px",
+                      borderRadius: "10px",
+                      border: `1px solid ${hasValidVideo ? "#2f6b4b" : batchState?.status === "error" || isPartialVideo ? "#a84a2d" : "#4a3d27"}`,
+                      background: "rgba(18, 15, 11, 0.92)",
+                      display: "grid",
+                      gap: "8px",
+                    }}
+                  >
+                    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+                      <label style={{ margin: 0, fontSize: "11px", fontWeight: 700, letterSpacing: "0.04em", color: "#e8d2a0" }}>
+                        ANIMATION &amp; MOTION CONTROLS
+                      </label>
+                      <span
+                        className="scene-asset-pill"
+                        style={{
+                          borderColor: hasValidVideo ? "#2f6b4b" : batchState?.status === "error" || isPartialVideo ? "#a84a2d" : "#7a6133",
+                          color: hasValidVideo ? "#7ed8a6" : batchState?.status === "error" || isPartialVideo ? "#ffb199" : "#f0cf88",
                         }}
                       >
-                        {voDurVal > 0 && (
-                          <option value="auto_vo">
-                            Auto: {syncedAnimDur.toFixed(1)}s{splitInfo.isSplit ? ` (${splitInfo.clipCount}×${splitInfo.perClipSec.toFixed(1)}s)` : " (VO)"}
-                          </option>
-                        )}
-                        <option value={2.5}>2.5s (Override)</option>
-                        <option value={3.5}>3.5s (Override)</option>
-                        <option value={4.0}>4.0s (Override)</option>
-                        <option value={5.0}>5.0s (Override)</option>
-                        <option value={6.0}>6.0s (Override)</option>
-                      </select>
-                    </label>
-                    <label>
-                      <span>FPS</span>
-                      <select
-                        value={Number(scene.anim_fps) || 24}
-                        onChange={e => updateSceneField(scene.scene_number, "anim_fps", Number(e.target.value))}
-                      >
-                        <option value={16}>16</option>
-                        <option value={24}>24 Smooth</option>
-                      </select>
-                    </label>
-                  </div>
+                        {animStatusLabel}
+                      </span>
+                    </div>
+                    {batchState?.status === "error" && batchState?.error && (
+                      <small style={{ color: "#ffb199", fontSize: "11px", lineHeight: 1.35 }}>
+                        {batchState.error}
+                      </small>
+                    )}
+                    {expectedPartCount > 1 && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+                        {splitInfo.partLabels.map((lbl, pIdx) => {
+                          const existingSub = Array.isArray(clip?.metadata?.sub_clips)
+                            ? clip.metadata.sub_clips.find(s => Number(s.index) === pIdx || normalizePartLabel(s.part_label, sceneKey, pIdx, expectedPartCount) === lbl)
+                            : null;
+                          const partDone = isValidMediaDataOrUrl(existingSub?.dataUrl);
+                          const pInfo = batchState?.parts?.[lbl];
+                          const partRunning = pInfo?.status === "running";
+                          const partErr = pInfo?.status === "error" || (!partDone && isPartialVideo);
+                          return (
+                            <div key={lbl} style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                              <span
+                                className="scene-asset-pill"
+                                style={{
+                                  borderColor: partDone ? "#2f6b4b" : partErr ? "#a84a2d" : "#5c4b2c",
+                                  color: partDone ? "#7ed8a6" : partErr ? "#ffb199" : "#f0cf88",
+                                }}
+                              >
+                                {lbl} ({splitInfo.clipDurations[pIdx]?.toFixed(1)}s) {partDone ? "✓" : partRunning ? "…" : partErr ? "✗" : "—"}
+                              </span>
+                              {!partDone && sceneImg && (
+                                <button
+                                  type="button"
+                                  className="text-copy-btn"
+                                  disabled={isSceneRunning || allScenesBatchBusy || batchAnimateBusy}
+                                  onClick={() => animateScene(scene, null, { onlyPartIndex: pIdx, existingSubClips: clip?.metadata?.sub_clips || [] })}
+                                  title={`Retry only ${lbl} without regenerating completed parts`}
+                                >
+                                  <RotateCcw size={11}/> Retry {lbl}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="scene-mini-controls" style={{ margin: 0 }}>
+                      <label>
+                        <span>Style</span>
+                        <select
+                          value={scene.style_preset || defaultSceneStyle}
+                          onChange={e => updateSceneField(scene.scene_number, "style_preset", e.target.value)}
+                        >
+                          {IMAGE_STYLE_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+                        </select>
+                      </label>
+                      <label>
+                        <span>Camera Motion</span>
+                        <select
+                          value={scene.camera_motion || "dolly_push_in"}
+                          onChange={e => updateSceneField(scene.scene_number, "camera_motion", e.target.value)}
+                        >
+                          {CAMERA_MOTION_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+                        </select>
+                      </label>
+                      <label>
+                        <span>Anim Dur{voDurVal > 0 && !scene.anim_duration_override ? " (VO Auto)" : ""}</span>
+                        <select
+                          value={scene.anim_duration_override ? (Number(scene.anim_duration_seconds) || 4.0) : (voDurVal > 0 ? "auto_vo" : (Number(scene.anim_duration_seconds) || 4.0))}
+                          onChange={e => {
+                            if (e.target.value === "auto_vo") {
+                              setSelectedPlan(curr => curr?.scenes ? ({
+                                ...curr,
+                                scenes: curr.scenes.map(sc => Number(sc.scene_number) === Number(scene.scene_number) ? { ...sc, anim_duration_override: false } : sc),
+                              }) : curr);
+                              setPlanDirty(true);
+                            } else {
+                              const val = Number(e.target.value);
+                              setSelectedPlan(curr => curr?.scenes ? ({
+                                ...curr,
+                                scenes: curr.scenes.map(sc => Number(sc.scene_number) === Number(scene.scene_number) ? { ...sc, anim_duration_seconds: val, anim_duration_override: true } : sc),
+                              }) : curr);
+                              setPlanDirty(true);
+                            }
+                          }}
+                        >
+                          {voDurVal > 0 && (
+                            <option value="auto_vo">
+                              Auto: {syncedAnimDur.toFixed(1)}s{splitInfo.isSplit ? ` (${splitInfo.clipCount}×${splitInfo.perClipSec.toFixed(1)}s)` : " (VO)"}
+                            </option>
+                          )}
+                          <option value={2.5}>2.5s (Override)</option>
+                          <option value={3.5}>3.5s (Override)</option>
+                          <option value={4.0}>4.0s (Override)</option>
+                          <option value={5.0}>5.0s (Override)</option>
+                          <option value={6.0}>6.0s (Override)</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>FPS</span>
+                        <select
+                          value={Number(scene.anim_fps) || 24}
+                          onChange={e => updateSceneField(scene.scene_number, "anim_fps", Number(e.target.value))}
+                        >
+                          <option value={16}>16</option>
+                          <option value={24}>24 Smooth</option>
+                        </select>
+                      </label>
+                    </div>
 
-                  <button className="secondary-btn scene-generate-btn" type="button" onClick={() => generateSceneVideoSmart(scene)} disabled={!sceneImg || !!animationBusy || allScenesBatchBusy || batchAnimateBusy}>
-                    {animationBusy === sceneKey ? <LoaderCircle className="spin" size={14}/> : <Film size={14}/>}
-                    {animationBusy === sceneKey
-                      ? (animationStatusText || (isLipSync ? "Lip-Syncing…" : "Animating…"))
-                      : clip
-                        ? (isLipSync ? "Regenerate Lip-Sync" : "Re-animate Scene")
-                        : (isLipSync ? "Lip-Sync Scene" : "Animate Scene")}
-                  </button>
+                    <button
+                      className="secondary-btn scene-generate-btn"
+                      type="button"
+                      onClick={() => generateSceneVideoSmart(scene)}
+                      disabled={!sceneImg || isSceneRunning || allScenesBatchBusy || batchAnimateBusy}
+                      title={!sceneImg ? "Generate this scene image first" : isPartialVideo ? "Resume missing parts while keeping completed parts" : "Animate with automatic retry & Wan 2.2 fallback"}
+                    >
+                      {isSceneRunning ? <LoaderCircle className="spin" size={14}/> : batchState?.status === "error" || isPartialVideo ? <RotateCcw size={14}/> : <Film size={14}/>}
+                      {isSceneRunning
+                        ? (batchState?.progressMessage || animationStatusText || (isLipSync ? "Lip-Syncing…" : "Animating…"))
+                        : isPartialVideo
+                          ? `Resume Missing Parts (${completedSubCount}/${expectedPartCount})`
+                          : batchState?.status === "error"
+                            ? (isLipSync ? "Retry Lip-Sync" : "Retry Animate")
+                            : hasValidVideo
+                              ? (isLipSync ? "Regenerate Lip-Sync" : "Re-animate Scene")
+                              : (isLipSync ? "Lip-Sync Scene" : "Animate Scene")}
+                    </button>
+                  </div>
                   <button
                     className="secondary-btn scene-generate-btn"
                     type="button"
@@ -4625,7 +4910,15 @@ function App() {
             {(() => {
               const ordered = sortScenesByIndex(selectedPlan.scenes || []);
               const total = ordered.length;
-              const vidsReady = ordered.filter(s => isValidMediaDataOrUrl(animatedClips[String(s.scene_number)]?.dataUrl)).length;
+              const vidsReady = ordered.filter(s => {
+                const k = normalizeSceneKey(s.scene_number);
+                const aud = lookupBySceneKey(sceneAudios, k);
+                const vo = Number(s.vo_duration_sec || aud?.metadata?.voiceOverDurationSec || 0);
+                const reqParts = !s.anim_duration_override && vo > 5.0
+                  ? computeVoSubClipPlan(vo, s.duration_sec || s.duration_seconds || 5, 5.5, k).clipCount
+                  : 1;
+                return isClipComplete(lookupBySceneKey(animatedClips, k), reqParts);
+              }).length;
               const allVideosReady = total > 0 && vidsReady === total;
               const canBuild = allVideosReady || (allowStillOverrideForExport && total > 0);
               return (

@@ -513,70 +513,175 @@ export async function resizeImageDataUrl(imageUrl, maxEdge = 512, quality = 0.86
   return canvas.toDataURL("image/jpeg", quality);
 }
 
-export async function submitAndPollAnimationJob(endpointUrl, payload, apiBaseUrl, onStatus) {
+export function normalizeSceneKey(sceneNumber) {
+  const raw = String(sceneNumber ?? "").trim();
+  if (!raw) return "";
+  if (/^\d+$/.test(raw)) return String(Number(raw));
+  const partMatch = raw.match(/^0*(\d+):part:(\d+)$/i);
+  if (partMatch) return `${Number(partMatch[1])}:part:${Number(partMatch[2])}`;
+  return raw;
+}
+
+export function getPartKey(sceneNumber, partIndex = 0) {
+  const base = normalizeSceneKey(sceneNumber);
+  return `${base}:part:${Math.max(0, Number(partIndex) || 0)}`;
+}
+
+export function getPartLabel(sceneNumber, partIndex = 0, totalParts = 1) {
+  const base = normalizeSceneKey(sceneNumber);
+  if (Number(totalParts) <= 1) return base;
+  return `${base}${String.fromCharCode(65 + Math.max(0, Number(partIndex) || 0))}`;
+}
+
+export function normalizePartLabel(rawLabel, sceneNumber, partIndex = 0, totalParts = 1) {
+  const raw = String(rawLabel ?? "").trim();
+  if (!raw) return getPartLabel(sceneNumber, partIndex, totalParts);
+  return raw.replace(/^0+(\d)/, "$1").replace(/([a-z])$/, m => m.toUpperCase());
+}
+
+export function lookupBySceneKey(map, sceneNumber) {
+  if (!map || typeof map !== "object") return undefined;
+  const norm = normalizeSceneKey(sceneNumber);
+  if (norm && Object.prototype.hasOwnProperty.call(map, norm)) return map[norm];
+  const raw = String(sceneNumber ?? "").trim();
+  if (raw && Object.prototype.hasOwnProperty.call(map, raw)) return map[raw];
+  if (/^\d+$/.test(norm)) {
+    const padded = norm.padStart(2, "0");
+    if (Object.prototype.hasOwnProperty.call(map, padded)) return map[padded];
+  }
+  return undefined;
+}
+
+export function isNonRetryableAnimError(message) {
+  const msg = String(message || "").toLowerCase();
+  return (
+    msg.includes("resting in 24h cooldown (0 ready)") ||
+    msg.includes("image payload") ||
+    msg.includes("audio payload") ||
+    msg.includes("project not found") ||
+    msg.includes("unauthorized") ||
+    msg.includes("http 401") ||
+    msg.includes("http 403") ||
+    msg.includes("http 422")
+  );
+}
+
+function getFallbackVideoEngine(initialEngine, attemptIndex) {
+  const base = String(initialEngine || "auto_cinematic");
+  if (attemptIndex === 0) return base;
+  if (base === "wan_2_2_realism") {
+    return attemptIndex % 2 === 1 ? "ltx_2_5_motion" : "wan_2_2_realism";
+  }
+  // Default / auto_cinematic / ltx_2_5_motion -> fall back to Wan 2.2 on retry
+  return attemptIndex % 2 === 1 ? "wan_2_2_realism" : "ltx_2_5_motion";
+}
+
+export async function submitAndPollAnimationJob(endpointUrl, payload, apiBaseUrl, onStatus, retryOptions = {}) {
   const preparedPayload = payload?.image_data
     ? { ...payload, image_data: await prepareAnimationImagePayload(payload.image_data) }
     : payload;
-  const submitRes = await studioFetch(endpointUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(preparedPayload),
-  });
-  const submitData = await submitRes.json().catch(() => ({}));
-  if (!submitRes.ok) {
-    throw new Error(formatApiError(submitData, `Could not queue AI animation (HTTP ${submitRes.status}).`));
-  }
+  const maxAttempts = Math.max(1, Math.min(4, Number(retryOptions?.maxAttempts) || 3));
+  const perAttemptDeadlineMs = Math.max(60_000, Number(retryOptions?.deadlineMs) || 360_000);
+  let lastError = null;
 
-  // Support synchronous fallback payload if an older server responds directly with video_data
-  if (submitData.video_data) {
-    return submitData;
-  }
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const engineForAttempt = getFallbackVideoEngine(preparedPayload?.video_engine, attempt);
+    const attemptPayload = preparedPayload?.video_engine
+      ? { ...preparedPayload, video_engine: engineForAttempt }
+      : preparedPayload;
 
-  const pollPath = submitData.poll_url || (submitData.job_id ? `/api/studio/jobs/${submitData.job_id}` : "");
-  if (!pollPath) {
-    throw new Error("Animation server did not return a job ID.");
-  }
-  const pollUrl = pollPath.startsWith("http") ? pollPath : `${apiBaseUrl}${pollPath}`;
-  if (onStatus) onStatus(submitData);
+    if (attempt > 0) {
+      const backoffMs = Math.min(10_000, 2000 * Math.pow(2, attempt - 1));
+      const engineLabel = engineForAttempt === "wan_2_2_realism" ? "Wan 2.2 fallback" : "LTX / ZeroGPU fallback";
+      if (onStatus) {
+        onStatus({
+          status: "running",
+          progress_message: `Retrying (${attempt + 1}/${maxAttempts}) via ${engineLabel} in ${Math.round(backoffMs / 1000)}s...`,
+        });
+      }
+      await new Promise(resolve => window.setTimeout(resolve, backoffMs));
+    }
 
-  const deadline = Date.now() + 900_000;
-  let transientFailures = 0;
-  const MAX_POLL_RETRIES = 6;
-  while (Date.now() < deadline) {
-    await new Promise(resolve => window.setTimeout(resolve, 2000));
-    let pollRes;
     try {
-      pollRes = await studioFetch(pollUrl, { signal: createRequestTimeoutSignal(30_000) });
-    } catch (networkErr) {
-      transientFailures += 1;
-      if (transientFailures > MAX_POLL_RETRIES) {
-        throw new Error(networkErr?.message || "Lost connection while checking animation status.");
+      const submitRes = await studioFetch(endpointUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(attemptPayload),
+      });
+      const submitData = await submitRes.json().catch(() => ({}));
+      if (!submitRes.ok) {
+        const msg = formatApiError(submitData, `Could not queue AI animation (HTTP ${submitRes.status}).`);
+        const err = new Error(msg);
+        if ((submitRes.status < 500 && submitRes.status !== 429) || isNonRetryableAnimError(msg)) {
+          throw Object.assign(err, { nonRetryable: true });
+        }
+        throw err;
       }
-      continue;
-    }
-    const job = await safeParseJson(pollRes);
-    if (!pollRes.ok) {
-      if ((pollRes.status >= 500 || pollRes.status === 429) && transientFailures < MAX_POLL_RETRIES) {
-        transientFailures += 1;
-        continue;
+
+      // Support synchronous fallback payload if an older server responds directly with video_data
+      if (submitData.video_data) {
+        return submitData;
       }
-      throw new Error(formatApiError(job, `Could not check animation status (HTTP ${pollRes.status}).`));
-    }
-    transientFailures = 0;
-    if (onStatus) onStatus(job);
-    if (job.status === "succeeded") {
-      if (!job.video_data && job.video_url) {
-        const resolvedUrl = job.video_url.startsWith("http") ? job.video_url : `${apiBaseUrl}${job.video_url}`;
-        const fetched = await fetchMediaAsDataUrl(resolvedUrl);
-        return { ...job, videoDataUrl: fetched.dataUrl, videoBlobUrl: fetched.blobUrl, mime_type: fetched.mimeType || job.mime_type };
+
+      const pollPath = submitData.poll_url || (submitData.job_id ? `/api/studio/jobs/${submitData.job_id}` : "");
+      if (!pollPath) {
+        throw new Error("Animation server did not return a job ID.");
       }
-      return job;
-    }
-    if (job.status === "failed") {
-      throw new Error(job.error || job.progress_message || "AI animation failed.");
+      const pollUrl = pollPath.startsWith("http") ? pollPath : `${apiBaseUrl}${pollPath}`;
+      if (onStatus) onStatus(submitData);
+
+      const deadline = Date.now() + perAttemptDeadlineMs;
+      let transientFailures = 0;
+      const MAX_POLL_RETRIES = 8;
+      while (Date.now() < deadline) {
+        await new Promise(resolve => window.setTimeout(resolve, 2000));
+        let pollRes;
+        try {
+          pollRes = await studioFetch(pollUrl, { signal: createRequestTimeoutSignal(30_000) });
+        } catch (networkErr) {
+          transientFailures += 1;
+          if (transientFailures > MAX_POLL_RETRIES) {
+            throw new Error(networkErr?.message || "Lost connection while checking animation status.");
+          }
+          continue;
+        }
+        const job = await safeParseJson(pollRes);
+        if (!pollRes.ok) {
+          if ((pollRes.status >= 500 || pollRes.status === 429) && transientFailures < MAX_POLL_RETRIES) {
+            transientFailures += 1;
+            continue;
+          }
+          const msg = formatApiError(job, `Could not check animation status (HTTP ${pollRes.status}).`);
+          throw Object.assign(new Error(msg), { nonRetryable: pollRes.status >= 400 && pollRes.status < 500 && pollRes.status !== 429 });
+        }
+        transientFailures = 0;
+        if (onStatus) onStatus(job);
+        if (job.status === "succeeded") {
+          if (!job.video_data && job.video_url) {
+            const resolvedUrl = job.video_url.startsWith("http") ? job.video_url : `${apiBaseUrl}${job.video_url}`;
+            const fetched = await fetchMediaAsDataUrl(resolvedUrl);
+            return { ...job, videoDataUrl: fetched.dataUrl, videoBlobUrl: fetched.blobUrl, mime_type: fetched.mimeType || job.mime_type };
+          }
+          return job;
+        }
+        if (job.status === "failed") {
+          const failMsg = job.error || job.progress_message || "AI animation failed.";
+          const failErr = new Error(failMsg);
+          if (isNonRetryableAnimError(failMsg)) {
+            throw Object.assign(failErr, { nonRetryable: true });
+          }
+          throw failErr;
+        }
+      }
+      throw new Error("AI animation timed out while waiting for the ZeroGPU queue.");
+    } catch (err) {
+      lastError = err;
+      if (err?.nonRetryable || isNonRetryableAnimError(err?.message)) {
+        throw err;
+      }
     }
   }
-  throw new Error("AI animation timed out while waiting for the ZeroGPU queue.");
+  throw lastError || new Error("AI animation failed after automatic retries and fallbacks.");
 }
 
 export async function extractLastFrameFromVideoUrl(videoUrl) {
@@ -774,82 +879,158 @@ export async function submitAndPollChainedAnimationJob(
   const partMotionPrompts = Array.isArray(chainOptions?.partMotionPrompts) ? chainOptions.partMotionPrompts : [];
   const partNarrations = Array.isArray(chainOptions?.partNarrations) ? chainOptions.partNarrations : [];
   const partImages = Array.isArray(chainOptions?.partImages) ? chainOptions.partImages : [];
+  const existingSubClips = Array.isArray(chainOptions?.existingSubClips) ? chainOptions.existingSubClips : [];
+  const onPartStatus = typeof chainOptions?.onPartStatus === "function" ? chainOptions.onPartStatus : null;
+  const onlyPartIndex = Number.isInteger(chainOptions?.onlyPartIndex) ? chainOptions.onlyPartIndex : null;
+  const maxAttempts = Number(chainOptions?.maxAttempts) || 3;
 
   if (durations.length === 1) {
-    return submitAndPollAnimationJob(
-      endpointUrl,
-      {
-        ...payload,
-        image_data: partImages[0] || payload.image_data,
-        duration_seconds: durations[0],
-        ...(partMotionPrompts[0] ? { motion_prompt: partMotionPrompts[0] } : {}),
-      },
-      apiBaseUrl,
-      onStatus,
-    );
+    const singleLabel = normalizePartLabel(partLabels[0], payload?.scene_number ?? "1", 0, 1);
+    if (onPartStatus) onPartStatus(0, singleLabel, "running", {});
+    try {
+      const res = await submitAndPollAnimationJob(
+        endpointUrl,
+        {
+          ...payload,
+          part_label: singleLabel,
+          image_data: partImages[0] || payload.image_data,
+          duration_seconds: durations[0],
+          ...(partMotionPrompts[0] ? { motion_prompt: partMotionPrompts[0] } : {}),
+        },
+        apiBaseUrl,
+        onStatus,
+        { maxAttempts },
+      );
+      if (onPartStatus) onPartStatus(0, singleLabel, "done", {});
+      return res;
+    } catch (err) {
+      if (onPartStatus) onPartStatus(0, singleLabel, "error", { error: err?.message || "Failed" });
+      throw err;
+    }
   }
 
-  // General N-part sequential chained pipeline (1A, 1B, 1C...) using distinct part images when provided,
-  // falling back to the previous clip's exact final frame for seamless continuity.
+  // General N-part sequential chained pipeline (1A, 1B, 1C...) preserving completed parts on partial failure
+  // and allowing single-part retry without discarding prior sub-clips.
+  const existingByIdx = new Map();
+  for (const sc of existingSubClips) {
+    if (sc && sc.dataUrl) {
+      const normLbl = normalizePartLabel(sc.part_label, "", sc.index, durations.length);
+      if (Number.isInteger(sc.index)) existingByIdx.set(sc.index, { ...sc, part_label: normLbl });
+    }
+  }
+
   let currentImage = partImages[0] || payload.image_data;
   const subClips = [];
   let lastResult = null;
   const totalSec = Number(durations.reduce((acc, v) => acc + v, 0).toFixed(1));
+  let firstError = null;
 
   for (let i = 0; i < durations.length; i += 1) {
     const dur = durations[i];
     const letter = String.fromCharCode(65 + i);
-    const label = partLabels[i] || `Part ${letter}`;
+    const label = normalizePartLabel(partLabels[i] || `Part ${letter}`, "", i, durations.length);
     const partLabel = `${label} (${i + 1}/${durations.length}, ${dur.toFixed(1)}s)`;
+    const existing = existingByIdx.get(i);
+    const shouldSkipAndReuse = Boolean(existing?.dataUrl) && (onlyPartIndex === null ? true : onlyPartIndex !== i);
+
+    if (shouldSkipAndReuse) {
+      subClips.push({ ...existing, index: i, part_label: label, duration_seconds: existing.duration_seconds || dur });
+      if (onPartStatus) onPartStatus(i, label, "done", { reused: true });
+      if (i < durations.length - 1 && !partImages[i + 1]) {
+        try {
+          currentImage = await extractLastFrameFromVideoUrl(existing.dataUrl);
+        } catch {
+          currentImage = partImages[0] || payload.image_data;
+        }
+      }
+      continue;
+    }
+
     const motionForPart = partMotionPrompts[i] || payload.motion_prompt;
     const imageForPart = partImages[i] || currentImage;
+    if (onPartStatus) onPartStatus(i, label, "running", {});
     if (onStatus) {
       onStatus({ status: "running", progress_message: `${partLabel}: Submitting ${partImages[i] ? "distinct-frame" : "chained"} sub-clip...` });
     }
-    const res = await submitAndPollAnimationJob(
-      endpointUrl,
-      {
-        ...payload,
-        image_data: imageForPart,
-        motion_prompt: motionForPart,
-        duration_seconds: dur,
-      },
-      apiBaseUrl,
-      st => onStatus && onStatus({ ...st, progress_message: `${partLabel}: ${st.progress_message || "Generating..."}` }),
-    );
-    const clipSrc = res.videoBlobUrl || res.videoDataUrl || (res.video_data ? `data:${res.mime_type || "video/mp4"};base64,${res.video_data}` : "");
-    if (!clipSrc) {
-      throw new Error(`${partLabel} completed without playable video data.`);
-    }
-    const clipDataUrl = res.videoDataUrl || (res.video_data ? `data:${res.mime_type || "video/mp4"};base64,${res.video_data}` : clipSrc);
-    subClips.push({
-      index: i,
-      part_label: label,
-      narration_beat: partNarrations[i] || "",
-      motion_prompt: motionForPart,
-      dataUrl: clipDataUrl,
-      mime_type: res.mime_type || "video/mp4",
-      duration_seconds: dur,
-      model: res.model || "",
-    });
-
-    if (i < durations.length - 1 && !partImages[i + 1]) {
-      if (onStatus) {
-        onStatus({ status: "running", space_id: res.space_id, progress_message: `${partLabel}: Capturing final frame for ${partLabels[i + 1] || `Part ${String.fromCharCode(66 + i)}`}...` });
+    try {
+      const res = await submitAndPollAnimationJob(
+        endpointUrl,
+        {
+          ...payload,
+          part_label: label,
+          image_data: imageForPart,
+          motion_prompt: motionForPart,
+          duration_seconds: dur,
+        },
+        apiBaseUrl,
+        st => onStatus && onStatus({ ...st, progress_message: `${partLabel}: ${st.progress_message || "Generating..."}` }),
+        { maxAttempts },
+      );
+      const clipSrc = res.videoBlobUrl || res.videoDataUrl || (res.video_data ? `data:${res.mime_type || "video/mp4"};base64,${res.video_data}` : "");
+      if (!clipSrc) {
+        throw new Error(`${partLabel} completed without playable video data.`);
       }
-      currentImage = await extractLastFrameFromVideoUrl(clipSrc);
-    }
+      const clipDataUrl = res.videoDataUrl || (res.video_data ? `data:${res.mime_type || "video/mp4"};base64,${res.video_data}` : clipSrc);
+      const entry = {
+        index: i,
+        part_label: label,
+        narration_beat: partNarrations[i] || "",
+        motion_prompt: motionForPart,
+        dataUrl: clipDataUrl,
+        mime_type: res.mime_type || "video/mp4",
+        duration_seconds: dur,
+        model: res.model || "",
+      };
+      subClips.push(entry);
+      if (onPartStatus) onPartStatus(i, label, "done", {});
 
-    if (res.videoBlobUrl?.startsWith("blob:")) {
-      try { URL.revokeObjectURL(res.videoBlobUrl); } catch {}
+      if (i < durations.length - 1 && !partImages[i + 1]) {
+        if (onStatus) {
+          onStatus({ status: "running", space_id: res.space_id, progress_message: `${partLabel}: Capturing final frame for ${partLabels[i + 1] || `Part ${String.fromCharCode(66 + i)}`}...` });
+        }
+        try {
+          currentImage = await extractLastFrameFromVideoUrl(clipSrc);
+        } catch {
+          currentImage = partImages[0] || payload.image_data;
+        }
+      }
+
+      if (res.videoBlobUrl?.startsWith("blob:")) {
+        try { URL.revokeObjectURL(res.videoBlobUrl); } catch {}
+      }
+      lastResult = res;
+    } catch (err) {
+      const msg = err?.message || `${partLabel} failed`;
+      if (onPartStatus) onPartStatus(i, label, "error", { error: msg });
+      if (!firstError) {
+        firstError = Object.assign(new Error(`${label} failed: ${msg}`), {
+          failedPartIndex: i,
+          failedPartLabel: label,
+        });
+      }
+      // Continue only if we have distinct images for subsequent parts and user did not ask for single part
+      if (onlyPartIndex !== null || !partImages[i + 1]) {
+        break;
+      }
     }
-    lastResult = res;
+  }
+
+  subClips.sort((a, b) => a.index - b.index);
+  if (firstError || subClips.length < durations.length) {
+    const partialErr = firstError || new Error(`Only ${subClips.length}/${durations.length} parts completed.`);
+    partialErr.partialSubClips = subClips;
+    partialErr.expectedPartCount = durations.length;
+    partialErr.subClipDurations = durations;
+    partialErr.totalDurationSec = totalSec;
+    throw partialErr;
   }
 
   return {
     ...lastResult,
     duration_seconds: totalSec,
     auto_split: true,
+    partial: false,
+    expected_part_count: durations.length,
     sub_clip_count: subClips.length,
     sub_clip_durations: durations,
     sub_clips: subClips,
