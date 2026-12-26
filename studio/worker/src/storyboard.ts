@@ -583,7 +583,16 @@ export function normalizeAndPaceScenes(
   const bibles = Array.isArray(opts.characterBibles) ? opts.characterBibles : [];
   const requiredSet = new Set((opts.requiredCharacters || []).map((c) => String(c || "").trim()).filter(Boolean));
 
-  const initial = rawScenes.map((sc, idx) => {
+  const sortedRaw = [...rawScenes].sort((a, b) => {
+    const na = Number(a.scene_number ?? a.clip_index ?? 0);
+    const nb = Number(b.scene_number ?? b.clip_index ?? 0);
+    if (Number.isFinite(na) && Number.isFinite(nb) && na > 0 && nb > 0 && na !== nb) {
+      return na - nb;
+    }
+    return 0;
+  });
+
+  const initial = sortedRaw.map((sc, idx) => {
     const sceneNum = idx + 1;
     const spokenText = String(sc.narration_or_dialogue || sc.dialogue_hindi || sc.narration || "").trim();
     const wordCount = spokenText ? spokenText.split(/\s+/).filter(Boolean).length : 0;
@@ -603,9 +612,9 @@ export function normalizeAndPaceScenes(
     ).trim();
     const cameraMotion =
       String(sc.camera_motion || "").trim() ||
-      (idx === rawScenes.length - 1 ? "gentle_breathing_ambient" : "dolly_push_in");
+      (idx === sortedRaw.length - 1 ? "gentle_breathing_ambient" : "dolly_push_in");
     const hasLipSync = typeof sc.has_lip_sync === "boolean" ? sc.has_lip_sync : false;
-    const chapter = String(sc.chapter || "").trim() || defaultChapterForIndex(idx, rawScenes.length, isDoc);
+    const chapter = String(sc.chapter || "").trim() || defaultChapterForIndex(idx, sortedRaw.length, isDoc);
     const title = String(sc.title || `Clip ${sceneNum}`).trim();
 
     const rawVisualPrompt = String(sc.visual_prompt || "").trim();

@@ -267,7 +267,7 @@ def patch_project_plan(project_id: str, payload: PlanPatchRequest) -> dict:
 
     merged_plan = json.loads(existing_row["plan_json"]) if existing_row else {}
     incoming = payload.plan or {}
-    for top_key in ("title", "hook", "intro", "full_narration", "thumbnail_prompt", "description", "hashtags", "youtube_tags", "editing_notes", "watermark_text", "show_watermark", "voice_id", "image_model_choice", "video_engine"):
+    for top_key in ("title", "hook", "intro", "full_narration", "thumbnail_prompt", "description", "hashtags", "youtube_tags", "editing_notes", "watermark_text", "show_watermark", "voice_id", "character_voices", "image_model_choice", "video_engine"):
         if top_key in incoming:
             merged_plan[top_key] = incoming[top_key]
     if isinstance(incoming.get("scenes"), list):
@@ -572,6 +572,7 @@ class PromptEnhanceRequest(BaseModel):
     ] = "photorealistic_mythology"
     aspect_ratio: Literal["9:16", "16:9", "1:1", "4:5"] = "9:16"
     language: str = Field(default="Hindi", max_length=40)
+    mode: Literal["image", "narration", "animation"] = "image"
 
 
 class ImageUpscaleRequest(BaseModel):
@@ -729,6 +730,27 @@ async def generate_standalone_image(payload: SceneImageRequest) -> dict:
 
 @app.post("/api/studio/images/enhance-prompt")
 async def enhance_studio_prompt(payload: PromptEnhanceRequest) -> dict:
+    if payload.mode == "animation":
+        cleaned = payload.prompt.strip()
+        return {
+            "original_prompt": cleaned,
+            "enhanced_prompt": (
+                f"{cleaned}. Gentle natural breathing, subtle expressive gaze, softly swaying garments "
+                "and drifting ambient particles with smooth forward camera parallax."
+            ),
+            "mode": "animation",
+            "provider": "Builtin Prompt Enhancer",
+            "model": "sanatan-template-enhancer",
+        }
+    if payload.mode == "narration":
+        cleaned = payload.prompt.strip()
+        return {
+            "original_prompt": cleaned,
+            "enhanced_prompt": cleaned,
+            "mode": "narration",
+            "provider": "Builtin Prompt Enhancer",
+            "model": "sanatan-template-enhancer",
+        }
     return await asyncio.to_thread(
         enhance_image_prompt,
         prompt=payload.prompt,

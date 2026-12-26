@@ -234,6 +234,32 @@ def _normalize_segment(
     return out_seg
 
 
+def _synthesize_sfx_wav(ffmpeg: str, sfx_type: str, dest_path: Path) -> bool:
+    """Synthesize lightweight clean procedural SFX via FFmpeg lavfi (zero external URL failures)."""
+    sfx = (sfx_type or "").strip().lower()
+    if sfx == "lightning":
+        src = "anoisesrc=color=pink:duration=1.4:amplitude=0.7"
+        af = "lowpass=f=420,afade=t=in:st=0:d=0.04,afade=t=out:st=0.25:d=1.15,aresample=48000,aformat=channel_layouts=stereo"
+    elif sfx == "impact":
+        src = "anoisesrc=color=brown:duration=0.75:amplitude=0.85"
+        af = "bandpass=f=190:w=260,afade=t=in:st=0:d=0.01,afade=t=out:st=0.08:d=0.67,aresample=48000,aformat=channel_layouts=stereo"
+    elif sfx == "whoosh":
+        src = "anoisesrc=color=white:duration=0.9:amplitude=0.5"
+        af = "bandpass=f=650:w=500,afade=t=in:st=0:d=0.35,afade=t=out:st=0.45:d=0.45,aresample=48000,aformat=channel_layouts=stereo"
+    elif sfx == "divine_chime":
+        src = "sine=frequency=528:duration=2.2"
+        af = "volume=0.35,aecho=0.8:0.85:180:0.45,afade=t=in:st=0:d=0.03,afade=t=out:st=0.5:d=1.7,aresample=48000,aformat=channel_layouts=stereo"
+    else:
+        return False
+
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", src, "-af", af, str(dest_path)]
+    try:
+        subprocess.run(cmd, check=True, timeout=30)
+        return dest_path.is_file() and dest_path.stat().st_size > 100
+    except Exception:
+        return False
+
+
 def stitch_story_manifest(
     manifest: dict[str, Any],
     output_path: Path,
@@ -242,12 +268,21 @@ def stitch_story_manifest(
 ) -> dict[str, Any]:
     """Execute manifest-based FFmpeg stitch pipeline and write consolidated H.264/AAC MP4."""
     ffmpeg = _find_ffmpeg()
-    clips = manifest.get("clips") or []
-    if not isinstance(clips, list) or not clips:
+    raw_clips = manifest.get("clips") or []
+    if not isinstance(raw_clips, list) or not raw_clips:
         raise ValueError("Manifest must contain a non-empty 'clips' array.")
 
-    width = max(256, min(1920, int(manifest.get("width") or 720)))
-    height = max(256, min(1920, int(manifest.get("height") or 1280)))
+    # Strict numeric clip ordering: scene_number ascending, then sub_clip_index ascending
+    clips = sorted(
+        raw_clips,
+        key=lambda c: (
+            int(c.get("scene_number") or c.get("clip_index") or 0),
+            int(c.get("sub_clip_index") or 0),
+        ),
+    )
+
+    width = max(256, min(1920, int(manifest.get("width") or 1080)))
+    height = max(256, min(1920, int(manifest.get("height") or 1920)))
     width -= width % 2
     height -= height % 2
     fps = max(16, min(30, int(manifest.get("fps") or 24)))
@@ -259,10 +294,25 @@ def stitch_story_manifest(
     trans_dur = float(trans_cfg.get("duration_sec") or 0.4) if trans_type != "none" else 0.0
     trans_dur = max(0.0, min(1.0, trans_dur))
 
+    cta_flags = manifest.get("cta_flags") or {}
+    inc_lcs = cta_flags.get("include_like_comment_subscribe")
+    inc_follow = cta_flags.get("include_follow")
     outro_cfg = manifest.get("outro_cta") or {}
-    outro_enabled = bool(outro_cfg.get("enabled", True))
+    if inc_lcs is not None or inc_follow is not None:
+        parts = []
+        if inc_lcs:
+            parts.append("Like • Comment • Subscribe")
+        if inc_follow:
+            parts.append("Follow")
+        outro_enabled = bool(parts)
+        outro_text = " • ".join(parts) if parts else ""
+    else:
+        outro_enabled = bool(outro_cfg.get("enabled", True))
+        outro_text = str(outro_cfg.get("text") or "Like • Comment • Subscribe • Follow").strip()
     outro_dur = max(2.0, min(6.0, float(outro_cfg.get("duration_sec") or 4.5)))
-    outro_text = str(outro_cfg.get("text") or "Like • Comment • Subscribe • Follow").strip()
+
+    sfx_enabled = bool(manifest.get("sfx_enabled", False))
+    sfx_tracks = manifest.get("sfx_tracks") if isinstance(manifest.get("sfx_tracks"), list) else []
 
     with tempfile.TemporaryDirectory(prefix="sanatan_stitch_") as tmp_str:
         work_dir = Path(tmp_str)
@@ -337,11 +387,33 @@ def stitch_story_manifest(
             else:
                 _generate_outro_cta_png(sticker_path, width, height, outro_text)
 
+        # Prepare procedural SFX tracks if enabled
+        sfx_inputs: list[tuple[Path, float]] = []
+        if sfx_enabled and sfx_tracks:
+            # Map scene_number -> cumulative start time in stitched timeline
+            scene_start_sec: dict[int, float] = {}
+            running_t = 0.0
+            for idx, clip in enumerate(clips[: len(seg_durs)]):
+                sc_num = int(clip.get("scene_number") or clip.get("clip_index") or idx + 1)
+                if sc_num not in scene_start_sec:
+                    scene_start_sec[sc_num] = running_t
+                running_t = max(0.0, running_t + seg_durs[idx] - (trans_dur if idx < len(seg_durs) - 1 else 0.0))
+
+            for s_idx, trk in enumerate(sfx_tracks[:16]):
+                stype = str(trk.get("type") or "").strip().lower()
+                sc_num = int(trk.get("scene_number") or 0)
+                start_s = float(trk.get("start_sec") if trk.get("start_sec") is not None else scene_start_sec.get(sc_num, 0.0))
+                sfx_wav = work_dir / f"sfx_{s_idx:02d}_{stype}.wav"
+                if _synthesize_sfx_wav(ffmpeg, stype, sfx_wav):
+                    sfx_inputs.append((sfx_wav, max(0.0, start_s)))
+
         cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
         for sp in seg_paths:
             cmd += ["-i", str(sp)]
         if sticker_path:
             cmd += ["-loop", "1", "-i", str(sticker_path)]
+        for sfx_wav, _ in sfx_inputs:
+            cmd += ["-i", str(sfx_wav)]
 
         filter_parts: list[str] = []
         if len(seg_paths) == 1:
@@ -371,6 +443,22 @@ def stitch_story_manifest(
             filter_parts.append(f"{concat_inputs}concat=n={len(seg_paths)}:v=1:a=1[vcat][acat]")
             final_dur = sum(seg_durs)
 
+        final_a_label = "acat"
+        if sfx_inputs:
+            sfx_base_idx = len(seg_paths) + (1 if sticker_path else 0)
+            mix_labels = ["[acat]"]
+            for s_idx, (_, start_s) in enumerate(sfx_inputs):
+                delay_ms = int(round(start_s * 1000))
+                lbl = f"sfx{s_idx}"
+                filter_parts.append(
+                    f"[{sfx_base_idx + s_idx}:a]adelay={delay_ms}|{delay_ms},volume=0.22[{lbl}]"
+                )
+                mix_labels.append(f"[{lbl}]")
+            filter_parts.append(
+                f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=2,alimiter=limit=0.95[amixout]"
+            )
+            final_a_label = "amixout"
+
         final_v_label = "vcat"
         if sticker_path:
             sticker_idx = len(seg_paths)
@@ -387,7 +475,7 @@ def stitch_story_manifest(
         cmd += [
             "-filter_complex", ";".join(filter_parts),
             "-map", f"[{final_v_label}]",
-            "-map", "[acat]",
+            "-map", f"[{final_a_label}]",
             "-t", f"{final_dur:.3f}",
             "-c:v", "libx264",
             "-preset", "medium",

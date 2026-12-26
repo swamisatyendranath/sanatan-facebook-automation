@@ -2,6 +2,7 @@ import {
   Env,
   HttpError,
   ProjectRecord,
+  arrayBufferToBase64,
   corsHeaders,
   htmlResponse,
   jsonResponse,
@@ -243,6 +244,7 @@ async function handleProjectRoutes(request: Request, env: Env, url: URL): Promis
         "watermark_text",
         "show_watermark",
         "voice_id",
+        "character_voices",
         "image_model_choice",
         "video_engine",
       ];
@@ -391,6 +393,69 @@ export default {
             script_generation_configured: splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY).length > 0,
           },
           200,
+          request,
+          env,
+        );
+      }
+
+      if (url.pathname === "/api/studio/export/trigger-github-stitch" && method === "POST") {
+        const ghToken = (env.GITHUB_DISPATCH_TOKEN || "").trim();
+        const ghRepo = (env.GITHUB_REPO || "swamisatyendranath/sanatan-facebook-automation").trim();
+        if (!ghToken) {
+          return jsonResponse(
+            {
+              detail:
+                "Server-side FFmpeg is unavailable on Cloudflare Workers and GITHUB_DISPATCH_TOKEN is not configured. Configure the Python backend URL or add GITHUB_DISPATCH_TOKEN secret to dispatch story-stitch-mp4.yml.",
+            },
+            503,
+            request,
+            env,
+          );
+        }
+        const body = (await request.json()) as { manifest?: Record<string, unknown>; output_name?: string; ref?: string };
+        const manifestJson = JSON.stringify(body.manifest || {});
+        const manifestB64 = arrayBufferToBase64(new TextEncoder().encode(manifestJson));
+        if (manifestB64.length > 60_000) {
+          return jsonResponse(
+            { detail: "Manifest exceeds GitHub workflow_dispatch inline input cap (60 KB). Upload media to public HTTPS URLs or use the Python backend FFmpeg stitch endpoint." },
+            413,
+            request,
+            env,
+          );
+        }
+        const outName = String(body.output_name || "sanatan-full-story.mp4").replace(/[^A-Za-z0-9._-]+/g, "_");
+        const ref = String(body.ref || "premium-upgrade");
+        const ghResp = await fetch(
+          `https://api.github.com/repos/${ghRepo}/actions/workflows/story-stitch-mp4.yml/dispatches`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${ghToken}`,
+              Accept: "application/vnd.github+json",
+              "User-Agent": "Sanatan-Studio-Worker",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              ref,
+              inputs: {
+                manifest_json_b64: manifestB64,
+                output_name: outName,
+              },
+            }),
+          },
+        );
+        if (!ghResp.ok) {
+          const errText = (await ghResp.text()).slice(0, 240);
+          return jsonResponse({ detail: `GitHub dispatch failed (HTTP ${ghResp.status}): ${errText}` }, 502, request, env);
+        }
+        return jsonResponse(
+          {
+            dispatched: true,
+            workflow: "story-stitch-mp4.yml",
+            actions_url: `https://github.com/${ghRepo}/actions/workflows/story-stitch-mp4.yml`,
+            output_name: outName,
+          },
+          202,
           request,
           env,
         );

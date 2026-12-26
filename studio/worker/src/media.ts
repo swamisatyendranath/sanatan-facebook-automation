@@ -350,12 +350,12 @@ function composeStyledPrompt(opts: {
   const preset = IMAGE_STYLE_PRESETS[opts.stylePreset] || IMAGE_STYLE_PRESETS.photorealistic_mythology;
   const framing =
     opts.aspectRatio === "9:16"
-      ? "vertical 9:16 portrait composition"
+      ? "vertical 9:16 full-frame portrait composition, full-body or wide environmental framing with generous headroom above the head and clear space below feet, subject centered safely inside vertical margins, no awkward waist or foot crop"
       : opts.aspectRatio === "16:9"
-        ? "wide 16:9 cinematic composition"
+        ? "wide 16:9 cinematic composition with full-frame breathing room and balanced foreground-to-background depth"
         : opts.aspectRatio === "4:5"
-          ? "4:5 portrait composition"
-          : "1:1 balanced square composition";
+          ? "4:5 portrait composition with generous headroom and uncropped subject"
+          : "1:1 balanced square composition with uncropped subject";
   const weightStr = (opts.referenceWeight ?? 0.75).toFixed(2);
   const refCount = opts.referenceCount || 0;
   let refPrefix = "";
@@ -1285,11 +1285,65 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
 async function enhanceVisualPrompt(env: Env, body: Record<string, unknown>) {
   const cleaned = String(body.prompt || "").trim().replace(/\s+/g, " ");
   if (!cleaned) throw new HttpError(422, "Prompt is required.");
+  const mode = String(body.mode || "image").trim().toLowerCase();
   const stylePreset = String(body.style_preset || "photorealistic_mythology");
   const aspectRatio = String(body.aspect_ratio || "9:16");
   const language = String(body.language || "Hindi");
   const preset = IMAGE_STYLE_PRESETS[stylePreset] || IMAGE_STYLE_PRESETS.photorealistic_mythology;
   const keys = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
+
+  if (mode === "narration" || mode === "animation") {
+    if (keys.length) {
+      const sysPrompt = mode === "narration"
+        ? `Polish this devotional story narration/dialogue line in ${language} (keep the exact same language and script, e.g. Devanagari Hindi) so it sounds deeply expressive, natural, crisp, and emotionally engaging for AI voiceover without inflating word count by more than 15%. Preserve any speaker prefix like "कृष्ण:" or "सुदामा:" exactly. Return strict JSON only: {"enhanced_prompt":"polished spoken line"}.`
+        : `Expand this short image-to-video motion/animation prompt into a vivid, physically smooth English kinetic prompt (25-60 words) describing natural breathing, blinking, cloth/hair movement, camera parallax, and atmospheric particles while keeping character face/hands undistorted. Return strict JSON only: {"enhanced_prompt":"expanded animation prompt"}.`;
+      for (const model of DEFAULT_GEMINI_ENHANCE_MODELS) {
+        for (const apiKey of keys) {
+          try {
+            const resp = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  contents: [{ role: "user", parts: [{ text: `${sysPrompt}\n\nINPUT: ${cleaned}` }] }],
+                  generationConfig: { temperature: 0.55, responseMimeType: "application/json" },
+                }),
+              },
+            );
+            if (!resp.ok) {
+              if (resp.status === 400 || resp.status === 404) break;
+              continue;
+            }
+            const data = (await resp.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+            const rawText = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
+            const parsed = JSON.parse(rawText) as Record<string, string>;
+            if (parsed.enhanced_prompt?.trim()) {
+              return {
+                original_prompt: cleaned,
+                enhanced_prompt: parsed.enhanced_prompt.trim(),
+                mode,
+                provider: "Gemini",
+                model,
+              };
+            }
+          } catch {
+            // try next key/model
+          }
+        }
+      }
+    }
+    return {
+      original_prompt: cleaned,
+      enhanced_prompt:
+        mode === "animation"
+          ? `${cleaned}. Gentle natural breathing, subtle expressive gaze, softly swaying garments and drifting ambient particles with smooth forward camera parallax.`
+          : cleaned,
+      mode,
+      provider: "Builtin Prompt Enhancer",
+      model: "sanatan-template-enhancer",
+    };
+  }
 
   const isPhotoStyle = isPhotorealisticPreset(stylePreset);
   if (keys.length) {
