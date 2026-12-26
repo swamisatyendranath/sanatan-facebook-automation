@@ -21,6 +21,9 @@ export const DOCUMENTARY_CHAPTERS = [
   "Spiritual Takeaway",
 ] as const;
 
+export const DEFAULT_VIDEO_NEGATIVE_PROMPT =
+  "extra limbs, extra arms, extra fingers, fused fingers, duplicate characters, double characters, split screen, split panel, collage, cropped head, cropped feet, morphing faces, distorted face, watermark, text overlay";
+
 const STYLE_LABELS: Record<string, string> = {
   photorealistic_mythology: "Cinematic Mythological Realism",
   devotional_oil_painting: "Devotional Oil Painting",
@@ -237,6 +240,10 @@ RULES FOR EACH SCENE (${startNum}..${endNum}):
 - "transition_from_prev": explicit visual/camera/action bridge connecting cleanly from scene ${startNum === 1 ? "(opening fade-in from ambient mist)" : "N-1"} into this scene
 - "transition_to_next": explicit visual/camera/action bridge leading smoothly out of this scene into the next beat (or final calm fade-out)
 - "motion_prompt": vivid image-to-video kinetic motion prompt in English (breathing, eye gaze, expressive mudra/gesture, wind-blown hair/robes, atmospheric smoke/snow/aura particles, forward-facing camera parallax without awkward twists)
+- "camera_angle": concrete shot angle strictly locked to ${schedule.aspectRatio} (e.g. "full-body ${schedule.aspectRatio} low-angle wide", "medium-wide ${schedule.aspectRatio} eye-level", "${schedule.aspectRatio} crane-down establishing")
+- "subject_count": integer count of distinct visible characters in frame (e.g. 1, 2)
+- "negative_prompt": anti-artifact exclusions string (must cover extra limbs/fingers, duplicate/double characters, split/collage frames, cropped head/feet, morphing faces, watermark, text overlay)
+- "animation_parts": when duration_sec > 5, optional array of sequential parts (e.g. "1A", "1B") each with { "part_label", "motion_prompt", "camera_angle", "subject_count", "negative_prompt" }
 - "camera_motion": one of "dolly_push_in" | "gentle_breathing_ambient" | "crane_tilt_up" | "pan_left_to_right"
 - "has_lip_sync": boolean
 - "speaker_gender": "male" | "female" | "child"
@@ -281,6 +288,18 @@ Return ONLY valid JSON (no markdown fences) with keys:
       "transition_from_prev": "string",
       "transition_to_next": "string",
       "motion_prompt": "string",
+      "camera_angle": "full-body ${schedule.aspectRatio} eye-level wide",
+      "subject_count": 1,
+      "negative_prompt": "${DEFAULT_VIDEO_NEGATIVE_PROMPT}",
+      "animation_parts": [
+        {
+          "part_label": "${startNum}A",
+          "motion_prompt": "string",
+          "camera_angle": "full-body ${schedule.aspectRatio} eye-level wide",
+          "subject_count": 1,
+          "negative_prompt": "${DEFAULT_VIDEO_NEGATIVE_PROMPT}"
+        }
+      ],
       "camera_motion": "dolly_push_in",
       "has_lip_sync": false,
       "speaker_gender": "male",
@@ -610,6 +629,11 @@ export function normalizeAndPaceScenes(
     const motionPrompt = String(
       sc.motion_prompt || sc.animation_prompt || "subtle cinematic camera push-in, natural ambient motion",
     ).trim();
+    const cameraAngle = String(
+      sc.camera_angle || `full-body ${opts.schedule.aspectRatio} eye-level wide`,
+    ).trim();
+    const rawNegPrompt = String(sc.negative_prompt || "").trim();
+    const negativePrompt = rawNegPrompt || DEFAULT_VIDEO_NEGATIVE_PROMPT;
     const cameraMotion =
       String(sc.camera_motion || "").trim() ||
       (idx === sortedRaw.length - 1 ? "gentle_breathing_ambient" : "dolly_push_in");
@@ -621,6 +645,27 @@ export function normalizeAndPaceScenes(
     const { matchedIds, lockBlock } = matchSceneCharacterBibles(sc, rawVisualPrompt, spokenText, bibles);
     const characterIds = matchedIds.length ? matchedIds : (Array.isArray(sc.character_ids) ? sc.character_ids.map(String) : []);
     const requiredCharactersPresent = characterIds.filter((id) => !requiredSet.size || requiredSet.has(id));
+    const parsedSubjectCount = Number(sc.subject_count);
+    const subjectCount = Number.isFinite(parsedSubjectCount) && parsedSubjectCount >= 1
+      ? Math.min(8, Math.round(parsedSubjectCount))
+      : Math.max(1, characterIds.length || 1);
+    const rawParts = Array.isArray(sc.animation_parts) ? (sc.animation_parts as Array<Record<string, unknown>>) : [];
+    const partCountFallback = durationSec > 5 ? (durationSec <= 11 ? 2 : Math.ceil(durationSec / 5)) : 1;
+    const animationParts = rawParts.length
+      ? rawParts.map((part, pIdx) => ({
+          part_label: String(part.part_label || `${sceneNum}${String.fromCharCode(65 + pIdx)}`),
+          motion_prompt: String(part.motion_prompt || motionPrompt).trim(),
+          camera_angle: String(part.camera_angle || cameraAngle).trim(),
+          subject_count: Math.max(1, Math.min(8, Number(part.subject_count) || subjectCount)),
+          negative_prompt: String(part.negative_prompt || negativePrompt).trim(),
+        }))
+      : Array.from({ length: partCountFallback }, (_, pIdx) => ({
+          part_label: partCountFallback > 1 ? `${sceneNum}${String.fromCharCode(65 + pIdx)}` : String(sceneNum),
+          motion_prompt: motionPrompt,
+          camera_angle: cameraAngle,
+          subject_count: subjectCount,
+          negative_prompt: negativePrompt,
+        }));
     const lockedVisualPrompt =
       lockBlock && !rawVisualPrompt.includes("CHARACTER APPEARANCE LOCK:")
         ? `${rawVisualPrompt}${rawVisualPrompt ? " " : ""}${lockBlock}`
@@ -638,6 +683,10 @@ export function normalizeAndPaceScenes(
       visual_prompt: lockedVisualPrompt,
       motion_prompt: motionPrompt,
       animation_prompt: motionPrompt,
+      camera_angle: cameraAngle,
+      subject_count: subjectCount,
+      negative_prompt: negativePrompt,
+      animation_parts: animationParts,
       narration_or_dialogue: spokenText,
       dialogue_hindi: spokenText,
       narration: spokenText,
