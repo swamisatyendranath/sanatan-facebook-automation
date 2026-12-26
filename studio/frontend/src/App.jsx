@@ -20,6 +20,10 @@ import {
   sendAssetToCanvaEditor,
 } from "./CanvaProStudio.jsx";
 import {
+  getEnhancedPromptFromCache,
+  saveEnhancedPromptToCache,
+} from "./promptCache.js";
+import {
   CAMERA_MOTION_OPTIONS,
   IMAGE_MODEL_CHOICES,
   IMAGE_STYLE_PRESETS,
@@ -388,6 +392,10 @@ function App() {
   const [planSaving, setPlanSaving] = useState(false);
   const [planSavedNote, setPlanSavedNote] = useState("");
   const [undoClear, setUndoClear] = useState(null);
+  const [skipEnhance, setSkipEnhance] = useState(false);
+  const [batchSummary, setBatchSummary] = useState(null);
+  const [imageApprovalGate, setImageApprovalGate] = useState(true);
+  const [approvedImages, setApprovedImages] = useState({});
 
   useEffect(() => {
     let active = true;
@@ -956,6 +964,21 @@ function App() {
   async function enhanceScenePrompt(scene) {
     if (!scene?.visual_prompt || sceneEnhanceBusy) return;
     const key = String(scene.scene_number);
+    
+    // Fix 1: Check local prompt cache first
+    if (!skipEnhance) {
+      const cached = getEnhancedPromptFromCache(
+        scene.visual_prompt,
+        scene.style_preset || defaultSceneStyle,
+        selectedProject?.format === "reel" ? "9:16" : "16:9",
+        selectedProject?.language || "Hindi"
+      );
+      if (cached) {
+        updateSceneField(scene.scene_number, "visual_prompt", cached);
+        return;
+      }
+    }
+    
     setSceneEnhanceBusy(key);
     setImageError("");
     try {
@@ -971,7 +994,17 @@ function App() {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.detail || "Could not enhance scene prompt.");
-      if (data.enhanced_prompt) updateSceneField(scene.scene_number, "visual_prompt", data.enhanced_prompt);
+      if (data.enhanced_prompt) {
+        updateSceneField(scene.scene_number, "visual_prompt", data.enhanced_prompt);
+        // Save to cache
+        saveEnhancedPromptToCache(
+          scene.visual_prompt,
+          scene.style_preset || defaultSceneStyle,
+          selectedProject?.format === "reel" ? "9:16" : "16:9",
+          selectedProject?.language || "Hindi",
+          data.enhanced_prompt
+        );
+      }
     } catch (error) {
       setImageError(error.message || "Scene prompt enhancement failed.");
     } finally {
@@ -1507,11 +1540,40 @@ function App() {
 
   async function generateAllScenesPipeline({ includeVideo = true } = {}) {
     if (!selectedProject || !selectedPlan?.scenes?.length || allScenesBatchBusy) return;
+    
+    // Fix 2: Pre-flight batch summary
+    const total = selectedPlan.scenes.length;
+    const readySlots = hfTokenStatus.ready_count || 0;
+    const estimatedDuration = includeVideo 
+      ? `~${Math.ceil(total * 2.5)} min (image + video per scene)`
+      : `~${Math.ceil(total * 0.5)} min (image + audio only)`;
+    
+    setBatchSummary({
+      sceneCount: total,
+      readySlots,
+      estimatedDuration,
+      includeVideo,
+    });
+    
+    const proceed = window.confirm(
+      `Batch Generation Summary:\n\n` +
+      `• Scenes: ${total}\n` +
+      `• Ready HF Tokens: ${readySlots}\n` +
+      `• Est. Duration: ${estimatedDuration}\n` +
+      `• Mode: ${includeVideo ? 'Images + Audio + Video' : 'Images + Audio (Video Skipped)'}\n\n` +
+      `Continue with batch generation?`
+    );
+    
+    if (!proceed) {
+      setBatchSummary(null);
+      return;
+    }
+    
     setAllScenesBatchBusy(true);
     setImageError("");
     setVoiceError("");
     setAnimationError("");
-    const total = selectedPlan.scenes.length;
+    
     try {
       if (selectedPlan?.character_bibles?.length) {
         setAllScenesBatchStatus("Preparing character reference sheets…");
@@ -1520,34 +1582,82 @@ function App() {
       const workingImages = await loadProjectImages(selectedProject.id);
       setSceneImages(workingImages);
       const workingAudios = { ...sceneAudios };
+      
+      // Fix 2: Per-scene retry isolation
+      const results = { success: 0, imageFailures: [], audioFailures: [], videoFailures: [] };
+      
       for (let i = 0; i < total; i += 1) {
         const scene = selectedPlan.scenes[i];
         const key = String(scene.scene_number);
-        if (!isValidImageDataUrl(workingImages[key])) {
-          setAllScenesBatchStatus(`Scene ${i + 1}/${total}: Generating image…`);
-          const img = await generateSceneImage(scene, workingImages);
-          if (img) workingImages[key] = img;
-        }
-        if (!workingAudios[key]?.dataUrl && (scene.dialogue_hindi || scene.narration)) {
-          setAllScenesBatchStatus(`Scene ${i + 1}/${total}: Generating Hindi voiceover…`);
-          const aud = await generateSceneAudio(scene, selectedProject);
-          if (aud) workingAudios[key] = { dataUrl: aud };
-        }
-        if (includeVideo && workingImages[key] && !animatedClips[key]?.dataUrl) {
-          setAllScenesBatchStatus(
-            `Scene ${i + 1}/${total}: Generating ${scene.has_lip_sync ? "Lip-Sync" : "I2V AI"} video…`
-          );
-          await generateSceneVideoSmart(scene, workingImages, workingAudios);
+        
+        try {
+          if (!isValidImageDataUrl(workingImages[key])) {
+            setAllScenesBatchStatus(`Scene ${i + 1}/${total}: Generating image…`);
+            const img = await generateSceneImage(scene, workingImages);
+            if (img) {
+              workingImages[key] = img;
+              // Fix 3: Mark image as unapproved initially
+              if (imageApprovalGate) {
+                setApprovedImages(curr => ({ ...curr, [key]: false }));
+              }
+            } else {
+              results.imageFailures.push(scene.scene_number);
+            }
+          }
+          
+          if (!workingAudios[key]?.dataUrl && (scene.dialogue_hindi || scene.narration)) {
+            setAllScenesBatchStatus(`Scene ${i + 1}/${total}: Generating Hindi voiceover…`);
+            const aud = await generateSceneAudio(scene, selectedProject);
+            if (aud) {
+              workingAudios[key] = { dataUrl: aud };
+            } else {
+              results.audioFailures.push(scene.scene_number);
+            }
+          }
+          
+          // Fix 3: Image approval gate - only generate video if approved or gate disabled
+          const isApproved = !imageApprovalGate || approvedImages[key] === true;
+          if (includeVideo && workingImages[key] && !animatedClips[key]?.dataUrl && isApproved) {
+            setAllScenesBatchStatus(
+              `Scene ${i + 1}/${total}: Generating ${scene.has_lip_sync ? "Lip-Sync" : "I2V AI"} video…`
+            );
+            try {
+              await generateSceneVideoSmart(scene, workingImages, workingAudios);
+              results.success += 1;
+            } catch (err) {
+              results.videoFailures.push(scene.scene_number);
+              console.error(`Scene ${scene.scene_number} video failed:`, err);
+              // Continue to next scene instead of breaking entire batch
+            }
+          } else if (!isApproved && includeVideo) {
+            setAllScenesBatchStatus(`Scene ${i + 1}/${total}: Skipped (awaiting image approval)`);
+          } else {
+            results.success += 1;
+          }
+        } catch (err) {
+          console.error(`Scene ${scene.scene_number} pipeline failed:`, err);
+          // Continue to next scene
         }
       }
+      
       if (driveStatus?.connected) await loadDriveStatusAndAssets();
       loadHfTokenStatus();
+      
+      const failureSummary = [
+        results.imageFailures.length ? `Image failures: scenes ${results.imageFailures.join(', ')}` : '',
+        results.audioFailures.length ? `Audio failures: scenes ${results.audioFailures.join(', ')}` : '',
+        results.videoFailures.length ? `Video failures: scenes ${results.videoFailures.join(', ')}` : '',
+      ].filter(Boolean).join(' | ');
+      
       setAllScenesBatchStatus(
         includeVideo
-          ? `Completed ${total} scene(s).`
+          ? `Completed ${results.success}/${total} scene(s).${failureSummary ? ' ' + failureSummary : ''}`
           : `Completed images & Hindi audio for ${total} scene(s) (ZeroGPU video skipped).`
       );
-      window.setTimeout(() => setAllScenesBatchStatus(""), 4500);
+      window.setTimeout(() => {
+        setAllScenesBatchStatus("");
+        setBatchSummary(null);
+      }, 6500);
     } finally {
       setAllScenesBatchBusy(false);
     }
@@ -1981,11 +2091,69 @@ function App() {
       }
       setMp4Progress(100); setMp4Status("MP4 ready — export finished.");
     } catch (error) {
-      setMp4Status("Conversion stopped.");
-      setRenderError("MP4 conversion failed: " + (error.message || "browser memory or codec limitation") + ". On phone/tablet, try a shorter draft or use desktop Chrome.");
+      // Fix 5: Safe FFmpeg cleanup with instant fallback to individual MP4 downloads
+      console.error("FFmpeg merge failed:", error);
+      setMp4Status("Merge failed — offering individual scene downloads…");
+      
+      const shouldFallback = window.confirm(
+        "FFmpeg merge encountered an error (browser memory/CORS limit).\n\n" +
+        "Download individual scene MP4 files instead?"
+      );
+      
+      if (shouldFallback) {
+        try {
+          setMp4Status("Preparing individual scene downloads…");
+          const scenes = selectedPlan?.scenes || [];
+          let downloadCount = 0;
+          
+          for (const scene of scenes) {
+            const key = String(scene.scene_number);
+            const clip = animatedClips[key];
+            if (clip?.dataUrl) {
+              try {
+                await exportMediaFile({
+                  dataUrl: clip.dataUrl,
+                  fileName: buildDescriptiveFileName({
+                    prefix: "Scene",
+                    title: `${selectedProject?.title || "Video"}_Scene${key.padStart(2, "0")}`,
+                    fallback: `Scene${key}`,
+                    ext: "mp4",
+                  }),
+                  title: `Scene ${key}`,
+                });
+                downloadCount += 1;
+                setMp4Progress(Math.round((downloadCount / scenes.length) * 100));
+              } catch (dlErr) {
+                console.error(`Scene ${key} download failed:`, dlErr);
+              }
+            }
+          }
+          
+          setMp4Status(`Downloaded ${downloadCount} individual scene MP4 files.`);
+          setMp4Progress(100);
+        } catch (fallbackErr) {
+          setRenderError("Individual scene downloads also failed: " + (fallbackErr.message || "unknown error"));
+        }
+      } else {
+        setMp4Status("Conversion stopped.");
+        setRenderError("MP4 conversion failed: " + (error.message || "browser memory or codec limitation") + ". On phone/tablet, try a shorter draft or use desktop Chrome.");
+      }
     } finally {
-      if (ffmpeg) ffmpeg.terminate();
-      engineUrls.forEach(url => URL.revokeObjectURL(url));
+      // Fix 5: Safe cleanup - terminate FFmpeg and revoke all blob URLs
+      if (ffmpeg) {
+        try {
+          ffmpeg.terminate();
+        } catch (termErr) {
+          console.error("FFmpeg termination error:", termErr);
+        }
+      }
+      engineUrls.forEach(url => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (revokeErr) {
+          console.error("Blob URL revocation error:", revokeErr);
+        }
+      });
       setMp4Busy(false);
     }
   }
@@ -2832,6 +3000,21 @@ function App() {
                         }}
                       />
                       <div className="scene-image-actions">
+                        {imageApprovalGate && (
+                          <button
+                            className={`text-copy-btn ${approvedImages[sceneKey] ? 'approved-btn' : 'pending-btn'}`}
+                            type="button"
+                            onClick={() => setApprovedImages(curr => ({ ...curr, [sceneKey]: !curr[sceneKey] }))}
+                            style={{
+                              backgroundColor: approvedImages[sceneKey] ? '#2d5016' : '#5a3a1a',
+                              color: approvedImages[sceneKey] ? '#a4d672' : '#d8b66f',
+                              fontWeight: 600,
+                            }}
+                          >
+                            {approvedImages[sceneKey] ? <CheckCircle2 size={13}/> : <Clock3 size={13}/>}
+                            {approvedImages[sceneKey] ? 'Approved for Video' : 'Approve Image'}
+                          </button>
+                        )}
                         <button className="text-copy-btn" type="button" onClick={() => downloadSceneImage(scene)}><Download size={13}/> Download image</button>
                         <button className="text-copy-btn" type="button" onClick={() => upscaleSceneImage(scene)} disabled={!!sceneUpscaleBusy}>
                           {sceneUpscaleBusy === sceneKey ? <LoaderCircle className="spin" size={13}/> : <ZoomIn size={13}/>} {sceneUpscaleBusy === sceneKey ? "Upscaling…" : "Upscale 2x"}
@@ -3302,6 +3485,47 @@ function App() {
                   )}
                 </div>
               )}
+            </div>
+
+            <div className="settings-card">
+              <div className="settings-drive-head">
+                <div>
+                  <label className="field-label">TOKEN & RETRY OPTIMIZATION</label>
+                  <p className="settings-help">
+                    Fine-tune API usage to minimize redundant calls and save ZeroGPU quota.
+                  </p>
+                </div>
+              </div>
+
+              <div className="settings-row" style={{ marginTop: '12px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={skipEnhance}
+                    onChange={(e) => setSkipEnhance(e.target.checked)}
+                    style={{ width: '18px', height: '18px' }}
+                  />
+                  <span>Skip Enhance (use local prompt cache only)</span>
+                </label>
+                <p className="settings-help" style={{ marginLeft: '26px', marginTop: '4px' }}>
+                  When enabled, scene prompts are cached locally and enhancement API calls are skipped entirely for unchanged prompts.
+                </p>
+              </div>
+
+              <div className="settings-row" style={{ marginTop: '16px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={imageApprovalGate}
+                    onChange={(e) => setImageApprovalGate(e.target.checked)}
+                    style={{ width: '18px', height: '18px' }}
+                  />
+                  <span>Image Approval Gate (require approval before video generation)</span>
+                </label>
+                <p className="settings-help" style={{ marginLeft: '26px', marginTop: '4px' }}>
+                  When enabled, images must be manually approved before video generation proceeds, preventing wasted video credits on bad frames.
+                </p>
+              </div>
             </div>
 
             <div className="settings-card">

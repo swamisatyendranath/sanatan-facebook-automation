@@ -31,7 +31,8 @@ const KV_HF_COOLDOWN_KEY = "hf:tokens:resting:v1";
 const KV_HF_USAGE_KEY = "hf:tokens:usage:v1";
 const KV_HF_RR_INDEX_KEY = "hf_rr_index";
 const RESTING_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours persistent resting cooldown
-const TOKEN_SWITCH_SPACING_MS = 3_000; // 3 seconds spacing between HF token switches
+const TOKEN_SWITCH_SPACING_MS = 1_500; // Fix 4: Reduced to 1.5s for faster failover
+const FAST_FAILOVER_SPACING_MS = 300; // Fix 4: 300ms spacing for rate-limit/auth errors
 
 let roundRobinCursor = 0;
 
@@ -457,16 +458,23 @@ export async function callWithHfTokenRotation<T>(
 
   const errors: string[] = [];
   let prevWasInvalid = false;
+  let prevWasRateLimit = false;
   for (let attemptIdx = 0; attemptIdx < readyOnly.length; attemptIdx += 1) {
     if (session && session.subrequestsUsed + costPerAttempt > maxSubrequestsBudget) {
       errors.push("Subrequest budget reserved for backup providers");
       break;
     }
-    if (attemptIdx > 0 && !prevWasInvalid) {
-      await sleep(TOKEN_SWITCH_SPACING_MS);
+    // Fix 4: Fast cooldown spacing for rate-limit/auth errors, normal spacing otherwise
+    if (attemptIdx > 0) {
+      if (prevWasInvalid || prevWasRateLimit) {
+        await sleep(FAST_FAILOVER_SPACING_MS);
+      } else {
+        await sleep(TOKEN_SWITCH_SPACING_MS);
+      }
     }
     const item = readyOnly[attemptIdx];
     prevWasInvalid = false;
+    prevWasRateLimit = false;
     if (session) {
       session.subrequestsUsed += costPerAttempt;
     }
@@ -488,6 +496,7 @@ export async function callWithHfTokenRotation<T>(
         console.warn(`[HF Pool] invalid(401) skipped slot#${item.index + 1}/${ordered.length} source=${item.source} token=${maskToken(item.token)}`);
       } else if (explicitCooldown) {
         item.coolingDown = true;
+        prevWasRateLimit = true;
         session?.exhaustedInSession.add(item.token);
         if (session) session.subrequestsUsed += 2;
         console.warn(`[HF Pool] resting(24h) slot#${item.index + 1}/${ordered.length} source=${item.source} token=${maskToken(item.token)}`);
