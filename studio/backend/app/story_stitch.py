@@ -192,16 +192,22 @@ def _normalize_segment(
     width: int,
     height: int,
     fps: int,
+    audio_offset_sec: float = 0.0,
 ) -> Path:
-    """Produce a uniform normalized MP4 segment with exact duration and 48kHz stereo audio."""
+    """Produce a uniform normalized MP4 segment with exact duration and sliced 48kHz stereo VO audio."""
     out_seg = work_dir / f"seg_{idx:03d}.mp4"
     dur = max(0.5, min(MAX_STORY_SECONDS, float(duration_sec)))
+    aud_off = max(0.0, float(audio_offset_sec or 0.0))
 
     vf = (
         f"scale={width}:{height}:force_original_aspect_ratio=increase,"
         f"crop={width}:{height},setsar=1,fps={fps},format=yuv420p"
     )
-    af = f"aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:{dur:.3f},asetpts=PTS-STARTPTS"
+    af = (
+        f"aresample=48000,aformat=channel_layouts=stereo,"
+        f"atrim=start={aud_off:.3f},asetpts=PTS-STARTPTS,"
+        f"apad,atrim=0:{dur:.3f},asetpts=PTS-STARTPTS"
+    )
 
     cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
     if video_in and video_in.is_file():
@@ -272,12 +278,13 @@ def stitch_story_manifest(
     if not isinstance(raw_clips, list) or not raw_clips:
         raise ValueError("Manifest must contain a non-empty 'clips' array.")
 
-    # Strict numeric clip ordering: scene_number ascending, then sub_clip_index ascending
+    # Strict numeric clip ordering: scene_number ascending, then sub_clip_index ascending, then part_label
     clips = sorted(
         raw_clips,
         key=lambda c: (
             int(c.get("scene_number") or c.get("clip_index") or 0),
             int(c.get("sub_clip_index") or 0),
+            str(c.get("part_label") or ""),
         ),
     )
 
@@ -363,6 +370,7 @@ def stitch_story_manifest(
                 width,
                 height,
                 fps,
+                audio_offset_sec=float(clip.get("audio_offset_sec") or 0.0),
             )
             seg_paths.append(seg)
             seg_durs.append(dur)
@@ -491,6 +499,7 @@ def stitch_story_manifest(
     return {
         "output_path": str(output_path),
         "clip_count": len(seg_paths),
+        "part_labels": [str(c.get("part_label") or c.get("scene_number") or i + 1) for i, c in enumerate(clips[: len(seg_paths)])],
         "duration_seconds": round(final_dur, 2),
         "width": width,
         "height": height,

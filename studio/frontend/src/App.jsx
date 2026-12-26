@@ -108,25 +108,69 @@ function detectSceneSfxCues(scene) {
   return Array.from(new Set(cues));
 }
 
-function computeVoSubClipPlan(voDurSec, fallbackSceneDur = 5, maxClipSec = 6.0) {
+function computeVoSubClipPlan(voDurSec, fallbackSceneDur = 5, maxClipSec = 5.5, sceneNum = 1) {
   const vo = Number(voDurSec) || 0;
   const fallback = Math.max(2, Number(fallbackSceneDur) || 5);
   const effectiveDurSec = vo > 0 ? vo : fallback;
-  const clipCount = effectiveDurSec > maxClipSec ? Math.ceil(effectiveDurSec / maxClipSec) : 1;
-  const perClipSec = Math.max(2.0, Math.min(maxClipSec, Number((effectiveDurSec / clipCount).toFixed(1))));
+  let clipCount = 1;
+  if (effectiveDurSec > 5.0 && effectiveDurSec <= 11.0) {
+    clipCount = 2;
+  } else if (effectiveDurSec > 11.0) {
+    clipCount = Math.ceil(effectiveDurSec / 5.0);
+  }
+  const hardCap = Math.min(6.0, Math.max(5.0, maxClipSec));
+  const rawPer = effectiveDurSec / clipCount;
+  // Round UP to 0.1s so total animated length is always >= vo_sec
+  const perClipSec = Math.max(2.0, Math.min(hardCap, Math.ceil(rawPer * 10) / 10));
   const clipDurations = Array.from({ length: clipCount }, () => perClipSec);
+  const partLabels = clipCount > 1
+    ? Array.from({ length: clipCount }, (_, i) => `${sceneNum}${String.fromCharCode(65 + i)}`)
+    : [String(sceneNum)];
+  const totalAnimSec = Number(clipDurations.reduce((acc, d) => acc + d, 0).toFixed(1));
   return {
     hasVo: vo > 0,
     voDurSec: Number(vo.toFixed(1)),
     effectiveDurSec: Number(effectiveDurSec.toFixed(1)),
+    totalAnimSec,
     clipCount,
     perClipSec,
     clipDurations,
+    partLabels,
     isSplit: clipCount > 1,
     badgeText: clipCount > 1
-      ? `${effectiveDurSec.toFixed(1)}s ${vo > 0 ? "VO" : "scene"} → ${clipCount} × ${perClipSec.toFixed(1)}s clips`
+      ? `${effectiveDurSec.toFixed(1)}s ${vo > 0 ? "VO" : "scene"} → ${partLabels.map((lbl, i) => `${lbl} ${clipDurations[i].toFixed(1)}s`).join(" + ")}`
       : `${effectiveDurSec.toFixed(1)}s ${vo > 0 ? "VO" : "scene"} → 1 × ${perClipSec.toFixed(1)}s clip`,
   };
+}
+
+function buildPartWiseBeats(scene, splitPlan) {
+  const rawNarration = String(scene?.dialogue_hindi ?? scene?.narration ?? "").trim();
+  const baseMotion = String(scene?.animation_prompt || scene?.motion_prompt || "subtle devotional camera push-in").trim();
+  const words = rawNarration ? rawNarration.split(/\s+/).filter(Boolean) : [];
+  const count = splitPlan.clipCount;
+  const anatomyLock = "strict consistent anatomy with exactly two arms and five fingers per hand, uncropped 9:16 headroom and full-frame balance";
+
+  const partNarrations = [];
+  const partMotionPrompts = [];
+
+  for (let i = 0; i < count; i += 1) {
+    const startW = Math.floor((i * words.length) / count);
+    const endW = Math.floor(((i + 1) * words.length) / count);
+    const slice = words.slice(startW, endW).join(" ");
+    partNarrations.push(slice);
+
+    if (count === 1) {
+      partMotionPrompts.push(`${baseMotion}. ${anatomyLock}.`);
+    } else if (i === 0) {
+      partMotionPrompts.push(`${baseMotion}. Beat ${splitPlan.partLabels[i]} (opening): establish calm natural stance, gentle breathing, subtle eye contact, smooth forward parallax${slice ? ` matching spoken beat` : ""}. ${anatomyLock}.`);
+    } else if (i === count - 1) {
+      partMotionPrompts.push(`${baseMotion}. Beat ${splitPlan.partLabels[i]} (closing continuation from previous final frame): serene emotional follow-through, gentle robe/hair drift, soft radiant light shift, reverent slow settle. ${anatomyLock}.`);
+    } else {
+      partMotionPrompts.push(`${baseMotion}. Beat ${splitPlan.partLabels[i]} (middle continuation from previous final frame): smooth expressive mudra/gesture progression, drifting ambient particles, continuous forward camera motion. ${anatomyLock}.`);
+    }
+  }
+
+  return { partNarrations, partMotionPrompts };
 }
 
 async function measureAudioDataUrlDurationSec(dataUrl) {
@@ -1063,7 +1107,12 @@ function App() {
       const loaded = data.plan || null;
       setSelectedPlan(loaded);
       if (loaded) {
-        if (loaded.voice_id) setProjectVoiceChoice(loaded.voice_id);
+        const loadedVoice = String(loaded.voice_id || "").trim();
+        setProjectVoiceChoice(
+          loadedVoice && loadedVoice !== "hindi_toddler_girl_2" && loadedVoice !== "toddler_girl"
+            ? loadedVoice
+            : "Charon"
+        );
         setCharacterVoices(
           loaded.character_voices && typeof loaded.character_voices === "object"
             ? loaded.character_voices
@@ -1201,26 +1250,22 @@ function App() {
     }
   }
 
-  async function enhanceSceneNarration(scene) {
-    const rawText = String(scene?.dialogue_hindi ?? scene?.narration ?? "").trim();
+  async function enhanceFullNarration() {
+    const rawText = String(selectedPlan?.full_narration || "").trim();
     if (!rawText || sceneEnhanceBusy) return;
-    const key = String(scene.scene_number);
-    const busyKey = `${key}:narration`;
-    const styleKey = `narration:${scene.style_preset || defaultSceneStyle}`;
+    const busyKey = "full:narration";
+    const styleKey = `narration:full:${defaultSceneStyle}`;
     const ratio = selectedProject?.format === "reel" ? "9:16" : "16:9";
     const lang = selectedProject?.language || "Hindi";
 
     const cached = getEnhancedPromptFromCache(rawText, styleKey, ratio, lang);
     if (cached) {
-      setSelectedPlan(curr => curr?.scenes ? ({
-        ...curr,
-        scenes: curr.scenes.map(sc => Number(sc.scene_number) === Number(scene.scene_number) ? { ...sc, dialogue_hindi: cached, narration: cached } : sc),
-      }) : curr);
+      setSelectedPlan(curr => (curr ? { ...curr, full_narration: cached } : curr));
       setPlanDirty(true);
       return;
     }
     if (skipEnhance) {
-      setVoiceError("Skip Enhance is ON and no cached narration was found — API call skipped to save quota.");
+      setVoiceError("Skip Enhance is ON and no cached full narration was found — API call skipped to save quota.");
       return;
     }
 
@@ -1233,24 +1278,21 @@ function App() {
         body: JSON.stringify({
           prompt: rawText,
           mode: "narration",
-          style_preset: scene.style_preset || defaultSceneStyle,
+          style_preset: defaultSceneStyle,
           aspect_ratio: ratio,
           language: lang,
         }),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.detail || "Could not enhance narration.");
+      if (!response.ok) throw new Error(data.detail || "Could not enhance full narration.");
       if (data.enhanced_prompt) {
         const nextLine = String(data.enhanced_prompt).trim();
-        setSelectedPlan(curr => curr?.scenes ? ({
-          ...curr,
-          scenes: curr.scenes.map(sc => Number(sc.scene_number) === Number(scene.scene_number) ? { ...sc, dialogue_hindi: nextLine, narration: nextLine } : sc),
-        }) : curr);
+        setSelectedPlan(curr => (curr ? { ...curr, full_narration: nextLine } : curr));
         setPlanDirty(true);
         saveEnhancedPromptToCache(rawText, styleKey, ratio, lang, nextLine);
       }
     } catch (error) {
-      setVoiceError(error.message || "Narration enhancement failed.");
+      setVoiceError(error.message || "Full narration enhancement failed.");
     } finally {
       setSceneEnhanceBusy("");
     }
@@ -1741,18 +1783,22 @@ function App() {
       };
       setSceneAudios(curr => ({ ...curr, [key]: { dataUrl, metadata: meta } }));
       if (voiceOverDurationSec > 0) {
-        const syncedSingleDur = Math.max(2.5, Math.min(6.0, Math.ceil(voiceOverDurationSec * 2) / 2));
+        const recomputed = computeVoSubClipPlan(voiceOverDurationSec, scene.duration_sec || 5, 5.5, scene.scene_number);
         setSelectedPlan(curr => {
           if (!curr?.scenes) return curr;
           return {
             ...curr,
             scenes: curr.scenes.map(sc => {
               if (Number(sc.scene_number) !== Number(scene.scene_number)) return sc;
-              const next = { ...sc, vo_duration_sec: voiceOverDurationSec };
-              if (!sc.anim_duration_override) {
-                next.anim_duration_seconds = syncedSingleDur;
-              }
-              return next;
+              // Always clear stale 4.0s (Override) whenever VO audio changes so total length >= vo_sec
+              return {
+                ...sc,
+                vo_duration_sec: voiceOverDurationSec,
+                anim_duration_override: false,
+                anim_duration_seconds: recomputed.perClipSec,
+                anim_part_labels: recomputed.partLabels,
+                anim_total_duration_sec: recomputed.totalAnimSec,
+              };
             }),
           };
         });
@@ -1885,14 +1931,16 @@ function App() {
       const voDurSec = Number(scene.vo_duration_sec || sceneAudios[sceneNumber]?.metadata?.voiceOverDurationSec || 0);
       const isManualOverride = Boolean(scene.anim_duration_override);
       const fallbackDur = Math.max(2.0, Math.min(6.0, Number(scene.anim_duration_seconds) || 4.0));
-      const splitPlan = !isManualOverride && voDurSec > 6.0 ? computeVoSubClipPlan(voDurSec, fallbackDur, 6.0) : null;
-      const syncedSingleDur = !isManualOverride && voDurSec > 0 && voDurSec <= 6.0
-        ? Math.max(2.5, Math.min(6.0, Math.ceil(voDurSec * 2) / 2))
+      const splitPlan = !isManualOverride && voDurSec > 5.0 ? computeVoSubClipPlan(voDurSec, fallbackDur, 5.5, scene.scene_number) : null;
+      const syncedSingleDur = !isManualOverride && voDurSec > 0 && voDurSec <= 5.0
+        ? Math.max(2.0, Math.min(5.0, Math.ceil(voDurSec * 10) / 10))
         : fallbackDur;
       const requestedDur = splitPlan ? splitPlan.perClipSec : syncedSingleDur;
+      const beats = splitPlan ? buildPartWiseBeats(scene, splitPlan) : null;
+      const anatomyLock = "strict consistent anatomy with exactly two arms and five fingers per hand, uncropped 9:16 headroom and full-frame balance";
       const basePayload = {
         image_data: imgSrc,
-        motion_prompt: `${motion}. Natural breathing, wind-flowing hair and garments, drifting atmospheric particles and subtle facial life with smooth parallax motion.`,
+        motion_prompt: `${motion}. Natural breathing, wind-flowing hair and garments, drifting atmospheric particles and subtle facial life with smooth parallax motion. ${anatomyLock}.`,
         aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
         camera_motion: scene.camera_motion || "dolly_push_in",
         video_engine: projectVideoEngine,
@@ -1907,7 +1955,12 @@ function App() {
             basePayload,
             API,
             splitPlan.clipDurations,
-            jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Chaining sub-clips...")
+            jobUpdate => setAnimationStatusText(jobUpdate.progress_message || jobUpdate.status || "Chaining sub-clips..."),
+            {
+              partLabels: splitPlan.partLabels,
+              partMotionPrompts: beats.partMotionPrompts,
+              partNarrations: beats.partNarrations,
+            },
           )
         : await submitAndPollAnimationJob(
             `${API}/api/projects/${selectedProject.id}/scenes/${sceneNumber}/animate`,
@@ -2582,25 +2635,34 @@ function App() {
       }
 
       if (subClips) {
+        let voOffset = 0;
         for (let i = 0; i < subClips.length; i += 1) {
           const sub = subClips[i];
           const subDur = Math.max(2, Number(sub.duration_seconds) || totalDur / subClips.length);
+          const partLabel = sub.part_label || `${sc.scene_number}${String.fromCharCode(65 + i)}`;
           clips.push({
             scene_number: Number(sc.scene_number),
             sub_clip_index: i,
+            part_label: partLabel,
+            narration_beat: sub.narration_beat || "",
             duration_sec: Number(subDur.toFixed(2)),
+            audio_offset_sec: Number(voOffset.toFixed(2)),
             video_data: sub.dataUrl?.startsWith("data:") ? sub.dataUrl : undefined,
             video_url: sub.dataUrl?.startsWith("http") ? sub.dataUrl : undefined,
-            audio_data: i === 0 && isValidMediaDataOrUrl(voRec?.dataUrl) && voRec.dataUrl.startsWith("data:") ? voRec.dataUrl : undefined,
-            audio_url: i === 0 && isValidMediaDataOrUrl(voRec?.dataUrl) && voRec.dataUrl.startsWith("http") ? voRec.dataUrl : undefined,
+            // Pass full scene VO to each part; FFmpeg slices [audio_offset_sec : audio_offset_sec + duration_sec] continuously
+            audio_data: isValidMediaDataOrUrl(voRec?.dataUrl) && voRec.dataUrl.startsWith("data:") ? voRec.dataUrl : undefined,
+            audio_url: isValidMediaDataOrUrl(voRec?.dataUrl) && voRec.dataUrl.startsWith("http") ? voRec.dataUrl : undefined,
           });
+          voOffset += subDur;
           runningOffset = Math.max(0, runningOffset + subDur - effTransDur);
         }
       } else if (isValidMediaDataOrUrl(rec?.dataUrl) || isValidImageDataUrl(sceneImages[k])) {
         clips.push({
           scene_number: Number(sc.scene_number),
           sub_clip_index: 0,
+          part_label: String(sc.scene_number),
           duration_sec: Number(totalDur.toFixed(2)),
+          audio_offset_sec: 0,
           video_data: isValidMediaDataOrUrl(rec?.dataUrl) && rec.dataUrl.startsWith("data:") ? rec.dataUrl : undefined,
           video_url: isValidMediaDataOrUrl(rec?.dataUrl) && rec.dataUrl.startsWith("http") ? rec.dataUrl : undefined,
           image_data: !isValidMediaDataOrUrl(rec?.dataUrl) && isValidImageDataUrl(sceneImages[k]) && sceneImages[k].startsWith("data:") ? sceneImages[k] : undefined,
@@ -2728,7 +2790,9 @@ function App() {
       const urlOnlyClips = manifest.clips.map(c => ({
         scene_number: c.scene_number,
         sub_clip_index: c.sub_clip_index,
+        part_label: c.part_label,
         duration_sec: c.duration_sec,
+        audio_offset_sec: c.audio_offset_sec || 0,
         ...(c.video_url ? { video_url: c.video_url } : {}),
         ...(c.image_url ? { image_url: c.image_url } : {}),
         ...(c.audio_url ? { audio_url: c.audio_url } : {}),
@@ -3547,7 +3611,21 @@ function App() {
           {selectedPlan && <div className="generated-plan">
             <div className="generated-heading"><div className="eyebrow"><span/> AI PRODUCTION PLAN</div><h2>{selectedPlan.title}</h2></div>
             <div className="plan-block"><label>OPENING HOOK</label><p>{selectedPlan.hook}</p></div>
-            <div className="plan-block"><label>FULL NARRATION</label><p className="narration-text">{selectedPlan.full_narration}</p>
+            <div className="plan-block">
+              <div className="prompt-label-row">
+                <label>FULL NARRATION</label>
+                <button
+                  className="text-copy-btn"
+                  type="button"
+                  onClick={enhanceFullNarration}
+                  disabled={sceneEnhanceBusy === "full:narration" || !String(selectedPlan.full_narration || "").trim()}
+                  title={skipEnhance ? "Skip Enhance is ON: uses local cache only" : "Polish full story narration at story level"}
+                >
+                  {sceneEnhanceBusy === "full:narration" ? <LoaderCircle className="spin" size={12}/> : <WandSparkles size={12}/>}
+                  {sceneEnhanceBusy === "full:narration" ? "Enhancing…" : "Enhance Full Narration"}
+                </button>
+              </div>
+              <p className="narration-text">{selectedPlan.full_narration}</p>
               <div className="voiceover-tools">
                 <label className="vs-inline-select">
                   <span>Project Voice (Narrator)</span>
@@ -3918,11 +3996,11 @@ function App() {
               const sceneAud = hasValidAudio ? rawAud : null;
               const dialogueVal = scene.dialogue_hindi ?? scene.narration ?? "";
               const voDurVal = Number(scene.vo_duration_sec || sceneAud?.metadata?.voiceOverDurationSec || 0);
-              const splitInfo = computeVoSubClipPlan(voDurVal, scene.duration_sec || scene.duration_seconds || 5, 6.0);
+              const splitInfo = computeVoSubClipPlan(voDurVal, scene.duration_sec || scene.duration_seconds || 5, 5.5, scene.scene_number);
               const existingClipDur = Number(clip?.metadata?.duration_seconds || 0);
-              const hasMismatch = voDurVal > 0 && existingClipDur > 0 && existingClipDur + 0.6 < voDurVal;
+              const hasMismatch = voDurVal > 0 && existingClipDur > 0 && existingClipDur + 0.5 < voDurVal;
               const syncedAnimDur = voDurVal > 0 && !scene.anim_duration_override
-                ? (voDurVal > 6.0 ? splitInfo.effectiveDurSec : Math.max(2.5, Math.min(6.0, Math.ceil(voDurVal * 2) / 2)))
+                ? splitInfo.totalAnimSec
                 : (Number(scene.anim_duration_seconds) || 4.0);
               const batchState = batchClipProgress[sceneKey];
               const isLipSync = Boolean(scene.has_lip_sync);
@@ -3969,26 +4047,14 @@ function App() {
                   </div>
                   <div className="prompt-label-row">
                     <label>VOICE / HINDI NARRATION (EDITABLE)</label>
-                    <div className="song-label-actions" style={{ alignItems: "center" }}>
-                      <button
-                        className="text-copy-btn"
-                        type="button"
-                        onClick={() => enhanceSceneNarration(scene)}
-                        disabled={sceneEnhanceBusy === `${sceneKey}:narration` || !dialogueVal.trim()}
-                        title={skipEnhance ? "Skip Enhance is ON: uses local cache only" : "Polish Hindi narration/dialogue"}
-                      >
-                        {sceneEnhanceBusy === `${sceneKey}:narration` ? <LoaderCircle className="spin" size={12}/> : <WandSparkles size={12}/>}
-                        {sceneEnhanceBusy === `${sceneKey}:narration` ? "Enhancing…" : "Enhance Narration"}
-                      </button>
-                      <label className="vs-inline-select" style={{ gap: "6px", cursor: "pointer" }}>
-                        <input
-                          type="checkbox"
-                          checked={isLipSync}
-                          onChange={e => updateSceneField(scene.scene_number, "has_lip_sync", e.target.checked)}
-                        />
-                        <span>Lip-Sync</span>
-                      </label>
-                    </div>
+                    <label className="vs-inline-select" style={{ gap: "6px", cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={isLipSync}
+                        onChange={e => updateSceneField(scene.scene_number, "has_lip_sync", e.target.checked)}
+                      />
+                      <span>Lip-Sync</span>
+                    </label>
                   </div>
                   <textarea
                     className="scene-inline-textarea"
@@ -4002,7 +4068,7 @@ function App() {
                           ...curr,
                           scenes: curr.scenes.map(sc =>
                             Number(sc.scene_number) === Number(scene.scene_number)
-                              ? { ...sc, dialogue_hindi: val, narration: val }
+                              ? { ...sc, dialogue_hindi: val, narration: val, anim_duration_override: false }
                               : sc
                           ),
                         };

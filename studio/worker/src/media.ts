@@ -1534,7 +1534,9 @@ function buildDynamicAnimationPrompt(motionPrompt: string, cameraMotion: string,
   const intensityCue = motionStrength >= 0.7
     ? "vivid natural foreground subject motion (expressive hand/arm movement, swirling smoke/flames/snow, wind-swept hair and silk garments) paired with subtle parallax without abrupt twisting or stiff freeze"
     : "smooth living subject animation (subtle breathing, blinking, gentle robe sway) with calm atmospheric depth";
-  return [baseMotion, ...livingCues, camLine, intensityCue].filter(Boolean).join(". ");
+  const qualityLock =
+    "strict consistent human/deity anatomy with exactly two arms and five fingers per hand (no extra limbs, no morphing), preserve full-frame 9:16 headroom and uncropped feet/hands";
+  return [baseMotion, ...livingCues, camLine, intensityCue, qualityLock].filter(Boolean).join(". ");
 }
 
 function buildVideoSpaceArgs(

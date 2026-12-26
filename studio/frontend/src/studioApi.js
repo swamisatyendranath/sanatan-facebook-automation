@@ -766,32 +766,29 @@ export async function submitAndPollChainedAnimationJob(
   apiBaseUrl,
   clipDurations = [5],
   onStatus,
+  chainOptions = {},
 ) {
   const durations = (Array.isArray(clipDurations) && clipDurations.length ? clipDurations : [Number(payload?.duration_seconds) || 4])
     .map(d => Math.max(2.0, Math.min(6.0, Number(d) || 5.0)));
+  const partLabels = Array.isArray(chainOptions?.partLabels) ? chainOptions.partLabels : [];
+  const partMotionPrompts = Array.isArray(chainOptions?.partMotionPrompts) ? chainOptions.partMotionPrompts : [];
+  const partNarrations = Array.isArray(chainOptions?.partNarrations) ? chainOptions.partNarrations : [];
 
   if (durations.length === 1) {
     return submitAndPollAnimationJob(
       endpointUrl,
-      { ...payload, duration_seconds: durations[0] },
+      {
+        ...payload,
+        duration_seconds: durations[0],
+        ...(partMotionPrompts[0] ? { motion_prompt: partMotionPrompts[0] } : {}),
+      },
       apiBaseUrl,
       onStatus,
     );
   }
 
-  // Keep existing 2-pass 10s seamless path intact when splitting into exactly 2 clips of ~5s
-  if (durations.length === 2 && durations[0] <= 5.5 && durations[1] <= 5.5) {
-    const res = await submitAndPollSeamless10sAnimationJob(endpointUrl, payload, apiBaseUrl, onStatus);
-    return {
-      ...res,
-      duration_seconds: Number((durations[0] + durations[1]).toFixed(1)),
-      auto_split: true,
-      sub_clip_count: 2,
-      sub_clip_durations: durations,
-    };
-  }
-
-  // General N-clip chained pipeline (each Worker job strictly stays within 2–6s cap)
+  // General N-part sequential chained pipeline (1A, 1B, 1C...) with last-frame bridge
+  // Always preserves individual sub_clips for exact FFmpeg manifest concatenation & VO offset sync.
   let currentImage = payload.image_data;
   const subClips = [];
   let lastResult = null;
@@ -799,13 +796,21 @@ export async function submitAndPollChainedAnimationJob(
 
   for (let i = 0; i < durations.length; i += 1) {
     const dur = durations[i];
-    const partLabel = `Part ${i + 1}/${durations.length} (${dur.toFixed(1)}s)`;
+    const letter = String.fromCharCode(65 + i);
+    const label = partLabels[i] || `Part ${letter}`;
+    const partLabel = `${label} (${i + 1}/${durations.length}, ${dur.toFixed(1)}s)`;
+    const motionForPart = partMotionPrompts[i] || payload.motion_prompt;
     if (onStatus) {
       onStatus({ status: "running", progress_message: `${partLabel}: Submitting chained sub-clip...` });
     }
     const res = await submitAndPollAnimationJob(
       endpointUrl,
-      { ...payload, image_data: currentImage, duration_seconds: dur },
+      {
+        ...payload,
+        image_data: currentImage,
+        motion_prompt: motionForPart,
+        duration_seconds: dur,
+      },
       apiBaseUrl,
       st => onStatus && onStatus({ ...st, progress_message: `${partLabel}: ${st.progress_message || "Generating..."}` }),
     );
@@ -816,6 +821,9 @@ export async function submitAndPollChainedAnimationJob(
     const clipDataUrl = res.videoDataUrl || (res.video_data ? `data:${res.mime_type || "video/mp4"};base64,${res.video_data}` : clipSrc);
     subClips.push({
       index: i,
+      part_label: label,
+      narration_beat: partNarrations[i] || "",
+      motion_prompt: motionForPart,
       dataUrl: clipDataUrl,
       mime_type: res.mime_type || "video/mp4",
       duration_seconds: dur,
@@ -824,7 +832,7 @@ export async function submitAndPollChainedAnimationJob(
 
     if (i < durations.length - 1) {
       if (onStatus) {
-        onStatus({ status: "running", space_id: res.space_id, progress_message: `${partLabel}: Capturing final frame for next sub-clip...` });
+        onStatus({ status: "running", space_id: res.space_id, progress_message: `${partLabel}: Capturing final frame for ${partLabels[i + 1] || `Part ${String.fromCharCode(66 + i)}`}...` });
       }
       currentImage = await extractLastFrameFromVideoUrl(clipSrc);
     }
@@ -843,7 +851,7 @@ export async function submitAndPollChainedAnimationJob(
     sub_clip_durations: durations,
     sub_clips: subClips,
     videoDataUrl: subClips[0].dataUrl,
-    resolution_note: `${totalSec}s VO-synced chain (${subClips.length} sub-clips: ${durations.map(d => `${d.toFixed(1)}s`).join(" + ")})`,
+    resolution_note: `${totalSec}s VO-synced chain (${subClips.map(s => `${s.part_label} ${s.duration_seconds.toFixed(1)}s`).join(" + ")})`,
   };
 }
 
