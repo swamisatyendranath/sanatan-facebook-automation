@@ -288,6 +288,9 @@ const DEVOTIONAL_ROYAL_JEWELRY_SUFFIX =
 const DEVOTIONAL_ASCETIC_TEXTURE_SUFFIX =
   "cinematic depth of field, ultra-sharp natural woven cotton, linen, wood, and earth textures, realistic skin pores and natural lighting, authentic traditional Indian courtyard or forest ashram environment, anatomically accurate body proportions, symmetrical eyes, well-formed natural hands with five fingers";
 
+const DEFAULT_VIDEO_NEGATIVE_PROMPT =
+  "extra limbs, extra arms, extra fingers, fused fingers, duplicate characters, double characters, split screen, split panel, collage, cropped head, cropped feet, morphing faces, distorted face, watermark, text overlay";
+
 const DEVOTIONAL_ANATOMY_NEGATIVE =
   "malformed hands, fused fingers, extra fingers, missing fingers, mutated anatomy, extra limbs, distorted face";
 
@@ -1293,10 +1296,11 @@ async function enhanceVisualPrompt(env: Env, body: Record<string, unknown>) {
   const keys = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
 
   if (mode === "narration" || mode === "animation") {
+    const defaultCamAngle = `full-body ${aspectRatio} eye-level wide`;
     if (keys.length) {
       const sysPrompt = mode === "narration"
         ? `Polish this devotional story narration/dialogue line in ${language} (keep the exact same language and script, e.g. Devanagari Hindi) so it sounds deeply expressive, natural, crisp, and emotionally engaging for AI voiceover without inflating word count by more than 15%. Preserve any speaker prefix like "कृष्ण:" or "सुदामा:" exactly. Return strict JSON only: {"enhanced_prompt":"polished spoken line"}.`
-        : `Expand this short image-to-video motion/animation prompt into a vivid, physically smooth English kinetic prompt (25-60 words) describing natural breathing, blinking, cloth/hair movement, camera parallax, and atmospheric particles while keeping character face/hands undistorted. Return strict JSON only: {"enhanced_prompt":"expanded animation prompt"}.`;
+        : `Expand this short image-to-video motion/animation prompt into a structured spec strictly framed for ${aspectRatio}. Return strict JSON only with keys: {"enhanced_prompt":"25-60 word smooth English kinetic motion prompt", "motion_prompt":"same motion prompt", "camera_angle":"concise ${aspectRatio} shot angle e.g. full-body ${aspectRatio} low-angle wide", "subject_count":1, "negative_prompt":"${DEFAULT_VIDEO_NEGATIVE_PROMPT}"}.`;
       for (const model of DEFAULT_GEMINI_ENHANCE_MODELS) {
         for (const apiKey of keys) {
           try {
@@ -1317,11 +1321,26 @@ async function enhanceVisualPrompt(env: Env, body: Record<string, unknown>) {
             }
             const data = (await resp.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
             const rawText = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
-            const parsed = JSON.parse(rawText) as Record<string, string>;
-            if (parsed.enhanced_prompt?.trim()) {
+            const parsed = JSON.parse(rawText) as Record<string, unknown>;
+            const enhanced = String(parsed.enhanced_prompt || parsed.motion_prompt || "").trim();
+            if (enhanced) {
+              if (mode === "animation") {
+                const subCountRaw = Number(parsed.subject_count);
+                return {
+                  original_prompt: cleaned,
+                  enhanced_prompt: enhanced,
+                  motion_prompt: String(parsed.motion_prompt || enhanced).trim(),
+                  camera_angle: String(parsed.camera_angle || defaultCamAngle).trim(),
+                  subject_count: Number.isFinite(subCountRaw) && subCountRaw >= 1 ? Math.min(8, Math.round(subCountRaw)) : 1,
+                  negative_prompt: String(parsed.negative_prompt || DEFAULT_VIDEO_NEGATIVE_PROMPT).trim(),
+                  mode,
+                  provider: "Gemini",
+                  model,
+                };
+              }
               return {
                 original_prompt: cleaned,
-                enhanced_prompt: parsed.enhanced_prompt.trim(),
+                enhanced_prompt: enhanced,
                 mode,
                 provider: "Gemini",
                 model,
@@ -1333,12 +1352,23 @@ async function enhanceVisualPrompt(env: Env, body: Record<string, unknown>) {
         }
       }
     }
+    if (mode === "animation") {
+      const motionOut = `${cleaned}. Gentle natural breathing, subtle expressive gaze, softly swaying garments and drifting ambient particles with smooth forward camera parallax.`;
+      return {
+        original_prompt: cleaned,
+        enhanced_prompt: motionOut,
+        motion_prompt: motionOut,
+        camera_angle: defaultCamAngle,
+        subject_count: 1,
+        negative_prompt: DEFAULT_VIDEO_NEGATIVE_PROMPT,
+        mode,
+        provider: "Builtin Prompt Enhancer",
+        model: "sanatan-template-enhancer",
+      };
+    }
     return {
       original_prompt: cleaned,
-      enhanced_prompt:
-        mode === "animation"
-          ? `${cleaned}. Gentle natural breathing, subtle expressive gaze, softly swaying garments and drifting ambient particles with smooth forward camera parallax.`
-          : cleaned,
+      enhanced_prompt: cleaned,
       mode,
       provider: "Builtin Prompt Enhancer",
       model: "sanatan-template-enhancer",
@@ -1430,6 +1460,9 @@ interface StudioAnimJob {
   space_failed_slots?: number[];
   needs_resume?: boolean;
   full_motion?: string;
+  camera_angle?: string;
+  subject_count?: number;
+  negative_prompt?: string;
   target_width?: number;
   target_height?: number;
   source_kv_key?: string;
@@ -1516,7 +1549,13 @@ function resolveTargetVideoDimensions(bytes: Uint8Array, aspectHint?: unknown): 
   return { width: 896, height: 512 };
 }
 
-function buildDynamicAnimationPrompt(motionPrompt: string, cameraMotion: string, motionStrength: number): string {
+function buildDynamicAnimationPrompt(
+  motionPrompt: string,
+  cameraMotion: string,
+  motionStrength: number,
+  cameraAngle?: string,
+  subjectCount?: number,
+): string {
   const baseMotion = String(motionPrompt || "gentle devotional temple lighting motion").trim();
   const camLine = CAMERA_MOTION_PROMPTS[cameraMotion] || CAMERA_MOTION_PROMPTS.dolly_push_in;
   const combinedLower = `${baseMotion} ${camLine}`.toLowerCase();
@@ -1534,17 +1573,22 @@ function buildDynamicAnimationPrompt(motionPrompt: string, cameraMotion: string,
   const intensityCue = motionStrength >= 0.7
     ? "vivid natural foreground subject motion (expressive hand/arm movement, swirling smoke/flames/snow, wind-swept hair and silk garments) paired with subtle parallax without abrupt twisting or stiff freeze"
     : "smooth living subject animation (subtle breathing, blinking, gentle robe sway) with calm atmospheric depth";
+  const angleCue = cameraAngle ? `camera framing: ${cameraAngle.trim()}` : "";
+  const countCue = subjectCount && subjectCount >= 1
+    ? `maintain exact subject count (${subjectCount} distinct character${subjectCount > 1 ? "s" : ""}, no duplicates or double figures)`
+    : "";
   const qualityLock =
     "strict consistent human/deity anatomy with exactly two arms and five fingers per hand (no extra limbs, no morphing), preserve full-frame 9:16 headroom and uncropped feet/hands";
-  return [baseMotion, ...livingCues, camLine, intensityCue, qualityLock].filter(Boolean).join(". ");
+  return [baseMotion, angleCue, countCue, ...livingCues, camLine, intensityCue, qualityLock].filter(Boolean).join(". ");
 }
 
 function buildVideoSpaceArgs(
   spaceId: string,
   fileData: { path: string; url: string; mime_type: string; orig_name: string; is_stream: false; meta: { _type: "gradio.FileData" } },
-  opts: { fullMotion: string; durationSeconds: number; seed: number; targetWidth?: number; targetHeight?: number },
+  opts: { fullMotion: string; negativePrompt?: string; durationSeconds: number; seed: number; targetWidth?: number; targetHeight?: number },
 ): { apiName: string; data: unknown[] } {
   const sp = spaceId.toLowerCase();
+  const mergedNegative = String(opts.negativePrompt || "").trim() || DEFAULT_VIDEO_NEGATIVE_PROMPT;
 
   // Video 4K Upscale Spaces
   if (sp.includes("kramp/video-upscaler")) {
@@ -1606,7 +1650,7 @@ function buildVideoSpaceArgs(
       apiName: "image_to_video",
       data: [
         opts.fullMotion,
-        "worst quality, inconsistent motion, blurry, static, frozen figure, watermark",
+        mergedNegative,
         fileData,
         null,
         targetH,
@@ -1631,7 +1675,7 @@ function buildVideoSpaceArgs(
         null,
         opts.fullMotion,
         4,
-        "blurry, low quality, static, deformed, watermark",
+        mergedNegative,
         clampedDur,
         1.0,
         1.0,
@@ -1656,7 +1700,7 @@ function buildVideoSpaceArgs(
         null,
         opts.fullMotion,
         6,
-        "Bright tones, overexposed, static, blurry, watermark",
+        mergedNegative,
         clampedDur,
         1.0,
         1.0,
@@ -1681,7 +1725,7 @@ function buildVideoSpaceArgs(
       fileData,
       opts.fullMotion,
       6,
-      "static, blurry, deformed face, text, watermark",
+      mergedNegative,
       clampedDur,
       1.0,
       1.0,
@@ -1742,6 +1786,7 @@ async function submitAnimAttempt(opts: {
           };
           const built = buildVideoSpaceArgs(spaceId, fileData, {
             fullMotion: opts.job.full_motion || "gentle devotional motion",
+            negativePrompt: opts.job.negative_prompt,
             durationSeconds: opts.job.duration_seconds,
             seed: opts.job.seed,
             targetWidth: opts.job.target_width,
@@ -2328,6 +2373,10 @@ export async function handleMediaRoutes(
     const { bytes, mimeType } = await resolveAnimationImageBytes(body.image_data);
     const motionPrompt = String(body.motion_prompt || "gentle devotional temple lighting motion").trim();
     const cameraMotion = String(body.camera_motion || "dolly_push_in");
+    const cameraAngle = String(body.camera_angle || "").trim();
+    const subjectCountRaw = Number(body.subject_count);
+    const subjectCount = Number.isFinite(subjectCountRaw) && subjectCountRaw >= 1 ? Math.min(8, Math.round(subjectCountRaw)) : undefined;
+    const negativePrompt = String(body.negative_prompt || "").trim() || DEFAULT_VIDEO_NEGATIVE_PROMPT;
     const videoEngine = String(body.video_engine || "auto_cinematic");
     const durationSeconds = Number(body.duration_seconds || 5.0);
     const fps = body.fps === 24 ? 24 : 16;
@@ -2344,7 +2393,7 @@ export async function handleMediaRoutes(
 
     const now = Date.now() / 1000;
     const { width: targetWidth, height: targetHeight } = resolveTargetVideoDimensions(bytes, body.aspect_ratio);
-    const fullMotion = buildDynamicAnimationPrompt(motionPrompt, cameraMotion, motionStrength);
+    const fullMotion = buildDynamicAnimationPrompt(motionPrompt, cameraMotion, motionStrength, cameraAngle, subjectCount);
 
     const job: StudioAnimJob = {
       job_id: jobId,
@@ -2361,6 +2410,9 @@ export async function handleMediaRoutes(
       candidate_spaces: candidateSpaces,
       candidate_index: 0,
       full_motion: fullMotion,
+      camera_angle: cameraAngle || undefined,
+      subject_count: subjectCount,
+      negative_prompt: negativePrompt,
       target_width: targetWidth,
       target_height: targetHeight,
       source_kv_key: srcKvKey,

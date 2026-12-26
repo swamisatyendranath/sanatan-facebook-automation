@@ -54,6 +54,8 @@ import {
 
 const MAX_STORY_DURATION_SEC = 300;
 const CLIENT_WASM_MAX_SECONDS = 45;
+const DEFAULT_VIDEO_NEGATIVE_PROMPT =
+  "extra limbs, extra arms, extra fingers, fused fingers, duplicate characters, double characters, split screen, split panel, collage, cropped head, cropped feet, morphing faces, distorted face, watermark, text overlay";
 
 function sortScenesByIndex(scenes) {
   if (!Array.isArray(scenes)) return [];
@@ -1334,8 +1336,25 @@ function App() {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.detail || "Could not enhance animation prompt.");
       if (data.enhanced_prompt) {
-        updateSceneField(scene.scene_number, "animation_prompt", data.enhanced_prompt);
-        saveEnhancedPromptToCache(rawAnim, styleKey, ratio, lang, data.enhanced_prompt);
+        setSelectedPlan(curr => {
+          if (!curr?.scenes) return curr;
+          return {
+            ...curr,
+            scenes: curr.scenes.map(sc => {
+              if (Number(sc.scene_number) !== Number(scene.scene_number)) return sc;
+              return {
+                ...sc,
+                animation_prompt: data.motion_prompt || data.enhanced_prompt,
+                motion_prompt: data.motion_prompt || data.enhanced_prompt,
+                ...(data.camera_angle ? { camera_angle: data.camera_angle } : {}),
+                ...(Number(data.subject_count) >= 1 ? { subject_count: Number(data.subject_count) } : {}),
+                ...(data.negative_prompt ? { negative_prompt: data.negative_prompt } : {}),
+              };
+            }),
+          };
+        });
+        setPlanDirty(true);
+        saveEnhancedPromptToCache(rawAnim, styleKey, ratio, lang, data.motion_prompt || data.enhanced_prompt);
       }
     } catch (error) {
       setAnimationError(error.message || "Animation prompt enhancement failed.");
@@ -1938,11 +1957,18 @@ function App() {
       const requestedDur = splitPlan ? splitPlan.perClipSec : syncedSingleDur;
       const beats = splitPlan ? buildPartWiseBeats(scene, splitPlan) : null;
       const anatomyLock = "strict consistent anatomy with exactly two arms and five fingers per hand, uncropped 9:16 headroom and full-frame balance";
+      const aspectRatioVal = scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9");
+      const cameraAngleVal = String(scene.camera_angle || `full-body ${aspectRatioVal} eye-level wide`).trim();
+      const subjectCountVal = Math.max(1, Number(scene.subject_count) || (Array.isArray(scene.character_ids) && scene.character_ids.length) || 1);
+      const negativePromptVal = String(scene.negative_prompt || DEFAULT_VIDEO_NEGATIVE_PROMPT).trim();
       const basePayload = {
         image_data: imgSrc,
         motion_prompt: `${motion}. Natural breathing, wind-flowing hair and garments, drifting atmospheric particles and subtle facial life with smooth parallax motion. ${anatomyLock}.`,
-        aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
+        aspect_ratio: aspectRatioVal,
         camera_motion: scene.camera_motion || "dolly_push_in",
+        camera_angle: cameraAngleVal,
+        subject_count: subjectCountVal,
+        negative_prompt: negativePromptVal,
         video_engine: projectVideoEngine,
         duration_seconds: requestedDur,
         fps: Number(scene.anim_fps) || 24,
@@ -2636,6 +2662,10 @@ function App() {
 
       if (subClips) {
         let voOffset = 0;
+        const scRatio = sc.aspect_ratio || selectedPlan?.aspect_ratio || (isReel ? "9:16" : "16:9");
+        const scAngle = String(sc.camera_angle || `full-body ${scRatio} eye-level wide`).trim();
+        const scCount = Math.max(1, Number(sc.subject_count) || (Array.isArray(sc.character_ids) && sc.character_ids.length) || 1);
+        const scNeg = String(sc.negative_prompt || DEFAULT_VIDEO_NEGATIVE_PROMPT).trim();
         for (let i = 0; i < subClips.length; i += 1) {
           const sub = subClips[i];
           const subDur = Math.max(2, Number(sub.duration_seconds) || totalDur / subClips.length);
@@ -2645,6 +2675,10 @@ function App() {
             sub_clip_index: i,
             part_label: partLabel,
             narration_beat: sub.narration_beat || "",
+            motion_prompt: sub.motion_prompt || sc.animation_prompt || sc.motion_prompt || "",
+            camera_angle: scAngle,
+            subject_count: scCount,
+            negative_prompt: scNeg,
             duration_sec: Number(subDur.toFixed(2)),
             audio_offset_sec: Number(voOffset.toFixed(2)),
             video_data: sub.dataUrl?.startsWith("data:") ? sub.dataUrl : undefined,
@@ -2657,10 +2691,18 @@ function App() {
           runningOffset = Math.max(0, runningOffset + subDur - effTransDur);
         }
       } else if (isValidMediaDataOrUrl(rec?.dataUrl) || isValidImageDataUrl(sceneImages[k])) {
+        const scRatio = sc.aspect_ratio || selectedPlan?.aspect_ratio || (isReel ? "9:16" : "16:9");
+        const scAngle = String(sc.camera_angle || `full-body ${scRatio} eye-level wide`).trim();
+        const scCount = Math.max(1, Number(sc.subject_count) || (Array.isArray(sc.character_ids) && sc.character_ids.length) || 1);
+        const scNeg = String(sc.negative_prompt || DEFAULT_VIDEO_NEGATIVE_PROMPT).trim();
         clips.push({
           scene_number: Number(sc.scene_number),
           sub_clip_index: 0,
           part_label: String(sc.scene_number),
+          motion_prompt: sc.animation_prompt || sc.motion_prompt || "",
+          camera_angle: scAngle,
+          subject_count: scCount,
+          negative_prompt: scNeg,
           duration_sec: Number(totalDur.toFixed(2)),
           audio_offset_sec: 0,
           video_data: isValidMediaDataOrUrl(rec?.dataUrl) && rec.dataUrl.startsWith("data:") ? rec.dataUrl : undefined,
@@ -4385,6 +4427,46 @@ function App() {
                     onChange={e => { updateSceneField(scene.scene_number, "animation_prompt", e.target.value); if (undoClear?.field === `scene-anim:${sceneKey}`) setUndoClear(null); }}
                     rows={2}
                   />
+                  {(() => {
+                    const ratioVal = scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject?.format === "reel" ? "9:16" : "16:9");
+                    const camAngle = scene.camera_angle || `full-body ${ratioVal} eye-level wide`;
+                    const subjCount = Math.max(1, Number(scene.subject_count) || (Array.isArray(scene.character_ids) && scene.character_ids.length) || 1);
+                    const negVal = scene.negative_prompt ?? DEFAULT_VIDEO_NEGATIVE_PROMPT;
+                    return (
+                      <div style={{ display: "grid", gap: "6px", marginTop: "6px" }}>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+                          <span className="scene-asset-pill" style={{ borderColor: "#5c4b2c", color: "#f0cf88" }}>
+                            Camera Angle: {camAngle}
+                          </span>
+                          <span className="scene-asset-pill" style={{ borderColor: "#3a3840", color: "#d7d1c7" }}>
+                            Subjects: {subjCount}
+                          </span>
+                        </div>
+                        <details style={{ border: "1px solid #353028", borderRadius: "8px", background: "#12100d", padding: "6px 10px" }}>
+                          <summary style={{ cursor: "pointer", fontSize: "11px", color: "#c9b898", fontWeight: 600 }}>
+                            Negative Prompt (Auto-Protected)
+                          </summary>
+                          <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
+                            <textarea
+                              className="scene-inline-textarea"
+                              rows={2}
+                              value={negVal}
+                              onChange={e => updateSceneField(scene.scene_number, "negative_prompt", e.target.value)}
+                            />
+                            <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+                              <button
+                                type="button"
+                                className="text-copy-btn"
+                                onClick={() => updateSceneField(scene.scene_number, "negative_prompt", DEFAULT_VIDEO_NEGATIVE_PROMPT)}
+                              >
+                                <RotateCcw size={12}/> Reset Defaults
+                              </button>
+                            </div>
+                          </div>
+                        </details>
+                      </div>
+                    );
+                  })()}
                   <label>ON-SCREEN TEXT</label><p>{scene.on_screen_text}</p>
                   <label>SOUND DESIGN</label><p>{scene.sound_design}</p>
                 </article>

@@ -732,11 +732,20 @@ async def generate_standalone_image(payload: SceneImageRequest) -> dict:
 async def enhance_studio_prompt(payload: PromptEnhanceRequest) -> dict:
     if payload.mode == "animation":
         cleaned = payload.prompt.strip()
+        motion_out = (
+            f"{cleaned}. Gentle natural breathing, subtle expressive gaze, softly swaying garments "
+            "and drifting ambient particles with smooth forward camera parallax."
+        )
         return {
             "original_prompt": cleaned,
-            "enhanced_prompt": (
-                f"{cleaned}. Gentle natural breathing, subtle expressive gaze, softly swaying garments "
-                "and drifting ambient particles with smooth forward camera parallax."
+            "enhanced_prompt": motion_out,
+            "motion_prompt": motion_out,
+            "camera_angle": f"full-body {payload.aspect_ratio} eye-level wide",
+            "subject_count": 1,
+            "negative_prompt": (
+                "extra limbs, extra arms, extra fingers, fused fingers, duplicate characters, "
+                "double characters, split screen, split panel, collage, cropped head, cropped feet, "
+                "morphing faces, distorted face, watermark, text overlay"
             ),
             "mode": "animation",
             "provider": "Builtin Prompt Enhancer",
@@ -782,6 +791,9 @@ class SceneAnimationRequest(BaseModel):
     ] = "dolly_push_in"
     video_engine: Literal["auto_cinematic", "ltx_2_5_motion", "wan_2_2_realism"] = "auto_cinematic"
     duration_seconds: float = Field(default=3.5, ge=2.0, le=6.0)
+    camera_angle: str = Field(default="", max_length=160)
+    subject_count: int = Field(default=1, ge=1, le=8)
+    negative_prompt: str = Field(default="", max_length=1200)
     fps: Literal[16, 24] = 16
     motion_strength: float = Field(default=0.65, ge=0.1, le=1.0)
     seed: int = Field(default=42, ge=0, le=2147483647)
