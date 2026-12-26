@@ -1448,6 +1448,7 @@ interface StudioAnimJob {
   kind: "animation";
   project_id: string | null;
   scene_number: number | null;
+  part_label?: string;
   status: "queued" | "running" | "succeeded" | "failed";
   progress_message: string;
   error: string;
@@ -1459,6 +1460,7 @@ interface StudioAnimJob {
   candidate_index?: number;
   space_failed_slots?: number[];
   needs_resume?: boolean;
+  stale_resumes?: number;
   full_motion?: string;
   camera_angle?: string;
   subject_count?: number;
@@ -1961,8 +1963,21 @@ async function driveAnimJob(env: Env, _ctx: ExecutionContext, jobId: string, job
     }
   }
   if (job.status === "running" && !job.needs_resume) {
+    const candidates = job.candidate_spaces || DEFAULT_HF_VIDEO_SPACES;
+    const nextCandIdx = (job.candidate_index ?? 0) + 1;
+    if (nextCandIdx < candidates.length) {
+      job.candidate_index = nextCandIdx;
+      job.space_failed_slots = [];
+      job.gradio_event_id = undefined;
+      job.needs_resume = true;
+      job.stale_resumes = 0;
+      job.progress_message = `Switching to fallback video Space (${candidates[nextCandIdx].split("/")[1] || candidates[nextCandIdx]})...`;
+      job.updated_at = Date.now() / 1000;
+      await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+      return;
+    }
     job.status = "failed";
-    job.error = job.error || "ZeroGPU video queue did not complete within allowed hops.";
+    job.error = job.error || "ZeroGPU video queue did not complete within allowed hops across fallback Spaces.";
     job.progress_message = "ZeroGPU animation failed.";
     job.updated_at = Date.now() / 1000;
     await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
@@ -2043,15 +2058,19 @@ async function batchEnhanceAnimationPrompts(env: Env, body: Record<string, unkno
   const defaultCamAngle = `full-body ${aspectRatio} eye-level wide`;
   const keys = splitKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
 
-  const compactInput = rawScenes.slice(0, 48).map((sc) => ({
-    scene_number: Number(sc.scene_number || 0),
-    part_label: String(sc.part_label || sc.scene_number || ""),
-    title: String(sc.title || "").slice(0, 120),
-    duration_sec: Number(sc.duration_sec || 5),
-    dialogue_hindi: String(sc.dialogue_hindi || "").slice(0, 260),
-    visual_prompt: String(sc.visual_prompt || "").slice(0, 320),
-    animation_prompt: String(sc.animation_prompt || "").slice(0, 240),
-  }));
+  const compactInput = rawScenes.slice(0, 48).map((sc) => {
+    const sn = Math.max(0, Math.round(Number(sc.scene_number) || 0));
+    const rawLbl = String(sc.part_label || sn || "").trim().replace(/^0+(\d)/, "$1").replace(/([a-z])$/, (m) => m.toUpperCase());
+    return {
+      scene_number: sn,
+      part_label: rawLbl || String(sn),
+      title: String(sc.title || "").slice(0, 120),
+      duration_sec: Number(sc.duration_sec || 5),
+      dialogue_hindi: String(sc.dialogue_hindi || "").slice(0, 260),
+      visual_prompt: String(sc.visual_prompt || "").slice(0, 320),
+      animation_prompt: String(sc.animation_prompt || "").slice(0, 240),
+    };
+  });
 
   if (keys.length) {
     const sysPrompt =
@@ -2085,17 +2104,37 @@ async function batchEnhanceAnimationPrompts(env: Env, body: Record<string, unkno
           const cleanedJson = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
           const parsed = JSON.parse(cleanedJson) as { items?: Array<Record<string, unknown>> };
           if (Array.isArray(parsed.items) && parsed.items.length) {
-            const items = parsed.items.map((it) => {
+            const normItem = (it: Record<string, unknown>, fallback?: (typeof compactInput)[number]) => {
+              const sn = Math.max(0, Math.round(Number(it.scene_number || fallback?.scene_number || 0)));
+              const rawLbl = String(it.part_label || fallback?.part_label || sn || "")
+                .trim()
+                .replace(/^0+(\d)/, "$1")
+                .replace(/([a-z])$/, (m) => m.toUpperCase());
               const scCount = Number(it.subject_count);
               return {
-                scene_number: Number(it.scene_number || 0),
-                part_label: String(it.part_label || it.scene_number || ""),
+                scene_number: sn,
+                part_label: rawLbl || String(sn),
                 motion_prompt: String(it.motion_prompt || "").trim(),
                 camera_angle: String(it.camera_angle || defaultCamAngle).trim(),
                 subject_count: Number.isFinite(scCount) && scCount >= 1 ? Math.min(8, Math.round(scCount)) : 1,
                 negative_prompt: String(it.negative_prompt || DEFAULT_VIDEO_NEGATIVE_PROMPT).trim(),
               };
-            });
+            };
+            const items = parsed.items.map((it, i) => normItem(it, compactInput[i]));
+            // Fill any missing input part so no 1A/1B part drops out of the batch response
+            for (const src of compactInput) {
+              const exists = items.some((x) => x.scene_number === src.scene_number && x.part_label === src.part_label);
+              if (!exists) {
+                items.push({
+                  scene_number: src.scene_number,
+                  part_label: src.part_label,
+                  motion_prompt: `${src.animation_prompt || "subtle devotional camera push-in"}. Gentle natural breathing, serene gaze, flowing garments, ambient aura particles, smooth parallax, strictly two arms and five fingers per hand.`,
+                  camera_angle: defaultCamAngle,
+                  subject_count: 1,
+                  negative_prompt: DEFAULT_VIDEO_NEGATIVE_PROMPT,
+                });
+              }
+            }
             return { items, provider: "Gemini", model, count: items.length };
           }
         } catch {
@@ -2466,6 +2505,8 @@ export async function handleMediaRoutes(
     const subjectCount = Number.isFinite(subjectCountRaw) && subjectCountRaw >= 1 ? Math.min(8, Math.round(subjectCountRaw)) : undefined;
     const negativePrompt = String(body.negative_prompt || "").trim() || DEFAULT_VIDEO_NEGATIVE_PROMPT;
     const videoEngine = String(body.video_engine || "auto_cinematic");
+    const rawPartLabel = body.part_label !== undefined ? String(body.part_label || "").trim().replace(/^0+(\d)/, "$1").replace(/([a-z])$/, (m) => m.toUpperCase()) : "";
+    const partLabel = rawPartLabel || (sceneNumber !== null ? String(sceneNumber) : "");
     const durationSeconds = Number(body.duration_seconds || 5.0);
     const fps = body.fps === 24 ? 24 : 16;
     const motionStrength = Number(body.motion_strength || 0.65);
@@ -2488,6 +2529,7 @@ export async function handleMediaRoutes(
       kind: "animation",
       project_id: projectId,
       scene_number: sceneNumber,
+      ...(partLabel ? { part_label: partLabel } : {}),
       status: "queued",
       progress_message: "Queued for fast LTX / ZeroGPU image-to-video animation...",
       error: "",
@@ -2533,6 +2575,7 @@ export async function handleMediaRoutes(
     return jsonResponse(
       {
         ...(projectId ? { project_id: projectId, scene_number: sceneNumber } : {}),
+        ...(partLabel ? { part_label: partLabel } : {}),
         job_id: jobId,
         status: job.status,
         poll_url: `/api/studio/jobs/${jobId}`,
@@ -2557,6 +2600,8 @@ export async function handleMediaRoutes(
     const body = (await request.json()) as Record<string, unknown>;
     const projectId = body.project_id ? String(body.project_id).trim() : null;
     const sceneNumber = body.scene_number !== undefined && body.scene_number !== null ? Number(body.scene_number) : null;
+    const rawPartLabel = body.part_label !== undefined ? String(body.part_label || "").trim().replace(/^0+(\d)/, "$1").replace(/([a-z])$/, (m) => m.toUpperCase()) : "";
+    const partLabel = rawPartLabel || (sceneNumber !== null ? String(sceneNumber) : "");
     const { bytes: imgBytes, mimeType: imgMime } = await resolveAnimationImageBytes(body.image_data);
     const { bytes: audBytes, mimeType: audMime, ext: audExt } = await resolveAudioBytes(body.audio_data);
     const seed = Number(body.seed ?? 420);
@@ -2569,6 +2614,7 @@ export async function handleMediaRoutes(
       kind: "animation",
       project_id: projectId,
       scene_number: sceneNumber,
+      ...(partLabel ? { part_label: partLabel } : {}),
       status: "queued",
       progress_message: "Queued for ZeroGPU AI Lip-Sync...",
       error: "",
@@ -2632,6 +2678,7 @@ export async function handleMediaRoutes(
     return jsonResponse(
       {
         ...(projectId ? { project_id: projectId, scene_number: sceneNumber } : {}),
+        ...(partLabel ? { part_label: partLabel } : {}),
         job_id: jobId,
         status: job.status,
         poll_url: `/api/studio/jobs/${jobId}`,
@@ -2654,15 +2701,58 @@ export async function handleMediaRoutes(
     if (!job) throw new HttpError(404, "Animation job not found or expired.");
 
     if (job.status === "running" || job.status === "queued") {
-      if (job.queue_mode === "queue") {
-        // driveAnimJob owns the long-lived SSE queue reader via ctx.waitUntil; kick on resume or >50s stale
-        const nowSec = Date.now() / 1000;
-        if (job.needs_resume || (job.gradio_event_id && nowSec - Number(job.updated_at || job.created_at || 0) > 50)) {
-          const resumeSnapshot: StudioAnimJob = { ...job, needs_resume: true, gradio_event_id: undefined };
-          job.needs_resume = false;
-          job.updated_at = nowSec;
-          await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
-          ctx.waitUntil(driveAnimJob(env, ctx, jobId, resumeSnapshot));
+      const nowSec = Date.now() / 1000;
+      const ageSec = nowSec - Number(job.updated_at || job.created_at || 0);
+      const isLipSyncJob = job.video_engine === "lipsync_echomimic";
+      const candidates = job.candidate_spaces || DEFAULT_HF_VIDEO_SPACES;
+
+      if (!isLipSyncJob && (job.queue_mode === "queue" || (!job.gradio_event_id && ageSec > 40))) {
+        // driveAnimJob owns the long-lived SSE queue reader via ctx.waitUntil; kick on resume or stale lock
+        const staleTriggered = !job.needs_resume && ageSec > (job.gradio_event_id ? 50 : 40);
+        if (job.needs_resume || staleTriggered) {
+          let nextCandIdx = job.candidate_index ?? 0;
+          let nextStaleCount = job.stale_resumes ?? 0;
+          let resetSlots = false;
+          if (staleTriggered) {
+            nextStaleCount += 1;
+            if (nextStaleCount >= 2) {
+              nextCandIdx += 1;
+              nextStaleCount = 0;
+              resetSlots = true;
+            }
+          }
+          if (nextCandIdx >= candidates.length) {
+            job.status = "failed";
+            job.error = job.error || "ZeroGPU video queue timed out across all fallback Spaces.";
+            job.progress_message = "ZeroGPU animation timed out.";
+            job.needs_resume = false;
+            job.updated_at = nowSec;
+            await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+          } else {
+            const nextSpace = candidates[nextCandIdx];
+            const resumeSnapshot: StudioAnimJob = {
+              ...job,
+              candidate_index: nextCandIdx,
+              space_id: nextSpace,
+              model: nextSpace.split("/")[1] || nextSpace,
+              stale_resumes: nextStaleCount,
+              ...(resetSlots ? { space_failed_slots: [] } : {}),
+              needs_resume: true,
+              gradio_event_id: undefined,
+            };
+            job.candidate_index = nextCandIdx;
+            job.space_id = nextSpace;
+            job.model = nextSpace.split("/")[1] || nextSpace;
+            job.stale_resumes = nextStaleCount;
+            if (resetSlots) {
+              job.space_failed_slots = [];
+              job.progress_message = `Recovering stale lock — switching to ${job.model}...`;
+            }
+            job.needs_resume = false;
+            job.updated_at = nowSec;
+            await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+            ctx.waitUntil(driveAnimJob(env, ctx, jobId, resumeSnapshot));
+          }
         }
       } else if (job.gradio_event_id && job.gradio_api_name) {
         const base = spaceUrl(job.space_id);
@@ -2677,8 +2767,38 @@ export async function handleMediaRoutes(
             job.remote_video_url = remoteUrl;
             job.video_url = `/api/studio/jobs/${jobId}/video`;
             job.progress_message = "Video ready";
-            job.updated_at = Date.now() / 1000;
+            job.updated_at = nowSec;
             await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+          } else if (ageSec > 90) {
+            const nextCandIdx = (job.candidate_index ?? 0) + 1;
+            if (!isLipSyncJob && nextCandIdx < candidates.length) {
+              const nextSpace = candidates[nextCandIdx];
+              const resumeSnapshot: StudioAnimJob = {
+                ...job,
+                candidate_index: nextCandIdx,
+                space_id: nextSpace,
+                model: nextSpace.split("/")[1] || nextSpace,
+                queue_mode: "queue",
+                space_failed_slots: [],
+                gradio_event_id: undefined,
+                needs_resume: true,
+                stale_resumes: 0,
+              };
+              job.candidate_index = nextCandIdx;
+              job.space_id = nextSpace;
+              job.model = nextSpace.split("/")[1] || nextSpace;
+              job.queue_mode = "queue";
+              job.progress_message = `Stale call lock cleared — failing over to ${job.model}...`;
+              job.updated_at = nowSec;
+              await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+              ctx.waitUntil(driveAnimJob(env, ctx, jobId, resumeSnapshot));
+            } else {
+              job.status = "failed";
+              job.error = job.error || "ZeroGPU video job stalled across all fallback Spaces.";
+              job.progress_message = "ZeroGPU animation failed.";
+              job.updated_at = nowSec;
+              await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+            }
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -2687,10 +2807,36 @@ export async function handleMediaRoutes(
             if (hfToken) {
               await recordHfTokenFailure(env, hfToken, msg, isExplicitZeroGpuQuotaExhausted(msg));
             }
-            job.status = "failed";
-            job.error = msg;
-            job.updated_at = Date.now() / 1000;
-            await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+            const nextCandIdx = (job.candidate_index ?? 0) + 1;
+            if (!isLipSyncJob && nextCandIdx < candidates.length) {
+              const nextSpace = candidates[nextCandIdx];
+              const resumeSnapshot: StudioAnimJob = {
+                ...job,
+                candidate_index: nextCandIdx,
+                space_id: nextSpace,
+                model: nextSpace.split("/")[1] || nextSpace,
+                queue_mode: "queue",
+                space_failed_slots: [],
+                gradio_event_id: undefined,
+                needs_resume: true,
+                stale_resumes: 0,
+                error: msg,
+              };
+              job.candidate_index = nextCandIdx;
+              job.space_id = nextSpace;
+              job.model = nextSpace.split("/")[1] || nextSpace;
+              job.queue_mode = "queue";
+              job.error = msg;
+              job.progress_message = `Switching to fallback video Space (${job.model})...`;
+              job.updated_at = nowSec;
+              await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+              ctx.waitUntil(driveAnimJob(env, ctx, jobId, resumeSnapshot));
+            } else {
+              job.status = "failed";
+              job.error = msg;
+              job.updated_at = nowSec;
+              await kvPutJson(env.STUDIO_KV, `job:${jobId}`, job, ANIM_JOB_TTL_SECONDS);
+            }
           }
         }
       }
