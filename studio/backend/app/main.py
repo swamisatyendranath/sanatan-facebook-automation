@@ -489,6 +489,7 @@ from .voice_cloning import (
     list_curated_voice_presets,
     maybe_extract_wav_from_upload,
     synthesize_toddler_gemini_fallback,
+    synthesize_with_piper_offline,
     synthesize_via_voice_clone_api_url,
     synthesize_via_voice_clone_space,
 )
@@ -1993,6 +1994,37 @@ async def sonex_clone_speech(
             }
         except Exception as exc:
             errors.append(f"Gemini fallback: {exc}")
+
+    # 4. Optional offline Piper fallback, strictly after the configured cloud/clone providers.
+    if os.getenv("PIPER_MODEL_PATH", "").strip():
+        try:
+            audio_bytes, mime_type, provider_name = await asyncio.to_thread(
+                synthesize_with_piper_offline,
+                spoken_text,
+            )
+            b64_out = base64.b64encode(audio_bytes).decode("ascii")
+            schedule_drive_base64_upload(
+                engine,
+                b64_data=b64_out,
+                file_name=_voice_drive_filename(chosen_id or "offline", prefix="PiperVoice"),
+                mime_type=mime_type,
+                source_studio="voiceclone",
+                asset_type="audio",
+                metadata={"provider": provider_name, "voice_id": chosen_id or "piper-offline"},
+            )
+            return {
+                "audio_data": b64_out,
+                "mime_type": mime_type,
+                "provider": provider_name,
+                "voice_id": chosen_id or "piper-offline",
+                "formatted_text": spoken_text,
+                "voice_fallback": True,
+                "pronunciation_rules_applied": pronunciation_rules_applied,
+                "toddler_articulation": articulation_on,
+                "audio_duration_seconds": _read_wav_duration_seconds(audio_bytes),
+            }
+        except Exception as exc:
+            errors.append(f"Piper offline fallback: {type(exc).__name__}: {str(exc)[:180]}")
 
     if not curated:
         require_persistent_voice_storage()
