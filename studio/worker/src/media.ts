@@ -127,13 +127,20 @@ export const CAMERA_MOTION_PROMPTS: Record<string, string> = {
     "steady locked camera, gentle natural breathing motion, flowing cloth, softly flickering diyas and rising incense",
 };
 
+// Verified 2026-12-27 on Hugging Face API:
+// - Qwen-Image-3.0 has NO public HF model/Space endpoint (Qwen/Qwen-Image-3 and
+//   Qwen/Qwen-Image-3.0 return HTTP 401; hosted cloud-only via Alibaba Cloud Model Studio).
+//   Do NOT guess URLs; keep verified Qwen 2.1 Turbo / Qwen-Image / Qwen-Image-2512 below.
 const DEFAULT_QWEN_IMAGE_SPACES = [
   "hugging-apps/qwen-qwen-image-2-1-turbo",
   "Qwen/Qwen-Image",
   "Qwen/Qwen-Image-2512",
 ];
+// Verified 2026-12-27: Qwen/Qwen-Image-Edit-2511 (https://qwen-qwen-image-edit-2511.hf.space)
+// is RUNNING on zero-a10g with /gradio_api/info HTTP 200 (multi-image /infer contract).
 const DEFAULT_QWEN_IMAGE_EDIT_SPACES = [
   "hugging-apps/qwen-qwen-image-2-1-turbo",
+  "Qwen/Qwen-Image-Edit-2511",
   "Qwen/Qwen-Image-Edit",
 ];
 const DEFAULT_HF_FLUX_SPACES = ["black-forest-labs/FLUX.1-dev", "multimodalart/FLUX.1-merged"];
@@ -249,7 +256,13 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     hf_tokens_configured: hfReady,
     hf_fallback_configured: hfReady,
     hf_tokens_count: hfTokens.length,
-    hf_image_models: ["hugging-apps/qwen-qwen-image-2-1-turbo", "Qwen/Qwen-Image", "Qwen/Qwen-Image-2512", "Qwen/Qwen-Image-Edit"],
+    hf_image_models: [
+      "hugging-apps/qwen-qwen-image-2-1-turbo",
+      "Qwen/Qwen-Image",
+      "Qwen/Qwen-Image-2512",
+      "Qwen/Qwen-Image-Edit-2511",
+      "Qwen/Qwen-Image-Edit",
+    ],
     hf_image_spaces: DEFAULT_QWEN_IMAGE_SPACES,
     image_model_choices: Object.entries(IMAGE_MODEL_CHOICES).map(([id, label]) => ({ id, label })),
     reference_image_generation_configured: Boolean(hfReady || cfAiReady || geminiReady),
@@ -513,18 +526,27 @@ async function tryQwenImageEdit(
       : `Preserve ONLY the exact facial identity, skin tone, hair/headwear, and canonical costume of ${primaryLabel} from the reference portrait, while placing them in a COMPLETELY NEW dynamic pose, framing, and brand-new environment matching the scene below (DO NOT keep the neutral/studio/previous backdrop or static standing pose from the reference): ${opts.fullPrompt}`;
   const candidateSpaces =
     decodedRefs.length >= 2
-      ? DEFAULT_QWEN_IMAGE_EDIT_SPACES.filter((s) => s.toLowerCase().includes("qwen-image-2-1-turbo") || s.toLowerCase().includes("qwen-qwen-image-2-1-turbo"))
+      ? DEFAULT_QWEN_IMAGE_EDIT_SPACES.filter((s) => {
+          const lower = s.toLowerCase();
+          return (
+            lower.includes("qwen-image-2-1-turbo") ||
+            lower.includes("qwen-qwen-image-2-1-turbo") ||
+            lower.includes("qwen-image-edit-2511")
+          );
+        })
       : DEFAULT_QWEN_IMAGE_EDIT_SPACES;
   const errors: string[] = [];
 
   for (const sp of candidateSpaces) {
     const base = spaceUrl(sp);
-    const isQwen21Turbo = sp.toLowerCase().includes("qwen-image-2-1-turbo") || sp.toLowerCase().includes("qwen-qwen-image-2-1-turbo");
+    const spLower = sp.toLowerCase();
+    const isQwen21Turbo = spLower.includes("qwen-image-2-1-turbo") || spLower.includes("qwen-qwen-image-2-1-turbo");
+    const isQwenEdit2511 = spLower.includes("qwen-image-edit-2511");
     try {
       const { result, tokenIndex } = await callWithHfTokenRotation(
         env,
         async (token) => {
-          const uploadList = isQwen21Turbo ? decodedRefs : decodedRefs.slice(0, 1);
+          const uploadList = isQwen21Turbo || isQwenEdit2511 ? decodedRefs : decodedRefs.slice(0, 1);
           const uploadedFileDatas = [];
           for (let i = 0; i < uploadList.length; i += 1) {
             const ref = uploadList[i];
@@ -540,29 +562,49 @@ async function tryQwenImageEdit(
               meta: { _type: "gradio.FileData" as const },
             });
           }
+          const galleryPayload = uploadedFileDatas.map((fd, i) => ({
+            image: fd,
+            caption: opts.referenceLabels?.[i]?.trim() || null,
+          }));
           const apiName = isQwen21Turbo ? "generate" : "infer";
           const args = isQwen21Turbo
             ? [
                 editPrompt,
-                uploadedFileDatas.map((fd, i) => ({
-                  image: fd,
-                  caption: opts.referenceLabels?.[i]?.trim() || null,
-                })),
+                galleryPayload,
                 opts.seed ?? 108,
                 1024,
                 gradioRatio,
               ]
-            : [
-                uploadedFileDatas[0],
-                editPrompt,
-                opts.seed ?? 0,
-                opts.seed == null,
-                Math.max(1, Math.min(10, opts.guidance || 4)),
-                28,
-                false,
-              ];
+            : isQwenEdit2511
+              ? [
+                  // Verified /gradio_api/info contract on Qwen/Qwen-Image-Edit-2511
+                  galleryPayload,
+                  editPrompt,
+                  opts.seed ?? 0,
+                  opts.seed == null,
+                  Math.max(1, Math.min(10, opts.guidance || 4)),
+                  28,
+                  Math.max(256, Math.min(2048, opts.height || 1024)),
+                  Math.max(256, Math.min(2048, opts.width || 1024)),
+                  false,
+                ]
+              : [
+                  uploadedFileDatas[0],
+                  editPrompt,
+                  opts.seed ?? 0,
+                  opts.seed == null,
+                  Math.max(1, Math.min(10, opts.guidance || 4)),
+                  28,
+                  false,
+                ];
           const out = await runGradioQueueCall(base, apiName, args, token, 40_000);
-          return await downloadGradioImageBytes(base, sp, out, token);
+          // Unwrap Gallery list[{image: FileData, caption}] outputs locally without modifying hfPool.ts
+          const firstItem = Array.isArray(out?.[0]) ? out[0][0] : out?.[0];
+          const unwrapped =
+            firstItem && typeof firstItem === "object" && "image" in (firstItem as Record<string, unknown>)
+              ? (firstItem as Record<string, unknown>).image
+              : firstItem;
+          return await downloadGradioImageBytes(base, sp, [unwrapped], token);
         },
         true,
         opts.session,

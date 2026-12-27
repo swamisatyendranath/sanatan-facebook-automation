@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import html
 import ipaddress
 import json
 import os
@@ -266,6 +267,128 @@ def _synthesize_sfx_wav(ffmpeg: str, sfx_type: str, dest_path: Path) -> bool:
         return False
 
 
+def _resolve_hyperframes_targets(manifest: dict[str, Any]) -> tuple[bool, set[str]]:
+    """Return (enabled, target_clip_keys) for strictly opt-in selective HyperFrames rendering."""
+    cfg = manifest.get("hyperframes") if isinstance(manifest.get("hyperframes"), dict) else {}
+    env_enabled = os.getenv("HYPERFRAMES_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    enabled = bool(cfg.get("enabled", False)) or env_enabled
+
+    raw_clips = cfg.get("clips")
+    tokens: list[str] = []
+    if isinstance(raw_clips, list):
+        tokens.extend(str(item).strip() for item in raw_clips)
+    elif isinstance(raw_clips, str):
+        tokens.extend(raw_clips.replace(";", ",").split(","))
+
+    env_clips = os.getenv("HYPERFRAMES_CLIPS", "").strip()
+    if env_clips:
+        tokens.extend(env_clips.replace(";", ",").split(","))
+
+    target_keys = {tok.strip().upper() for tok in tokens if tok.strip()}
+    # Never implicitly enable all clips when enabled=True with an empty list.
+    if not target_keys:
+        return False, set()
+    return enabled, target_keys
+
+
+def _should_use_hyperframes(clip: dict[str, Any], idx: int, enabled: bool, target_keys: set[str]) -> bool:
+    if clip.get("use_hyperframes") is True:
+        return True
+    if not enabled or not target_keys:
+        return False
+    candidates = {
+        str(clip.get("part_label") or "").strip().upper(),
+        str(clip.get("scene_number") or "").strip().upper(),
+        str(clip.get("clip_index") or "").strip().upper(),
+        str(idx + 1),
+    }
+    return bool(target_keys.intersection(c for c in candidates if c))
+
+
+def _render_clip_with_hyperframes(
+    idx: int,
+    work_dir: Path,
+    clip: dict[str, Any],
+    video_in: Path | None,
+    image_in: Path | None,
+    duration_sec: float,
+    width: int,
+    height: int,
+) -> Path | None:
+    """Best-effort opt-in HyperFrames render (`hyperframes render --output ...`) for one clip.
+
+    Returns the rendered MP4 path on success, or None to fall back cleanly to FFmpeg.
+    """
+    hf_bin = shutil.which("hyperframes")
+    npx_bin = shutil.which("npx")
+    if hf_bin:
+        cmd_prefix = [hf_bin]
+    elif npx_bin:
+        cmd_prefix = [npx_bin, "--no-install", "hyperframes"]
+    else:
+        return None
+
+    comp_dir = work_dir / f"hf_clip_{idx:03d}"
+    comp_dir.mkdir(parents=True, exist_ok=True)
+    dur = max(0.5, min(MAX_STORY_SECONDS, float(duration_sec)))
+    media_tag = ""
+    if video_in and video_in.is_file():
+        asset = comp_dir / f"source{video_in.suffix or '.mp4'}"
+        shutil.copyfile(video_in, asset)
+        media_tag = f'<video src="./{asset.name}" data-start="0" data-duration="{dur:.3f}" muted playsinline style="width:100%;height:100%;object-fit:cover;"></video>'
+    elif image_in and image_in.is_file():
+        asset = comp_dir / f"source{image_in.suffix or '.png'}"
+        shutil.copyfile(image_in, asset)
+        media_tag = f'<img src="./{asset.name}" alt="" style="width:100%;height:100%;object-fit:cover;" />'
+    else:
+        return None
+
+    caption_raw = str(clip.get("on_screen_text") or clip.get("narration_beat") or "").strip()
+    caption_html = (
+        f'<div class="caption">{html.escape(caption_raw[:120])}</div>' if caption_raw else ""
+    )
+    index_html = f"""<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    html, body {{ width: {width}px; height: {height}px; overflow: hidden; background: #000; font-family: sans-serif; }}
+    .stage {{ position: relative; width: {width}px; height: {height}px; }}
+    .caption {{
+      position: absolute; left: 7%; right: 7%; bottom: 13%;
+      color: #fff8e8; font-weight: 800; font-size: {max(24, int(width * 0.042))}px;
+      text-align: center; text-shadow: 0 3px 16px #000;
+      background: rgba(12,10,8,0.52); border: 1px solid #e8c477;
+      border-radius: 18px; padding: 14px 24px;
+    }}
+  </style>
+</head>
+<body>
+  <div class="stage" data-start="0" data-duration="{dur:.3f}">
+    {media_tag}
+    {caption_html}
+  </div>
+</body>
+</html>
+"""
+    (comp_dir / "index.html").write_text(index_html, encoding="utf-8")
+    out_mp4 = work_dir / f"hf_out_{idx:03d}.mp4"
+    try:
+        subprocess.run(
+            [*cmd_prefix, "render", "--output", str(out_mp4)],
+            cwd=str(comp_dir),
+            check=True,
+            timeout=240,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        return out_mp4 if out_mp4.is_file() and out_mp4.stat().st_size > 256 else None
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
 def stitch_story_manifest(
     manifest: dict[str, Any],
     output_path: Path,
@@ -320,6 +443,10 @@ def stitch_story_manifest(
 
     sfx_enabled = bool(manifest.get("sfx_enabled", False))
     sfx_tracks = manifest.get("sfx_tracks") if isinstance(manifest.get("sfx_tracks"), list) else []
+    hf_enabled, hf_target_keys = _resolve_hyperframes_targets(manifest)
+    hf_requested: list[str] = []
+    hf_rendered: list[str] = []
+    hf_fallback: list[str] = []
 
     with tempfile.TemporaryDirectory(prefix="sanatan_stitch_") as tmp_str:
         work_dir = Path(tmp_str)
@@ -359,12 +486,34 @@ def stitch_story_manifest(
                 allow_local_files=allow_local_files,
             )
 
+            label = str(clip.get("part_label") or clip.get("scene_number") or idx + 1)
+            chosen_video = v_path if has_v else None
+            chosen_image = i_path if has_i else None
+            if _should_use_hyperframes(clip, idx, hf_enabled, hf_target_keys):
+                hf_requested.append(label)
+                hf_mp4 = _render_clip_with_hyperframes(
+                    idx,
+                    work_dir,
+                    clip,
+                    chosen_video,
+                    chosen_image,
+                    dur,
+                    width,
+                    height,
+                )
+                if hf_mp4 is not None:
+                    chosen_video = hf_mp4
+                    chosen_image = None
+                    hf_rendered.append(label)
+                else:
+                    hf_fallback.append(label)
+
             seg = _normalize_segment(
                 ffmpeg,
                 idx,
                 work_dir,
-                v_path if has_v else None,
-                i_path if has_i else None,
+                chosen_video,
+                chosen_image,
                 a_path if has_a else None,
                 dur,
                 width,
@@ -505,6 +654,9 @@ def stitch_story_manifest(
         "height": height,
         "transition": trans_type if trans_dur > 0 else "none",
         "outro_cta_enabled": outro_enabled,
+        "hyperframes_clips_requested": hf_requested,
+        "hyperframes_clips_rendered": hf_rendered,
+        "hyperframes_clips_fallback": hf_fallback,
         "size_bytes": output_path.stat().st_size,
     }
 

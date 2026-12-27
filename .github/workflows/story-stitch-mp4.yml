@@ -17,6 +17,16 @@ on:
         required: false
         default: "sanatan-full-story.mp4"
         type: string
+      enable_hyperframes:
+        description: "Opt-in HyperFrames rendering for selected clips only (requires hyperframes_clips)"
+        required: false
+        default: false
+        type: boolean
+      hyperframes_clips:
+        description: "Comma-separated clip numbers or part labels for selective HyperFrames (e.g. 1,3A,5)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -66,9 +76,17 @@ jobs:
           cd studio/backend
           python3 -m app.media_preprocess --manifest /tmp/stitch/manifest.json --timestamps /tmp/stitch/word_timestamps.json
 
+      - name: Set up Node.js for selective HyperFrames (opt-in only)
+        if: inputs.enable_hyperframes == true && inputs.hyperframes_clips != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Run FFmpeg manifest stitcher
         env:
           OUTPUT_NAME: ${{ inputs.output_name }}
+          HYPERFRAMES_ENABLED: ${{ inputs.enable_hyperframes }}
+          HYPERFRAMES_CLIPS: ${{ inputs.hyperframes_clips }}
         run: |
           set -euo pipefail
           SAFE_NAME=$(basename "${OUTPUT_NAME:-sanatan-full-story.mp4}")

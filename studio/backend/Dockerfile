@@ -7,6 +7,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SANATAN_STUDIO_DB=/app/data/studio.db \
     PORT=8000
 
+# Optional offline Piper ONNX voice model path (verified official voice: rhasspy/piper-voices hi/hi_IN/rohan/medium).
+# Mount hi_IN-rohan-medium.onnx (+ .onnx.json) at runtime or override PIPER_MODEL_PATH; existing TTS providers stay primary.
+ARG PIPER_MODEL_PATH=/app/voices/piper/hi_IN-rohan-medium.onnx
+ENV PIPER_MODEL_PATH=${PIPER_MODEL_PATH}
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     libsndfile1 \
@@ -23,7 +28,7 @@ RUN pip install --no-cache-dir piper-tts
 
 COPY . .
 
-RUN mkdir -p /app/voices /app/temp /app/data /tmp/sanatan_dl_temp /tmp/sanatan_extract_audio \
+RUN mkdir -p /app/voices /app/voices/piper /app/temp /app/data /tmp/sanatan_dl_temp /tmp/sanatan_extract_audio \
     && chmod -R 777 /app /tmp
 
 EXPOSE 8000

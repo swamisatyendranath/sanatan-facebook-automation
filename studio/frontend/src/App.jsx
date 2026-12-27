@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import VoiceoverStudio from "./VoiceoverStudio.jsx";
 import SoundEffectsPanel from "./SoundEffectsPanel.jsx";
 import SongsStudio from "./SongsStudio.jsx";
@@ -56,6 +56,39 @@ import {
   LoaderCircle, Plus, RefreshCw, RotateCcw, Save, Sparkles, WandSparkles, Youtube, Smartphone, Mic2,
   CheckCircle2, AlertCircle, Clock3, Settings2, Menu, X, Copy, Download, Check, Trash2, Music2, ZoomIn, ExternalLink, Palette
 } from "lucide-react";
+
+const RemotionTimelinePreview = lazy(() => import("./overlays/RemotionTimelinePreview.jsx"));
+
+function parseFasterWhisperTimestamps(rawJson) {
+  const parsed = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+  const sourceList = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.words)
+      ? parsed.words
+      : Array.isArray(parsed?.clips)
+        ? parsed.clips.flatMap((c) => (Array.isArray(c?.word_timestamps) ? c.word_timestamps : []))
+        : [];
+  return sourceList
+    .map((item) => ({
+      start: Number(item?.start),
+      end: Number(item?.end),
+      text: String(item?.text ?? item?.word ?? "").trim(),
+      ...(item?.part_label ? { part_label: String(item.part_label) } : {}),
+      ...(item?.scene_number != null ? { scene_number: Number(item.scene_number) } : {}),
+    }))
+    .filter((w) => Number.isFinite(w.start) && Number.isFinite(w.end) && w.end >= w.start && w.text);
+}
+
+function parseHyperframesClipList(rawText) {
+  return Array.from(
+    new Set(
+      String(rawText || "")
+        .split(/[,\s;]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean),
+    ),
+  );
+}
 
 const MAX_STORY_DURATION_SEC = 300;
 const CLIENT_WASM_MAX_SECONDS = 45;
@@ -597,6 +630,12 @@ function App() {
   const [batchAnimateConcurrency, setBatchAnimateConcurrency] = useState(2);
   const [batchClipProgress, setBatchClipProgress] = useState({});
   const [allowStillOverrideForExport, setAllowStillOverrideForExport] = useState(false);
+  const [remotionPreviewEnabled, setRemotionPreviewEnabled] = useState(false);
+  const [wordTimestampsJson, setWordTimestampsJson] = useState([]);
+  const [wordTimestampsFileName, setWordTimestampsFileName] = useState("");
+  const [wordTimestampsError, setWordTimestampsError] = useState("");
+  const [hyperframesEnabled, setHyperframesEnabled] = useState(false);
+  const [hyperframesClipList, setHyperframesClipList] = useState("");
   const [finalMp4Preview, setFinalMp4Preview] = useState(null);
   const [manifestFallbackNotice, setManifestFallbackNotice] = useState(null);
   const [voiceoverUrl, setVoiceoverUrl] = useState("");
@@ -3020,6 +3059,8 @@ function App() {
       }
     }
 
+    const selectedHyperframesClips = hyperframesEnabled ? parseHyperframesClipList(hyperframesClipList) : [];
+
     return {
       project_id: selectedProject?.id,
       title: selectedPlan?.title || selectedProject?.title || "Sanatan Story",
@@ -3043,6 +3084,10 @@ function App() {
         text: effectiveCtaText,
         ...(stickerB64 ? { sticker_png_base64: stickerB64 } : {}),
       },
+      ...(wordTimestampsJson.length ? { word_timestamps: wordTimestampsJson } : {}),
+      ...(hyperframesEnabled && selectedHyperframesClips.length
+        ? { hyperframes: { enabled: true, clips: selectedHyperframesClips } }
+        : {}),
       clips,
     };
   }
@@ -4176,17 +4221,86 @@ function App() {
               {(renderBusy || mp4Busy || buildFullStoryBusy || mp4Status) && <div className="mp4-progress-panel" role="status" aria-live="polite"><div className="mp4-progress-copy"><span>{renderBusy ? `Rendering draft timeline… ${renderProgress}%` : mp4Status}</span><strong>{renderBusy ? renderProgress : mp4Progress}%</strong></div><div className="mp4-progress-track"><div className="mp4-progress-fill" style={{width: (renderBusy ? renderProgress : mp4Progress) + "%"}}/></div></div>}
               {finalMp4Preview?.blobUrl && (
                 <div className="plan-block" style={{ width: "100%", marginTop: "8px", borderColor: "#2f6b4b" }}>
-                  <div className="prompt-label-row">
+                  <div className="prompt-label-row" style={{ flexWrap: "wrap", gap: "8px" }}>
                     <label>FINAL FULL-STORY MP4 READY ({Math.max(1, Math.round((finalMp4Preview.sizeBytes || 0) / 1024))} KB · {finalMp4Preview.source})</label>
-                    <button
-                      className="primary-btn"
-                      type="button"
-                      onClick={() => exportMediaFile({ blob: finalMp4Preview.blob, fileName: finalMp4Preview.fileName, title: finalMp4Preview.fileName })}
-                    >
-                      <Download size={14}/> Download MP4
-                    </button>
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+                      <label className="vs-inline-select watermark-toggle-label" style={{ cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={remotionPreviewEnabled}
+                          onChange={e => setRemotionPreviewEnabled(e.target.checked)}
+                        />
+                        <span>Remotion Overlay Preview</span>
+                      </label>
+                      <button
+                        className="primary-btn"
+                        type="button"
+                        onClick={() => exportMediaFile({ blob: finalMp4Preview.blob, fileName: finalMp4Preview.fileName, title: finalMp4Preview.fileName })}
+                      >
+                        <Download size={14}/> Download MP4
+                      </button>
+                    </div>
                   </div>
-                  <video controls playsInline preload="metadata" src={finalMp4Preview.blobUrl} style={{ width: "100%", maxHeight: "420px", borderRadius: "8px", background: "#000" }} />
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", marginBottom: "8px", fontSize: "12px", color: "#c9c0b2" }}>
+                    <label className="secondary-btn" style={{ cursor: "pointer", padding: "5px 10px" }}>
+                      <Captions size={13}/> Load Faster-Whisper JSON
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        style={{ display: "none" }}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          try {
+                            const text = await file.text();
+                            const words = parseFasterWhisperTimestamps(text);
+                            if (!words.length) throw new Error("No valid {start, end, text} word entries found.");
+                            setWordTimestampsJson(words);
+                            setWordTimestampsFileName(file.name);
+                            setWordTimestampsError("");
+                            setRemotionPreviewEnabled(true);
+                          } catch (err) {
+                            setWordTimestampsError(err?.message || "Invalid Faster-Whisper JSON.");
+                          }
+                        }}
+                      />
+                    </label>
+                    {wordTimestampsJson.length > 0 && (
+                      <>
+                        <span>{wordTimestampsFileName || "word_timestamps.json"} · {wordTimestampsJson.length} words</span>
+                        <button
+                          type="button"
+                          className="text-copy-btn"
+                          onClick={() => {
+                            setWordTimestampsJson([]);
+                            setWordTimestampsFileName("");
+                            setWordTimestampsError("");
+                          }}
+                        >
+                          Clear
+                        </button>
+                      </>
+                    )}
+                    {wordTimestampsError && <span style={{ color: "#f08a7e" }}>{wordTimestampsError}</span>}
+                  </div>
+                  {remotionPreviewEnabled ? (
+                    <Suspense fallback={<div style={{ padding: "16px", color: "#c9c0b2", fontSize: "12px" }}>Loading Remotion overlay timeline…</div>}>
+                      <RemotionTimelinePreview
+                        videoUrl={finalMp4Preview.blobUrl}
+                        durationSeconds={Math.min(MAX_STORY_DURATION_SEC, estimateTotalStorySeconds())}
+                        width={selectedProject?.format === "reel" ? 1080 : 1920}
+                        height={selectedProject?.format === "reel" ? 1920 : 1080}
+                        fps={24}
+                        title={selectedPlan?.title || selectedProject?.title || ""}
+                        subtitle={selectedPlan?.hook || ""}
+                        words={wordTimestampsJson}
+                        outroText={getEffectiveOutroCtaText()}
+                      />
+                    </Suspense>
+                  ) : (
+                    <video controls playsInline preload="metadata" src={finalMp4Preview.blobUrl} style={{ width: "100%", maxHeight: "420px", borderRadius: "8px", background: "#000" }} />
+                  )}
                 </div>
               )}
               {manifestFallbackNotice && (
@@ -4931,6 +5045,24 @@ function App() {
                       </p>
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
+                      <label className="vs-inline-select watermark-toggle-label" style={{ cursor: "pointer" }} title="Opt-in HyperFrames HTML/CSS render for listed clips only (never all clips automatically)">
+                        <input
+                          type="checkbox"
+                          checked={hyperframesEnabled}
+                          onChange={e => setHyperframesEnabled(e.target.checked)}
+                        />
+                        <span>HyperFrames (selective clips)</span>
+                      </label>
+                      {hyperframesEnabled && (
+                        <input
+                          type="text"
+                          value={hyperframesClipList}
+                          onChange={e => setHyperframesClipList(e.target.value)}
+                          placeholder="e.g. 1, 3A, 5"
+                          aria-label="HyperFrames clip numbers or part labels"
+                          style={{ width: "130px", padding: "5px 8px", borderRadius: "6px", border: "1px solid #5c4b2c", background: "#14120f", color: "#fff4dc", fontSize: "12px" }}
+                        />
+                      )}
                       {!allVideosReady && (
                         <label className="vs-inline-select watermark-toggle-label" style={{ cursor: "pointer" }}>
                           <input
