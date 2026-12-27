@@ -108,6 +108,7 @@ export const IMAGE_MODEL_CHOICES: Record<string, string> = {
   gemini_imagen: "Google Gemini / Imagen Image",
   nvidia: "NVIDIA NIM • FLUX.1-dev (Manual Only)",
   cloudflare: "Cloudflare • FLUX.1-schnell / FLUX.2-dev",
+  flux2: "FLUX.2-dev • Cloudflare Workers AI (Cinematic)",
   pollinations: "Pollinations AI • GPTImage / FLUX (Manual Only)",
 };
 
@@ -260,7 +261,7 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     provider: primaryProvider,
     model: primaryModel,
     image_model_quality:
-      `Qwen-Image (qwen-image-2.1-turbo -> Qwen-Image -> Qwen-Image-2512, ${hfTokens.length}x HF Tokens, 3s spacing) -> FLUX.1-dev -> NVIDIA NIM -> Imagen 3 / Gemini Image -> Cloudflare FLUX.2-dev / Lucid / FLUX.1-schnell`,
+      `Qwen-Image (Qwen-Image-2.1-Turbo fallback, ${hfTokens.length}x HF Tokens) -> NVIDIA NIM -> Imagen 3 / Gemini Image -> Cloudflare FLUX.2-dev -> HF FLUX.1-dev (matte-skin prompt guard) -> Cloudflare backup`,
     style_presets: Object.entries(IMAGE_STYLE_PRESETS).map(([id, cfg]) => ({ id, label: cfg.label })),
     aspect_ratios: Object.keys(ASPECT_RATIO_DIMENSIONS),
     upscale_scales: [2, 4],
@@ -457,7 +458,7 @@ async function tryQwenImage(
       const { result, tokenIndex } = await callWithHfTokenRotation(
         env,
         async (token) => {
-          const out = await runGradioQueueCall(base, apiName, args, token, 35_000);
+          const out = await runGradioQueueCall(base, apiName, args, token, isQwen21Turbo ? 25_000 : 35_000);
           return await downloadGradioImageBytes(base, sp, out, token);
         },
         true,
@@ -674,7 +675,8 @@ async function tryHfFluxImage(
     const isMergedFast = sp.toLowerCase().includes("merged");
     const steps = isMergedFast ? 8 : 20;
     const gScale = Math.max(1, Math.min(15, opts.guidance || 3.5));
-    const args = [opts.fullPrompt, opts.seed ?? 0, opts.seed == null, w, h, gScale, steps];
+    const fluxPrompt = `${opts.fullPrompt}. Natural matte skin texture, visible fine pores and subtle film grain. Avoid plastic skin, glossy skin, waxy skin, airbrushed skin, and CGI sheen.`;
+    const args = [fluxPrompt, opts.seed ?? 0, opts.seed == null, w, h, gScale, steps];
     try {
       const { result, tokenIndex } = await callWithHfTokenRotation(
         env,
@@ -1100,6 +1102,8 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     "qwen-image-2512": "qwen_image_2512",
     nvidia_nim: "nvidia",
     cloudflare_flux: "cloudflare",
+    cloudflare_flux2: "flux2",
+    flux_2: "flux2",
     pollinations_flux: "pollinations",
   };
   const choice = choiceMap[rawChoice] || rawChoice;
@@ -1229,7 +1233,7 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   } else {
     // Auto High-Quality Priority:
     // - 1+ Character Ref: 1) Cloudflare FLUX.2-dev Ref Edit (multi-ref composition preserving exact faces & costumes in NEW dynamic poses/settings) -> 2) Gemini Image -> 3) Qwen-Image-Edit (single ref) -> 4) Qwen/FLUX text safety net
-    // - Text-only: 1) Qwen-Image -> 2) FLUX.1-dev -> 3) NVIDIA NIM -> 4) Imagen 3 / Gemini Image -> 5) Cloudflare Workers AI
+    // - Text-only: 1) Qwen-Image -> 2) NVIDIA NIM -> 3) Imagen 3 / Gemini Image -> 4) Cloudflare FLUX.2 -> 5) HF FLUX.1-dev
     if (hasAnyRef) {
       addCf();
       addGeminiSafety();
@@ -1238,11 +1242,11 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
       if (hasMultiRef && hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     } else {
       if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
-      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
       addNvidia();
       addImagen3();
       addGeminiSafety();
       addCf();
+      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     }
   }
 
