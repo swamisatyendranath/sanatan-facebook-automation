@@ -1186,7 +1186,10 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     runners.push(["Pollinations AI", (fb) => tryPollinationsImage(env, { fullPrompt, width, height, seed, fallbackUsed: fb })]);
 
   if (choice === "flux2") {
-    addCf();
+    runners.push(["Cloudflare FLUX.2-dev (Cinematic)", (fb) => tryCloudflareWorkersAiImage(
+      { ...env, CLOUDFLARE_IMAGE_MODEL: "@cf/black-forest-labs/flux-2-dev" },
+      { fullPrompt, mergedNegative, width, height, referenceImages, fallbackUsed: fb },
+    )]);
   } else if (choice === "cloudflare") {
     addCf();
   } else if (choice === "pollinations") {
