@@ -1248,7 +1248,7 @@ function App() {
     const lang = selectedProject?.language || "Hindi";
 
     // Always read local prompt cache first; when skipEnhance is ON, never hit the API on a cache miss
-    const cached = getEnhancedPromptFromCache(scene.visual_prompt, styleKey, ratio, lang);
+    const cached = getEnhancedPromptFromCache(scene.visual_prompt, styleKey, ratio, lang, "gemini-image-enhance-v2");
     if (cached) {
       updateSceneField(scene.scene_number, "visual_prompt", cached);
       return;
@@ -1276,7 +1276,7 @@ function App() {
       if (!response.ok) throw new Error(data.detail || "Could not enhance image prompt.");
       if (data.enhanced_prompt) {
         updateSceneField(scene.scene_number, "visual_prompt", data.enhanced_prompt);
-        saveEnhancedPromptToCache(scene.visual_prompt, styleKey, ratio, lang, data.enhanced_prompt);
+        saveEnhancedPromptToCache(scene.visual_prompt, styleKey, ratio, lang, data.enhanced_prompt, "gemini-image-enhance-v2");
       }
     } catch (error) {
       setImageError(error.message || "Image prompt enhancement failed.");
@@ -1293,7 +1293,7 @@ function App() {
     const ratio = selectedProject?.format === "reel" ? "9:16" : "16:9";
     const lang = selectedProject?.language || "Hindi";
 
-    const cached = getEnhancedPromptFromCache(rawText, styleKey, ratio, lang);
+    const cached = getEnhancedPromptFromCache(rawText, styleKey, ratio, lang, "gemini-narration-enhance-v2");
     if (cached) {
       setSelectedPlan(curr => (curr ? { ...curr, full_narration: cached } : curr));
       setPlanDirty(true);
@@ -1324,7 +1324,7 @@ function App() {
         const nextLine = String(data.enhanced_prompt).trim();
         setSelectedPlan(curr => (curr ? { ...curr, full_narration: nextLine } : curr));
         setPlanDirty(true);
-        saveEnhancedPromptToCache(rawText, styleKey, ratio, lang, nextLine);
+        saveEnhancedPromptToCache(rawText, styleKey, ratio, lang, nextLine, "gemini-narration-enhance-v2");
       }
     } catch (error) {
       setVoiceError(error.message || "Full narration enhancement failed.");
@@ -1342,7 +1342,7 @@ function App() {
     const ratio = selectedProject?.format === "reel" ? "9:16" : "16:9";
     const lang = selectedProject?.language || "Hindi";
 
-    const cached = getEnhancedPromptFromCache(rawAnim, styleKey, ratio, lang);
+    const cached = getEnhancedPromptFromCache(rawAnim, styleKey, ratio, lang, "gemini-animation-enhance-v2");
     if (cached) {
       updateSceneField(scene.scene_number, "animation_prompt", cached);
       return;
@@ -1387,7 +1387,7 @@ function App() {
           };
         });
         setPlanDirty(true);
-        saveEnhancedPromptToCache(rawAnim, styleKey, ratio, lang, data.motion_prompt || data.enhanced_prompt);
+        saveEnhancedPromptToCache(rawAnim, styleKey, ratio, lang, data.motion_prompt || data.enhanced_prompt, "gemini-animation-enhance-v2");
       }
     } catch (error) {
       setAnimationError(error.message || "Animation prompt enhancement failed.");
