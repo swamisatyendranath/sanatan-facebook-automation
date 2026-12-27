@@ -40,7 +40,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install stitch dependencies
-        run: pip install --no-cache-dir httpx pillow
+        run: pip install --no-cache-dir httpx pillow auto-editor faster-whisper
 
       - name: Materialize manifest JSON
         env:
@@ -58,6 +58,14 @@ jobs:
             exit 1
           fi
 
+      - name: Trim voiceover silence and generate word timestamps
+        env:
+          FASTER_WHISPER_MODEL: base
+        run: |
+          set -euo pipefail
+          cd studio/backend
+          python3 -m app.media_preprocess --manifest /tmp/stitch/manifest.json --timestamps /tmp/stitch/word_timestamps.json
+
       - name: Run FFmpeg manifest stitcher
         env:
           OUTPUT_NAME: ${{ inputs.output_name }}
@@ -73,5 +81,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sanatan-full-story-mp4
-          path: ${{ env.OUT_FILE }}
+          path: |
+            ${{ env.OUT_FILE }}
+            /tmp/stitch/word_timestamps.json
           retention-days: 7
