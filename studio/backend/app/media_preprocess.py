@@ -56,10 +56,7 @@ def _trim_with_auto_editor(source: Path, target: Path) -> bool:
         return False
 
 
-def _transcribe_words(audio_path: Path, model_name: str, language: str | None) -> list[dict[str, Any]]:
-    from faster_whisper import WhisperModel
-
-    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+def _transcribe_words(model: Any, audio_path: Path, language: str | None) -> list[dict[str, Any]]:
     kwargs: dict[str, Any] = {
         "word_timestamps": True,
         "vad_filter": True,
@@ -90,6 +87,7 @@ def process_manifest(manifest_path: Path, timestamps_path: Path) -> dict[str, An
 
     all_words: list[dict[str, Any]] = []
     model_name = os.environ.get("FASTER_WHISPER_MODEL", "base")
+    whisper_model: Any | None = None
     with tempfile.TemporaryDirectory(prefix="sanatan-audio-") as tmp:
         work = Path(tmp)
         for index, clip in enumerate(clips):
@@ -107,7 +105,10 @@ def process_manifest(manifest_path: Path, timestamps_path: Path) -> dict[str, An
             language = str(clip.get("language") or manifest.get("language") or "").strip().lower()
             language = {"hindi": "hi", "english": "en", "hinglish": "hi"}.get(language, language or None)
             try:
-                words = _transcribe_words(selected, model_name, language)
+                if whisper_model is None:
+                    from faster_whisper import WhisperModel
+                    whisper_model = WhisperModel(model_name, device="cpu", compute_type="int8")
+                words = _transcribe_words(whisper_model, selected, language)
             except Exception as exc:
                 # Transcription is optional; preserve audio and allow FFmpeg stitching.
                 clip["transcription_error"] = str(exc)[:240]
