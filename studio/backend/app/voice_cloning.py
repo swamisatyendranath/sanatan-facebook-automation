@@ -191,6 +191,37 @@ def _download_or_resolve_ref_audio(preset: dict[str, Any], tmp_dir: Path) -> Pat
     return None
 
 
+def synthesize_with_piper_offline(text: str) -> tuple[bytes, str, str]:
+    """Optional last-resort local TTS. Requires piper-tts and PIPER_MODEL_PATH."""
+    model_raw = os.getenv("PIPER_MODEL_PATH", "").strip()
+    executable = shutil.which("piper")
+    if not model_raw or not executable:
+        raise RuntimeError("Piper offline fallback is not configured (install piper-tts and set PIPER_MODEL_PATH).")
+    model_path = Path(model_raw).expanduser()
+    if not model_path.is_file():
+        raise RuntimeError("PIPER_MODEL_PATH does not point to an existing .onnx voice model.")
+    clean_text = (text or "").strip()
+    if not clean_text:
+        raise ValueError("Piper text is empty.")
+    with tempfile.TemporaryDirectory(prefix="sanatan-piper-") as tmp:
+        output_path = Path(tmp) / "piper_voiceover.wav"
+        command = [executable, "--model", str(model_path), "--output_file", str(output_path)]
+        speaker_id = os.getenv("PIPER_SPEAKER_ID", "").strip()
+        if speaker_id.isdigit():
+            command.extend(["--speaker", speaker_id])
+        subprocess.run(
+            command,
+            input=clean_text.encode("utf-8"),
+            check=True,
+            capture_output=True,
+            timeout=180,
+        )
+        audio_bytes = output_path.read_bytes() if output_path.is_file() else b""
+    if len(audio_bytes) < 256:
+        raise RuntimeError("Piper returned an empty or invalid WAV file.")
+    return audio_bytes, "audio/wav", "Piper Offline TTS"
+
+
 def _read_wav_duration_seconds(wav_bytes: bytes) -> float:
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
