@@ -1185,7 +1185,9 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     !referenceImages.length &&
     runners.push(["Pollinations AI", (fb) => tryPollinationsImage(env, { fullPrompt, width, height, seed, fallbackUsed: fb })]);
 
-  if (choice === "cloudflare") {
+  if (choice === "flux2") {
+    addCf();
+  } else if (choice === "cloudflare") {
     addCf();
   } else if (choice === "pollinations") {
     addPol();
