@@ -18,6 +18,9 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Optional offline TTS engine; provide PIPER_MODEL_PATH and its ONNX voice file at runtime.
+RUN pip install --no-cache-dir piper-tts
+
 COPY . .
 
 RUN mkdir -p /app/voices /app/temp /app/data /tmp/sanatan_dl_temp /tmp/sanatan_extract_audio \
