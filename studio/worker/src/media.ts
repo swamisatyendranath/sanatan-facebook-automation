@@ -102,7 +102,8 @@ function isPhotorealisticPreset(stylePreset: string): boolean {
 }
 
 export const IMAGE_MODEL_CHOICES: Record<string, string> = {
-  auto: "Auto High-Quality (Qwen-Image -> FLUX.1-dev -> Gemini -> CF Backup)",
+  auto: "Auto High-Quality (Kolors -> Qwen Image 2.1 Turbo -> FLUX.2-dev -> FLUX.1-dev)",
+  kolors: "Kolors • Hugging Face (Character Focus, SSE v3)",
   qwen_image: "Qwen-Image • Hugging Face (ZeroGPU #1)",
   qwen_image_2512: "Qwen Image 2512 • Hugging Face (High Detail)",
   gemini_imagen: "Google Gemini / Imagen Image",
@@ -128,9 +129,17 @@ export const CAMERA_MOTION_PROMPTS: Record<string, string> = {
 };
 
 // Verified 2026-12-27 on Hugging Face API:
+// - Kolors (https://kwai-kolors-kolors.hf.space): Gradio 5.25.2 /gradio_api/info HTTP 200,
+//   api_name="infer" (fn_index=2), SSE v3 two-step queue enabled, width/height 256-1024 (step 32).
 // - Qwen-Image-3.0 has NO public HF model/Space endpoint (Qwen/Qwen-Image-3 and
 //   Qwen/Qwen-Image-3.0 return HTTP 401; hosted cloud-only via Alibaba Cloud Model Studio).
 //   Do NOT guess URLs; keep verified Qwen 2.1 Turbo / Qwen-Image / Qwen-Image-2512 below.
+const KOLORS_SPACE_ID = "Kwai-Kolors/Kolors";
+const KOLORS_BASE_URL = "https://kwai-kolors-kolors.hf.space";
+const KOLORS_API_NAME = "infer";
+const KOLORS_QUEUE_TIMEOUT_MS = 28_000;
+const KOLORS_NEGATIVE_GUARD =
+  "plastic skin, glossy, waxy, airbrushed, CGI sheen, cropped head, cut off hands, extra fingers, missing fingers, deformed trident";
 const DEFAULT_QWEN_IMAGE_SPACES = [
   "hugging-apps/qwen-qwen-image-2-1-turbo",
   "Qwen/Qwen-Image",
@@ -219,7 +228,7 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
   const hfReady = hfTokens.length > 0;
 
   const primaryProvider = hfReady
-    ? "Hugging Face Qwen-Image"
+    ? "Hugging Face Kolors"
     : geminiReady
       ? "Google Gemini Image"
       : cfAiReady
@@ -229,7 +238,7 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
           : "Pollinations AI";
 
   const primaryModel = hfReady
-    ? "hugging-apps/qwen-qwen-image-2-1-turbo"
+    ? KOLORS_SPACE_ID
     : geminiReady
       ? DEFAULT_GEMINI_SAFETY_IMAGE_MODELS[0]
       : cfAiReady
@@ -240,6 +249,8 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
 
   return {
     image_generation_configured: true,
+    kolors_configured: hfReady,
+    kolors_space: KOLORS_BASE_URL,
     qwen_image_configured: hfReady,
     nvidia_configured: nvidiaReady,
     nvidia_keys_count: nvidiaKeys.length,
@@ -257,6 +268,7 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     hf_fallback_configured: hfReady,
     hf_tokens_count: hfTokens.length,
     hf_image_models: [
+      KOLORS_SPACE_ID,
       "hugging-apps/qwen-qwen-image-2-1-turbo",
       "Qwen/Qwen-Image",
       "Qwen/Qwen-Image-2512",
@@ -274,7 +286,7 @@ export function getStudioMediaStatus(env: Env): Record<string, unknown> {
     provider: primaryProvider,
     model: primaryModel,
     image_model_quality:
-      `Qwen-Image (Qwen-Image-2.1-Turbo fallback, ${hfTokens.length}x HF Tokens) -> NVIDIA NIM -> Imagen 3 / Gemini Image -> Cloudflare FLUX.2-dev -> HF FLUX.1-dev (matte-skin prompt guard) -> Cloudflare backup`,
+      `Kolors (Character Focus, SSE v3) -> Qwen Image 2.1 Turbo (Fallback 1, ${hfTokens.length}x HF Tokens) -> Cloudflare FLUX.2-dev (Fallback 2) -> NVIDIA NIM -> Imagen 3 / Gemini Image -> HF FLUX.1-dev (matte-skin prompt guard)`,
     style_presets: Object.entries(IMAGE_STYLE_PRESETS).map(([id, cfg]) => ({ id, label: cfg.label })),
     aspect_ratios: Object.keys(ASPECT_RATIO_DIMENSIONS),
     upscale_scales: [2, 4],
@@ -497,6 +509,241 @@ async function tryQwenImage(
   throw new Error(errors.join("; ") || "Qwen-Image ZeroGPU generation failed.");
 }
 
+function clampKolorsDimensions(aspectRatio: string, width: number, height: number): [number, number] {
+  if (aspectRatio === "9:16") return [576, 1024];
+  if (aspectRatio === "16:9") return [1024, 576];
+  if (aspectRatio === "1:1") return [1024, 1024];
+  if (aspectRatio === "4:5") return [832, 1024];
+
+  const srcW = Math.max(256, Number(width) || 576);
+  const srcH = Math.max(256, Number(height) || 1024);
+  const scale = Math.min(1, 1024 / Math.max(srcW, srcH));
+  const round32 = (v: number) => Math.max(256, Math.min(1024, Math.round((v * scale) / 32) * 32));
+  return [round32(srcW), round32(srcH)];
+}
+
+function mergeKolorsNegativePrompt(baseNegative?: string): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of [KOLORS_NEGATIVE_GUARD, baseNegative || ""].join(",").split(",")) {
+    const cleaned = part.trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  return out.join(", ");
+}
+
+async function runKolorsSseQueueCall(
+  baseUrl: string,
+  apiName: string,
+  data: unknown[],
+  hfToken?: string,
+  timeoutMs = KOLORS_QUEUE_TIMEOUT_MS,
+): Promise<unknown[]> {
+  const cleanName = apiName.replace(/^\/+/, "");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+  try {
+    // Step 1: Submit job to Gradio 5 SSE v3 queue
+    const submitHeaders: Record<string, string> = { "Content-Type": "application/json" };
+    if (hfToken) submitHeaders.Authorization = `Bearer ${hfToken}`;
+    const submitResp = await fetch(`${baseUrl}/gradio_api/call/${cleanName}`, {
+      method: "POST",
+      headers: submitHeaders,
+      body: JSON.stringify({ data }),
+      signal: controller.signal,
+    });
+    if (!submitResp.ok) {
+      const txt = await submitResp.text().catch(() => "");
+      throw new HfCallError(
+        `Kolors /call/${cleanName} HTTP ${submitResp.status}: ${txt.slice(0, 140)}`,
+        submitResp.status,
+        isQuotaOrRateLimitError(submitResp.status, txt),
+      );
+    }
+    const submitJson = (await submitResp.json()) as { event_id?: string };
+    if (!submitJson.event_id) {
+      throw new HfCallError("Kolors SSE queue submit returned no event_id.", 502, false);
+    }
+
+    // Step 2: Stream SSE v3 results until complete/error or strict timeout
+    const streamHeaders: Record<string, string> = { Accept: "text/event-stream" };
+    if (hfToken) streamHeaders.Authorization = `Bearer ${hfToken}`;
+    const sseResp = await fetch(`${baseUrl}/gradio_api/call/${cleanName}/${encodeURIComponent(submitJson.event_id)}`, {
+      headers: streamHeaders,
+      signal: controller.signal,
+    });
+    if (!sseResp.ok || !sseResp.body) {
+      const txt = await sseResp.text().catch(() => "");
+      throw new HfCallError(
+        `Kolors SSE stream HTTP ${sseResp.status}: ${txt.slice(0, 140)}`,
+        sseResp.status,
+        isQuotaOrRateLimitError(sseResp.status, txt),
+      );
+    }
+
+    reader = sseResp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let currentEvent = "";
+    let currentDataLines: string[] = [];
+
+    const handleEventBlock = (): unknown[] | null => {
+      if (!currentEvent && !currentDataLines.length) return null;
+      const evtName = currentEvent.trim().toLowerCase();
+      const payload = currentDataLines.join("\n").trim();
+      currentEvent = "";
+      currentDataLines = [];
+
+      if (evtName === "error") {
+        const errMsg = (payload || "Kolors SSE queue error").slice(0, 260);
+        const isQuota = isQuotaOrRateLimitError(502, errMsg);
+        throw new HfCallError(errMsg, isQuota ? 429 : 502, isQuota);
+      }
+      if (evtName === "complete") {
+        if (!payload || payload === "null") {
+          throw new HfCallError("Kolors SSE queue completed with empty payload.", 502, false);
+        }
+        const parsed = JSON.parse(payload) as unknown;
+        if (!Array.isArray(parsed)) {
+          throw new HfCallError("Kolors SSE queue completed with non-array output.", 502, false);
+        }
+        return parsed;
+      }
+      return null;
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split(/\r?\n/);
+      buffer = done ? "" : (lines.pop() || "");
+
+      for (const rawLine of lines) {
+        if (rawLine === "") {
+          const completed = handleEventBlock();
+          if (completed) return completed;
+          continue;
+        }
+        if (rawLine.startsWith(":")) continue;
+        if (rawLine.startsWith("event:")) {
+          currentEvent = rawLine.slice(6).trim();
+        } else if (rawLine.startsWith("data:")) {
+          currentDataLines.push(rawLine.slice(5).trim());
+        }
+      }
+
+      if (done) {
+        const completed = handleEventBlock();
+        if (completed) return completed;
+        break;
+      }
+    }
+
+    throw new HfCallError("Kolors SSE queue stream ended before complete event.", 504, false);
+  } catch (err) {
+    if (err instanceof HfCallError) throw err;
+    if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+      // Do not mark token as quota-exhausted on slow queue timeouts so failover stays clean.
+      throw new HfCallError(`Kolors SSE queue timed out after ${timeoutMs}ms.`, 504, false);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (reader) {
+      await reader.cancel().catch(() => {});
+    }
+  }
+}
+
+async function tryKolorsImage(
+  env: Env,
+  opts: {
+    fullPrompt: string;
+    mergedNegative?: string;
+    aspectRatio: string;
+    width: number;
+    height: number;
+    guidance: number;
+    seed: number | null;
+    referenceImages?: string[];
+    imageInfluenceScale?: number;
+    numInferenceSteps?: number;
+    session?: HfRotationSession;
+    fallbackUsed: boolean;
+  },
+): Promise<Record<string, unknown>> {
+  const [kolorsW, kolorsH] = clampKolorsDimensions(opts.aspectRatio, opts.width, opts.height);
+  const negativePrompt = mergeKolorsNegativePrompt(opts.mergedNegative);
+  const seedVal = opts.seed != null ? Math.max(0, Math.min(2_147_483_647, Math.round(opts.seed))) : 0;
+  const randomizeSeed = opts.seed == null;
+  const guidanceScale = Math.max(0.0, Math.min(10.0, opts.guidance || 5.0));
+  const steps = Math.max(10, Math.min(50, Math.round(opts.numInferenceSteps ?? 25)));
+  const singleRefRaw = opts.referenceImages?.length === 1 ? opts.referenceImages[0] : "";
+  const hasRef = Boolean(singleRefRaw);
+  const decodedRef = hasRef ? decodeBase64ImageDataUrl(singleRefRaw) : null;
+  const influenceScale = hasRef
+    ? Math.max(0.0, Math.min(1.0, opts.imageInfluenceScale ?? 0.65))
+    : 0.5;
+
+  const { result, tokenIndex } = await callWithHfTokenRotation(
+    env,
+    async (token) => {
+      let imageArg: Record<string, unknown> | null = null;
+      if (decodedRef) {
+        const ext = decodedRef.mimeType.includes("jpeg") ? "jpg" : decodedRef.mimeType.includes("webp") ? "webp" : "png";
+        const fileName = `kolors_ref.${ext}`;
+        const uploadedPath = await uploadBytesToGradio(KOLORS_BASE_URL, decodedRef.bytes, decodedRef.mimeType, fileName, token);
+        imageArg = {
+          path: uploadedPath,
+          url: `${KOLORS_BASE_URL}/gradio_api/file=${uploadedPath}`,
+          mime_type: decodedRef.mimeType,
+          orig_name: fileName,
+          is_stream: false,
+          meta: { _type: "gradio.FileData" },
+        };
+      }
+      // Verified live /config & /gradio_api/info order on https://kwai-kolors-kolors.hf.space (fn_index=2, api_name="infer"):
+      // [prompt, ip_adapter_image, ip_adapter_scale, negative_prompt, seed, randomize_seed, width, height, guidance_scale, num_inference_steps]
+      const args = [
+        opts.fullPrompt,
+        imageArg,
+        influenceScale,
+        negativePrompt,
+        seedVal,
+        randomizeSeed,
+        kolorsW,
+        kolorsH,
+        guidanceScale,
+        steps,
+      ];
+      const out = await runKolorsSseQueueCall(KOLORS_BASE_URL, KOLORS_API_NAME, args, token, KOLORS_QUEUE_TIMEOUT_MS);
+      return await downloadGradioImageBytes(KOLORS_BASE_URL, KOLORS_SPACE_ID, out, token);
+    },
+    true,
+    opts.session,
+    2,
+    42,
+  );
+
+  return {
+    mime_type: detectImageMime(result, "image/webp"),
+    image_data: arrayBufferToBase64(result),
+    provider: "Hugging Face Kolors",
+    model: KOLORS_SPACE_ID,
+    token_slot: tokenIndex >= 0 ? tokenIndex + 1 : 0,
+    fallback_used: opts.fallbackUsed,
+    reference_images_used: hasRef,
+    image_size: `${kolorsW}x${kolorsH}`,
+  };
+}
+
 async function tryQwenImageEdit(
   env: Env,
   opts: {
@@ -716,7 +963,7 @@ async function tryHfFluxImage(
     const base = spaceUrl(sp);
     const isMergedFast = sp.toLowerCase().includes("merged");
     const steps = isMergedFast ? 8 : 20;
-    const gScale = Math.max(1, Math.min(15, opts.guidance || 3.5));
+    const gScale = Math.max(1, Math.min(3.5, opts.guidance || 3.5));
     const fluxPrompt = `${opts.fullPrompt}. Natural matte skin texture, visible fine pores and subtle film grain. Avoid plastic skin, glossy skin, waxy skin, airbrushed skin, and CGI sheen.`;
     const args = [fluxPrompt, opts.seed ?? 0, opts.seed == null, w, h, gScale, steps];
     try {
@@ -1140,6 +1387,9 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   const choiceMap: Record<string, string> = {
     auto_best: "auto",
     best: "auto",
+    kolors: "kolors",
+    "kwai-kolors": "kolors",
+    "kwai-kolors/kolors": "kolors",
     "qwen-image": "qwen_image",
     "qwen-image-2512": "qwen_image_2512",
     nvidia_nim: "nvidia",
@@ -1192,6 +1442,26 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   const hasMultiRef = referenceImages.length >= 2;
   const hasAnyRef = hasSingleRef || hasMultiRef;
   const runners: Array<[string, (fb: boolean) => Promise<Record<string, unknown>>]> = [];
+  const addKolors = () =>
+    !hasMultiRef &&
+    hfReady &&
+    runners.push([
+      "Kolors (HF SSE v3)",
+      (fb) =>
+        tryKolorsImage(env, {
+          fullPrompt,
+          mergedNegative,
+          aspectRatio,
+          width,
+          height,
+          guidance,
+          seed,
+          referenceImages: hasSingleRef ? referenceImages : [],
+          imageInfluenceScale: hasSingleRef ? referenceWeight : undefined,
+          session: hfSession,
+          fallbackUsed: fb,
+        }),
+    ]);
   const addQwen = (spaces = DEFAULT_QWEN_IMAGE_SPACES) =>
     (!referenceImages.length || hasMultiRef) &&
     runners.push(["Qwen-Image (HF ZeroGPU)", (fb) => tryQwenImage(env, { fullPrompt, aspectRatio, width, height, guidance, seed, spaces, session: hfSession, fallbackUsed: fb })]);
@@ -1217,6 +1487,16 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
       "Google Gemini Image",
       (fb) => tryGeminiImage(env, { fullPrompt, mergedNegative, width, height, aspectRatio, referenceImages, modelsOverride: DEFAULT_GEMINI_SAFETY_IMAGE_MODELS, fallbackUsed: fb }),
     ]);
+  const addCfFlux2 = () =>
+    cfReady &&
+    runners.push([
+      "Cloudflare FLUX.2-dev (Fallback 2)",
+      (fb) =>
+        tryCloudflareWorkersAiImage(
+          { ...env, CLOUDFLARE_IMAGE_MODEL: "@cf/black-forest-labs/flux-2-dev" },
+          { fullPrompt, mergedNegative, width, height, referenceImages, fallbackUsed: fb },
+        ),
+    ]);
   const addCf = () =>
     cfReady &&
     runners.push([
@@ -1236,6 +1516,22 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     addCf();
   } else if (choice === "pollinations") {
     addPol();
+  } else if (choice === "kolors") {
+    if (hasAnyRef) {
+      if (hasSingleRef && hfReady) addKolors();
+      if (hasSingleRef && hfReady) addQwenEdit();
+      if (hasMultiRef && hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      addCfFlux2();
+      addGeminiSafety();
+    } else {
+      if (hfReady) addKolors();
+      if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      addCfFlux2();
+      addNvidia();
+      addImagen3();
+      addGeminiSafety();
+      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
+    }
   } else if (choice === "nvidia") {
     addNvidia();
     if (hfReady) {
@@ -1273,14 +1569,14 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
       if (hasMultiRef) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
     } else {
       addQwen(DEFAULT_QWEN_IMAGE_SPACES);
-      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
+      addCfFlux2();
       addGeminiSafety();
-      addCf();
+      if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     }
   } else {
     // Auto High-Quality Priority:
-    // - 1+ Character Ref: 1) Cloudflare FLUX.2-dev Ref Edit (multi-ref composition preserving exact faces & costumes in NEW dynamic poses/settings) -> 2) Gemini Image -> 3) Qwen-Image-Edit (single ref) -> 4) Qwen/FLUX text safety net
-    // - Text-only: 1) Qwen-Image -> 2) NVIDIA NIM -> 3) Imagen 3 / Gemini Image -> 4) Cloudflare FLUX.2 -> 5) HF FLUX.1-dev
+    // - 1+ Character Ref: 1) Cloudflare FLUX.2-dev Ref Edit -> 2) Gemini Image -> 3) Qwen-Image-Edit-2511 (single ref) -> 4) Qwen/FLUX text safety net
+    // - Text-only: Primary) Kolors (HF SSE v3) -> Fallback 1) Qwen Image 2.1 Turbo -> Fallback 2) Cloudflare FLUX.2-dev -> NVIDIA NIM -> Imagen 3 / Gemini Image -> FLUX.1-dev (lowered, anti-plastic defaults)
     if (hasAnyRef) {
       addCf();
       addGeminiSafety();
@@ -1288,11 +1584,12 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
       if (hasMultiRef && hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
       if (hasMultiRef && hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     } else {
+      if (hfReady) addKolors();
       if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      addCfFlux2();
       addNvidia();
       addImagen3();
       addGeminiSafety();
-      addCf();
       if (hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     }
   }
