@@ -19,6 +19,8 @@ from typing import Any
 
 import httpx
 
+from app.story_stitch import _is_public_http_url
+
 
 def _audio_bytes(clip: dict[str, Any]) -> bytes | None:
     raw = str(clip.get("audio_data") or "").strip()
@@ -28,6 +30,8 @@ def _audio_bytes(clip: dict[str, Any]) -> bytes | None:
         return base64.b64decode(raw)
     url = str(clip.get("audio_url") or "").strip()
     if url.startswith(("https://", "http://")):
+        if not _is_public_http_url(url):
+            raise ValueError("Refusing non-public voiceover URL.")
         response = httpx.get(url, timeout=60.0, follow_redirects=True)
         response.raise_for_status()
         return response.content
@@ -100,12 +104,10 @@ def process_manifest(manifest_path: Path, timestamps_path: Path) -> dict[str, An
             trim_ok = _trim_with_auto_editor(source, trimmed)
             selected = trimmed if trim_ok else source
 
+            language = str(clip.get("language") or manifest.get("language") or "").strip().lower()
+            language = {"hindi": "hi", "english": "en", "hinglish": "hi"}.get(language, language or None)
             try:
-                words = _transcribe_words(
-                    selected,
-                    model_name,
-                    str(clip.get("language") or manifest.get("language") or "").strip() or None,
-                )
+                words = _transcribe_words(selected, model_name, language)
             except Exception as exc:
                 # Transcription is optional; preserve audio and allow FFmpeg stitching.
                 clip["transcription_error"] = str(exc)[:240]
@@ -131,6 +133,9 @@ def process_manifest(manifest_path: Path, timestamps_path: Path) -> dict[str, An
                     **word,
                 })
 
+    # The Actions story export is deliberately standardized to vertical 9:16.
+    manifest["width"] = 1080
+    manifest["height"] = 1920
     manifest["audio_preprocessing"] = {
         "auto_editor": "enabled",
         "faster_whisper_model": model_name,
