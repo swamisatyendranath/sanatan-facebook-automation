@@ -112,13 +112,20 @@ export function isExplicitZeroGpuQuotaExhausted(statusOrMsg: number | string, bo
 }
 
 export function isZeroGpuOr429Cooldown(statusOrMsg: number | string, bodyText = ""): boolean {
+  if (typeof statusOrMsg === "number" && (statusOrMsg === 429 || statusOrMsg === 402)) return true;
   if (isExplicitZeroGpuQuotaExhausted(statusOrMsg, bodyText)) return true;
   const combined = `${statusOrMsg} ${bodyText}`.toLowerCase();
   return (
     /\bhttp\s*429\b/.test(combined) ||
     /\b429\s*:/.test(combined) ||
+    /\bhttp\s*402\b/.test(combined) ||
+    /\b402\s*:/.test(combined) ||
     combined.includes("too many requests") ||
-    combined.includes("rate limit exceeded")
+    combined.includes("rate limit exceeded") ||
+    combined.includes("insufficient credits") ||
+    combined.includes("out of credits") ||
+    combined.includes("monthly included credits") ||
+    combined.includes("payment required")
   );
 }
 
@@ -160,8 +167,12 @@ async function readKvRrIndex(env: Env, tokenCount: number): Promise<number> {
 
 function isPersistedHealthActive(st: TokenHealth | undefined, now: number): boolean {
   if (!st) return false;
-  const restingActive = Number(st.cooldownUntil || 0) > now && isZeroGpuOr429Cooldown(st.lastError || "");
-  const invalidActive = Number(st.invalidUntil || 0) > now && (st.status === "invalid" || isUnauthorizedTokenError(st.lastError || ""));
+  const restingActive =
+    Number(st.cooldownUntil || 0) > now &&
+    (st.status === "resting" || isZeroGpuOr429Cooldown(st.lastError || ""));
+  const invalidActive =
+    Number(st.invalidUntil || 0) > now &&
+    (st.status === "invalid" || isUnauthorizedTokenError(st.lastError || ""));
   return restingActive || invalidActive;
 }
 
@@ -321,11 +332,14 @@ export async function recordHfTokenFailure(
   token: string,
   errorMsg: string,
   explicitQuotaOrInvalid = false,
+  statusCode = 0,
 ): Promise<void> {
   const id = tokenKeyId(token);
   const prev = TOKEN_HEALTH.get(token);
-  const unauthorized = isUnauthorizedTokenError(errorMsg);
-  const explicitCooldown = !unauthorized && (explicitQuotaOrInvalid || isZeroGpuOr429Cooldown(errorMsg));
+  const unauthorized = isUnauthorizedTokenError(statusCode || errorMsg, errorMsg);
+  const explicitCooldown =
+    !unauthorized &&
+    (explicitQuotaOrInvalid || isZeroGpuOr429Cooldown(statusCode || errorMsg, errorMsg));
   const now = Date.now();
   const record: TokenHealth = {
     cooldownUntil: explicitCooldown ? now + RESTING_COOLDOWN_MS : 0,
@@ -501,7 +515,7 @@ export async function callWithHfTokenRotation<T>(
         if (session) session.subrequestsUsed += 2;
         console.warn(`[HF Pool] resting(24h) slot#${item.index + 1}/${ordered.length} source=${item.source} token=${maskToken(item.token)}`);
       }
-      await recordHfTokenFailure(env, item.token, msg, explicitCooldown || unauthorized);
+      await recordHfTokenFailure(env, item.token, msg, explicitCooldown || unauthorized, errStatus);
       const tag = unauthorized ? "[invalid-401-skipped]" : explicitCooldown ? "[24h-resting]" : "";
       errors.push(
         `slot#${item.index + 1}[${item.source}](...${item.token.slice(-4)})${tag}: ${msg.slice(0, 140)}`,
@@ -596,6 +610,8 @@ export async function waitGradioCallResult(
 }
 
 const FN_INDEX_CACHE = new Map<string, number>([
+  ["https://kwai-kolors-kolors-character-with-flux.hf.space::infer", 0],
+  ["https://tongyi-mai-z-image-turbo.hf.space::generate", 0],
   ["https://hugging-apps-qwen-qwen-image-2-1-turbo.hf.space::generate", 5],
   ["https://qwen-qwen-image.hf.space::infer", 1],
   ["https://qwen-qwen-image-2512.hf.space::infer", 1],

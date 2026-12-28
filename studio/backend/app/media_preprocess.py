@@ -134,9 +134,23 @@ def process_manifest(manifest_path: Path, timestamps_path: Path) -> dict[str, An
                     **word,
                 })
 
-    # The Actions story export is deliberately standardized to vertical 9:16.
-    manifest["width"] = 1080
-    manifest["height"] = 1920
+    # Preserve explicit manifest width/height or aspect_ratio; default to vertical 9:16 only when unset.
+    explicit_w = int(manifest.get("width") or 0)
+    explicit_h = int(manifest.get("height") or 0)
+    aspect_ratio = str(manifest.get("aspect_ratio") or "").strip()
+    if explicit_w > 0 and explicit_h > 0:
+        manifest["width"] = explicit_w
+        manifest["height"] = explicit_h
+        if not aspect_ratio:
+            manifest["aspect_ratio"] = "16:9" if explicit_w > explicit_h else "9:16"
+    elif aspect_ratio == "16:9":
+        manifest["width"] = 1920
+        manifest["height"] = 1080
+    else:
+        manifest["width"] = 1080
+        manifest["height"] = 1920
+        if not aspect_ratio:
+            manifest["aspect_ratio"] = "9:16"
     manifest["audio_preprocessing"] = {
         "auto_editor": "enabled",
         "faster_whisper_model": model_name,

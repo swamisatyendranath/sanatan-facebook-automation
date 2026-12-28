@@ -20,7 +20,9 @@ import {
   sendAssetToCanvaEditor,
 } from "./CanvaProStudio.jsx";
 import {
+  MODEL_CACHE_VERSIONS,
   getEnhancedPromptFromCache,
+  resolveModelCacheVersion,
   saveEnhancedPromptToCache,
 } from "./promptCache.js";
 import {
@@ -203,12 +205,13 @@ function computeVoSubClipPlan(voDurSec, fallbackSceneDur = 5, maxClipSec = 5.5, 
   };
 }
 
-function buildPartWiseBeats(scene, splitPlan) {
+function buildPartWiseBeats(scene, splitPlan, aspectRatioOverride = null) {
   const rawNarration = String(scene?.dialogue_hindi ?? scene?.narration ?? "").trim();
   const baseMotion = String(scene?.animation_prompt || scene?.motion_prompt || "subtle devotional camera push-in").trim();
   const words = rawNarration ? rawNarration.split(/\s+/).filter(Boolean) : [];
   const count = splitPlan.clipCount;
-  const anatomyLock = "strict consistent anatomy with exactly two arms and five fingers per hand, uncropped 9:16 headroom and full-frame balance";
+  const ratioLabel = String(aspectRatioOverride || scene?.aspect_ratio || "9:16").trim() || "9:16";
+  const anatomyLock = `strict consistent anatomy with exactly two arms and five fingers per hand, uncropped ${ratioLabel} headroom and full-frame balance`;
 
   const partNarrations = [];
   const partMotionPrompts = [];
@@ -1283,11 +1286,12 @@ function App() {
     const key = String(scene.scene_number);
     const busyKey = `${key}:image`;
     const styleKey = scene.style_preset || defaultSceneStyle;
-    const ratio = selectedProject?.format === "reel" ? "9:16" : "16:9";
+    const ratio = scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject?.format === "reel" ? "9:16" : "16:9");
     const lang = selectedProject?.language || "Hindi";
+    const cacheVersion = `image:${resolveModelCacheVersion(projectImageModel, MODEL_CACHE_VERSIONS.default)}`;
 
     // Always read local prompt cache first; when skipEnhance is ON, never hit the API on a cache miss
-    const cached = getEnhancedPromptFromCache(scene.visual_prompt, styleKey, ratio, lang, "gemini-image-enhance-v2");
+    const cached = getEnhancedPromptFromCache(scene.visual_prompt, styleKey, ratio, lang, cacheVersion);
     if (cached) {
       updateSceneField(scene.scene_number, "visual_prompt", cached);
       return;
@@ -1315,7 +1319,7 @@ function App() {
       if (!response.ok) throw new Error(data.detail || "Could not enhance image prompt.");
       if (data.enhanced_prompt) {
         updateSceneField(scene.scene_number, "visual_prompt", data.enhanced_prompt);
-        saveEnhancedPromptToCache(scene.visual_prompt, styleKey, ratio, lang, data.enhanced_prompt, "gemini-image-enhance-v2");
+        saveEnhancedPromptToCache(scene.visual_prompt, styleKey, ratio, lang, data.enhanced_prompt, cacheVersion);
       }
     } catch (error) {
       setImageError(error.message || "Image prompt enhancement failed.");
@@ -1329,10 +1333,11 @@ function App() {
     if (!rawText || sceneEnhanceBusy) return;
     const busyKey = "full:narration";
     const styleKey = `narration:full:${defaultSceneStyle}`;
-    const ratio = selectedProject?.format === "reel" ? "9:16" : "16:9";
+    const ratio = selectedPlan?.aspect_ratio || (selectedProject?.format === "reel" ? "9:16" : "16:9");
     const lang = selectedProject?.language || "Hindi";
+    const cacheVersion = `narration:${MODEL_CACHE_VERSIONS.default}`;
 
-    const cached = getEnhancedPromptFromCache(rawText, styleKey, ratio, lang, "gemini-narration-enhance-v2");
+    const cached = getEnhancedPromptFromCache(rawText, styleKey, ratio, lang, cacheVersion);
     if (cached) {
       setSelectedPlan(curr => (curr ? { ...curr, full_narration: cached } : curr));
       setPlanDirty(true);
@@ -1363,7 +1368,7 @@ function App() {
         const nextLine = String(data.enhanced_prompt).trim();
         setSelectedPlan(curr => (curr ? { ...curr, full_narration: nextLine } : curr));
         setPlanDirty(true);
-        saveEnhancedPromptToCache(rawText, styleKey, ratio, lang, nextLine, "gemini-narration-enhance-v2");
+        saveEnhancedPromptToCache(rawText, styleKey, ratio, lang, nextLine, cacheVersion);
       }
     } catch (error) {
       setVoiceError(error.message || "Full narration enhancement failed.");
@@ -1378,10 +1383,11 @@ function App() {
     const key = String(scene.scene_number);
     const busyKey = `${key}:animation`;
     const styleKey = `animation:${scene.style_preset || defaultSceneStyle}`;
-    const ratio = selectedProject?.format === "reel" ? "9:16" : "16:9";
+    const ratio = scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject?.format === "reel" ? "9:16" : "16:9");
     const lang = selectedProject?.language || "Hindi";
+    const cacheVersion = `animation:${resolveModelCacheVersion(projectVideoEngine, MODEL_CACHE_VERSIONS.default)}`;
 
-    const cached = getEnhancedPromptFromCache(rawAnim, styleKey, ratio, lang, "gemini-animation-enhance-v2");
+    const cached = getEnhancedPromptFromCache(rawAnim, styleKey, ratio, lang, cacheVersion);
     if (cached) {
       updateSceneField(scene.scene_number, "animation_prompt", cached);
       return;
@@ -1426,7 +1432,7 @@ function App() {
           };
         });
         setPlanDirty(true);
-        saveEnhancedPromptToCache(rawAnim, styleKey, ratio, lang, data.motion_prompt || data.enhanced_prompt, "gemini-animation-enhance-v2");
+        saveEnhancedPromptToCache(rawAnim, styleKey, ratio, lang, data.motion_prompt || data.enhanced_prompt, cacheVersion);
       }
     } catch (error) {
       setAnimationError(error.message || "Animation prompt enhancement failed.");
@@ -1634,7 +1640,7 @@ function App() {
         const k = String(sc.scene_number);
         const voDur = Number(sc.vo_duration_sec || sceneAudios[k]?.metadata?.voiceOverDurationSec || 0);
         const sp = computeVoSubClipPlan(voDur, sc.duration_sec || 5, 5.5, sc.scene_number);
-        const beats = buildPartWiseBeats(sc, sp);
+        const beats = buildPartWiseBeats(sc, sp, sc.aspect_ratio || ratio);
         for (let i = 0; i < sp.clipCount; i += 1) {
           payloadScenes.push({
             scene_number: Number(sc.scene_number),
@@ -1706,7 +1712,8 @@ function App() {
       const voDurSec = Number(scene.vo_duration_sec || sceneAudios[key]?.metadata?.voiceOverDurationSec || 0);
       const splitPlan = voDurSec > 5.0 ? computeVoSubClipPlan(voDurSec, scene.duration_sec || 5, 5.5, scene.scene_number) : null;
       const partCount = splitPlan ? splitPlan.clipCount : 1;
-      const beats = splitPlan ? buildPartWiseBeats(scene, splitPlan) : null;
+      const sceneAspectRatio = scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9");
+      const beats = splitPlan ? buildPartWiseBeats(scene, splitPlan, sceneAspectRatio) : null;
       const baseRefImages = referenceImageServiceConfigured
         ? characters
             .map(character => availableImages[`character-reference:${character.character_id}`] || availableImages[`character-sheet:${character.character_id}`])
@@ -2173,9 +2180,9 @@ function App() {
         ? Math.max(2.0, Math.min(5.0, Math.ceil(voDurSec * 10) / 10))
         : fallbackDur;
       const requestedDur = splitPlan ? splitPlan.perClipSec : syncedSingleDur;
-      const beats = splitPlan ? buildPartWiseBeats(scene, splitPlan) : null;
-      const anatomyLock = "strict consistent anatomy with exactly two arms and five fingers per hand, uncropped 9:16 headroom and full-frame balance";
       const aspectRatioVal = scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9");
+      const beats = splitPlan ? buildPartWiseBeats(scene, splitPlan, aspectRatioVal) : null;
+      const anatomyLock = `strict consistent anatomy with exactly two arms and five fingers per hand, uncropped ${aspectRatioVal} headroom and full-frame balance`;
       const cameraAngleVal = String(scene.camera_angle || `full-body ${aspectRatioVal} eye-level wide`).trim();
       const subjectCountVal = Math.max(1, Number(scene.subject_count) || (Array.isArray(scene.character_ids) && scene.character_ids.length) || 1);
       const negativePromptVal = String(scene.negative_prompt || DEFAULT_VIDEO_NEGATIVE_PROMPT).trim();

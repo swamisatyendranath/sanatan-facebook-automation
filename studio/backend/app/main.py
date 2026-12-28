@@ -7,6 +7,7 @@ import binascii
 import json
 import uuid
 import os
+import shutil
 import sys
 import re
 import unicodedata
@@ -191,8 +192,15 @@ def health() -> dict:
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
-        return {"status": "ok", "database": "connected", "app": "Sanatan AI Video Studio", "version": "0.3.0",
-                "script_generation_configured": bool(os.getenv("GEMINI_API_KEY"))}
+        return {
+            "status": "ok",
+            "database": "connected",
+            "app": "Sanatan AI Video Studio",
+            "version": "0.3.0",
+            "script_generation_configured": bool(os.getenv("GEMINI_API_KEY")),
+            "ffmpeg_available": bool(shutil.which("ffmpeg")),
+            "ffprobe_available": bool(shutil.which("ffprobe")),
+        }
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 

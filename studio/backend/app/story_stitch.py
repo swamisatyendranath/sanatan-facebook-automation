@@ -142,6 +142,8 @@ def _generate_outro_cta_png(
         "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/system/fonts/NotoSansDevanagari-VF.ttf",
+        "/system/fonts/NotoSansDevanagariUI-VF.ttf",
     ]
     font = None
     for fpath in font_candidates:
@@ -616,6 +618,9 @@ def stitch_story_manifest(
             )
             final_a_label = "amixout"
 
+        filter_parts.append(f"[{final_a_label}]loudnorm=I=-16:TP=-1.5:LRA=11[anorm]")
+        final_a_label = "anorm"
+
         final_v_label = "vcat"
         if sticker_path:
             sticker_idx = len(seg_paths)
@@ -645,11 +650,13 @@ def stitch_story_manifest(
         ]
         subprocess.run(cmd, check=True, timeout=600)
 
+    qa = _validate_stitched_mp4(output_path)
+
     return {
         "output_path": str(output_path),
         "clip_count": len(seg_paths),
         "part_labels": [str(c.get("part_label") or c.get("scene_number") or i + 1) for i, c in enumerate(clips[: len(seg_paths)])],
-        "duration_seconds": round(final_dur, 2),
+        "duration_seconds": round(qa["duration_seconds"], 2),
         "width": width,
         "height": height,
         "transition": trans_type if trans_dur > 0 else "none",
@@ -657,7 +664,53 @@ def stitch_story_manifest(
         "hyperframes_clips_requested": hf_requested,
         "hyperframes_clips_rendered": hf_rendered,
         "hyperframes_clips_fallback": hf_fallback,
-        "size_bytes": output_path.stat().st_size,
+        "size_bytes": qa["size_bytes"],
+        "qa_verified": True,
+        "video_codec": qa["video_codec"],
+        "audio_codec": qa["audio_codec"],
+    }
+
+
+def _validate_stitched_mp4(output_path: Path) -> dict[str, Any]:
+    """Verify stitched MP4 has non-zero size, valid duration, and both video & audio streams."""
+    if not output_path.is_file():
+        raise RuntimeError(f"Stitched MP4 missing: {output_path}")
+    size_bytes = output_path.stat().st_size
+    if size_bytes <= 1024:
+        raise RuntimeError(f"Stitched MP4 is too small ({size_bytes} bytes).")
+
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise RuntimeError("ffprobe is required on PATH to validate stitched MP4.")
+
+    proc = subprocess.run(
+        [
+            ffprobe,
+            "-v", "error",
+            "-show_entries", "stream=codec_type,codec_name,width,height",
+            "-show_entries", "format=duration,size",
+            "-of", "json",
+            str(output_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    info = json.loads(proc.stdout or "{}")
+    streams = info.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    duration_sec = float((info.get("format") or {}).get("duration") or 0.0)
+    if not video or not audio:
+        raise RuntimeError("Stitched MP4 validation failed: missing video or audio stream.")
+    if duration_sec <= 0.1:
+        raise RuntimeError(f"Stitched MP4 validation failed: invalid duration {duration_sec:.3f}s.")
+    return {
+        "size_bytes": size_bytes,
+        "duration_seconds": duration_sec,
+        "video_codec": str(video.get("codec_name") or ""),
+        "audio_codec": str(audio.get("codec_name") or ""),
     }
 
 
