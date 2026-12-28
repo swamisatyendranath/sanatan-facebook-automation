@@ -2248,6 +2248,7 @@ async function driveAnimJob(env: Env, _ctx: ExecutionContext, jobId: string, job
       return;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const errStatus = err instanceof HfCallError ? err.status : 0;
       if (job.token_index !== undefined && job.token_index >= 0) {
         const failedSlots = new Set<number>(job.space_failed_slots || []);
         failedSlots.add(job.token_index);
@@ -2256,7 +2257,13 @@ async function driveAnimJob(env: Env, _ctx: ExecutionContext, jobId: string, job
       if (hfToken) {
         spaceFailedTokens.add(hfToken);
         hfSession.exhaustedInSession.add(hfToken);
-        await recordHfTokenFailure(env, hfToken, msg, isExplicitZeroGpuQuotaExhausted(msg));
+        await recordHfTokenFailure(
+          env,
+          hfToken,
+          msg,
+          isExplicitZeroGpuQuotaExhausted(errStatus, msg) || errStatus === 429 || errStatus === 402,
+          errStatus,
+        );
       }
 
       const srcObj = job.source_kv_key
