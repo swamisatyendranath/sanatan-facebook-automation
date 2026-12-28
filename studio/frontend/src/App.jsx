@@ -205,6 +205,16 @@ function computeVoSubClipPlan(voDurSec, fallbackSceneDur = 5, maxClipSec = 5.5, 
   };
 }
 
+function computeProjectSeed(projectId) {
+  const s = String(projectId || "sanatan-default");
+  let hash = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    hash ^= s.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (Math.abs(hash) % 2_147_000_000) + 1;
+}
+
 function buildPartWiseBeats(scene, splitPlan, aspectRatioOverride = null) {
   const rawNarration = String(scene?.dialogue_hindi ?? scene?.narration ?? "").trim();
   const baseMotion = String(scene?.animation_prompt || scene?.motion_prompt || "subtle devotional camera push-in").trim();
@@ -613,6 +623,8 @@ function App() {
   const [mediaStatus, setMediaStatus] = useState(null);
   const [imageServiceConfigured, setImageServiceConfigured] = useState(null);
   const [referenceImageServiceConfigured, setReferenceImageServiceConfigured] = useState(false);
+  const [referenceStatusError, setReferenceStatusError] = useState("");
+  const [sceneImageMeta, setSceneImageMeta] = useState({});
   const [imageError, setImageError] = useState("");
   const [renderBusy, setRenderBusy] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
@@ -1030,8 +1042,20 @@ function App() {
           setMediaStatus(ms);
           setImageServiceConfigured(ms.image_generation_configured === true);
           setReferenceImageServiceConfigured(ms.reference_image_generation_configured === true);
+          setReferenceStatusError(
+            ms.reference_image_generation_configured === true
+              ? ""
+              : "Reference-image locking is not confirmed active by /api/media/status.",
+          );
+        } else {
+          setReferenceImageServiceConfigured(false);
+          setReferenceStatusError(`Could not confirm reference-image support (/api/media/status HTTP ${statusResponse.status}).`);
         }
-      } catch { setImageServiceConfigured(false); }
+      } catch {
+        setImageServiceConfigured(false);
+        setReferenceImageServiceConfigured(false);
+        setReferenceStatusError("Could not reach /api/media/status — character reference locking unconfirmed.");
+      }
       await Promise.all([
         loadDriveStatusAndAssets(),
         loadHfTokenStatus(),
@@ -1588,6 +1612,7 @@ function App() {
         }
         const prompt = buildCharacterSheetPrompt(character);
         const negativePrompt = (character.negative_constraints || []).filter(Boolean).join(", ");
+        const projectSeed = computeProjectSeed(selectedProject.id);
         const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/0/image`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1598,6 +1623,7 @@ function App() {
             aspect_ratio: selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
             style_preset: defaultSceneStyle,
             model_choice: projectImageModel || "qwen_image",
+            seed: projectSeed,
           })
         });
         const data = await safeParseJson(response);
@@ -1724,9 +1750,15 @@ function App() {
             .slice(0, 3)
         : [];
       const refLabels = referenceImageServiceConfigured ? characters.slice(0, 3).map(character => character.display_name) : [];
+      const refsExpected = baseRefImages.length > 0 || partCount > 1;
 
+      const projectSeed = computeProjectSeed(selectedProject.id);
       let firstImageUrl = "";
       let prevPartImageUrl = "";
+      let anyRefDropped = false;
+      let anyRefUnused = false;
+      let anyFallbackUsed = false;
+      let lastModelUsed = "";
       const newImageUpdates = {};
 
       for (let pIdx = 0; pIdx < partCount; pIdx += 1) {
@@ -1771,6 +1803,7 @@ function App() {
             aspect_ratio: scene.aspect_ratio || selectedPlan?.aspect_ratio || (selectedProject.format === "reel" ? "9:16" : "16:9"),
             style_preset: scene.style_preset || defaultSceneStyle,
             model_choice: projectImageModel || "qwen_image",
+            seed: projectSeed,
             reference_images: refsForPart,
             reference_labels: pIdx > 0 && chainAnchor ? [prevAnchorLabel, ...refLabels].slice(0, 4) : refLabels,
             reference_weight: 0.78
@@ -1778,6 +1811,10 @@ function App() {
         });
         const data = await safeParseJson(response);
         if (!response.ok) throw new Error(data.detail || `Image generation failed (${partLbl}).`);
+        if (data.reference_images_dropped === true) anyRefDropped = true;
+        if (refsForPart.length > 0 && data.reference_images_used === false) anyRefUnused = true;
+        if (data.fallback_used === true) anyFallbackUsed = true;
+        if (data.model) lastModelUsed = String(data.model);
         const partImageUrl = validateAndBuildImageDataUrl(data, `Scene ${partLbl}`);
         await verifyImageLoads(partImageUrl);
 
@@ -1795,6 +1832,16 @@ function App() {
       }
 
       setSceneImages(current => ({ ...current, ...newImageUpdates }));
+      setSceneImageMeta(current => ({
+        ...current,
+        [key]: {
+          reference_images_used: refsExpected ? !anyRefUnused && !anyRefDropped : null,
+          reference_images_dropped: anyRefDropped,
+          fallback_used: anyFallbackUsed,
+          model: lastModelUsed,
+          seed: projectSeed,
+        },
+      }));
       if (driveStatus?.connected) loadDriveStatusAndAssets();
       return firstImageUrl;
     } catch (error) {
@@ -4077,6 +4124,11 @@ function App() {
                   Pipeline: Qwen-Image (HF ZeroGPU 5x, 3s spacing) → FLUX.1-dev → Gemini Image → Cloudflare Backup
                   {referenceImageServiceConfigured ? " · Character reference locking ON." : "."}
                 </span>
+                {(!referenceImageServiceConfigured || referenceStatusError) && (
+                  <small style={{ display: "inline-block", marginTop: "4px", padding: "2px 8px", borderRadius: "999px", background: "rgba(180, 120, 20, 0.22)", border: "1px solid rgba(232, 180, 72, 0.5)", color: "#f6d379", fontSize: "11px" }}>
+                    ⚠ {referenceStatusError || "Character reference locking unconfirmed — check /api/media/status."}
+                  </small>
+                )}
               </div>
               <label className="vs-inline-select">
                 <span>Default Style</span>
@@ -4671,6 +4723,21 @@ function App() {
                         />
                       )}
                       <div className="scene-image-actions">
+                        {(sceneImageMeta[sceneKey]?.reference_images_dropped ||
+                          sceneImageMeta[sceneKey]?.reference_images_used === false ||
+                          sceneImageMeta[sceneKey]?.fallback_used) && (
+                          <span
+                            className="scene-asset-pill"
+                            title="Non-blocking continuity notice: verify character face/costume before approving for video."
+                            style={{ background: "rgba(180, 120, 20, 0.22)", borderColor: "rgba(232, 180, 72, 0.55)", color: "#f6d379" }}
+                          >
+                            ⚠ {[
+                              sceneImageMeta[sceneKey]?.reference_images_dropped ? "Refs dropped" : "",
+                              !sceneImageMeta[sceneKey]?.reference_images_dropped && sceneImageMeta[sceneKey]?.reference_images_used === false ? "No ref used" : "",
+                              sceneImageMeta[sceneKey]?.fallback_used ? "Fallback provider" : "",
+                            ].filter(Boolean).join(" · ")}
+                          </span>
+                        )}
                         {imageApprovalGate && (
                           <button
                             className={`text-copy-btn ${approvedImages[sceneKey] ? 'approved-btn' : 'pending-btn'}`}

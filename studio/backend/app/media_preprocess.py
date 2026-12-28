@@ -151,6 +151,31 @@ def process_manifest(manifest_path: Path, timestamps_path: Path) -> dict[str, An
         manifest["height"] = 1920
         if not aspect_ratio:
             manifest["aspect_ratio"] = "9:16"
+    tracked_ids: list[str] = []
+    seen_ids: set[str] = set()
+    scenes_without_chars: list[Any] = []
+    for index, clip in enumerate(clips):
+        if not isinstance(clip, dict):
+            continue
+        raw_cids = clip.get("character_ids")
+        if isinstance(raw_cids, list):
+            clean_cids = [str(c).strip() for c in raw_cids if str(c).strip()]
+            for cid in clean_cids:
+                if cid not in seen_ids:
+                    seen_ids.add(cid)
+                    tracked_ids.append(cid)
+            if not clean_cids:
+                scenes_without_chars.append(clip.get("part_label") or clip.get("scene_number") or index + 1)
+
+    continuity_summary: dict[str, Any] = {
+        "scene_count": len(clips),
+        "tracked_character_ids": tracked_ids,
+        "scenes_without_characters": scenes_without_chars,
+    }
+    if isinstance(manifest.get("continuity_report"), dict):
+        continuity_summary["continuity_report"] = manifest["continuity_report"]
+    manifest["continuity_summary"] = continuity_summary
+
     manifest["audio_preprocessing"] = {
         "auto_editor": "enabled",
         "faster_whisper_model": model_name,
@@ -159,7 +184,12 @@ def process_manifest(manifest_path: Path, timestamps_path: Path) -> dict[str, An
     }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     timestamps_path.write_text(json.dumps({"words": all_words}, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"clips": len(clips), "words": len(all_words), "timestamps_file": str(timestamps_path)}
+    return {
+        "clips": len(clips),
+        "words": len(all_words),
+        "timestamps_file": str(timestamps_path),
+        "continuity_summary": continuity_summary,
+    }
 
 
 def main() -> None:
