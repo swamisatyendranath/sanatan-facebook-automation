@@ -645,6 +645,7 @@ def stitch_story_manifest(
             "-pix_fmt", "yuv420p",
             "-c:a", "aac",
             "-b:a", "192k",
+            "-ar", "48000",
             "-movflags", "+faststart",
             str(output_path),
         ]

@@ -1547,6 +1547,9 @@ function App() {
       return tokens.some(tok => text.includes(tok));
     };
     const matchedInVisual = visualLower ? bibles.filter(character => matchesInText(character, visualLower)) : [];
+    if (Array.isArray(scene?.character_ids) && ids.length === 0 && matchedInVisual.length === 0) {
+      return [];
+    }
     const matched = matchedInVisual.length
       ? matchedInVisual
       : bibles.filter(character => ids.includes(character.character_id) || matchesInText(character, fullLower));
@@ -1723,6 +1726,7 @@ function App() {
       const refLabels = referenceImageServiceConfigured ? characters.slice(0, 3).map(character => character.display_name) : [];
 
       let firstImageUrl = "";
+      let prevPartImageUrl = "";
       const newImageUpdates = {};
 
       for (let pIdx = 0; pIdx < partCount; pIdx += 1) {
@@ -1730,22 +1734,31 @@ function App() {
         const beatNote = partCount > 1
           ? `PART ${partLbl} (${pIdx + 1}/${partCount} continuous shot${pIdx === 0 ? " — opening beat" : " — seamless continuation from previous part with distinct natural pose & angle progression"}): ${beats?.partNarrations?.[pIdx] || ""}`
           : "";
-        const sceneDirection = String(scene.visual_prompt).trim().slice(0, 900);
+        const rawVisual = String(scene.visual_prompt).trim();
+        const lockMarker = "CHARACTER APPEARANCE LOCK:";
+        const lockIdx = rawVisual.indexOf(lockMarker);
+        const sceneBody = lockIdx >= 0 ? rawVisual.slice(0, lockIdx).trim() : rawVisual;
+        const preservedLock = lockIdx >= 0 ? rawVisual.slice(lockIdx).trim().slice(0, 700) : "";
+        const sceneDirection = [sceneBody.slice(0, 900), preservedLock].filter(Boolean).join(" ");
         const multiSubjectNote = characters.length >= 2
           ? `TWO DISTINCT SUBJECTS IN FRAME (${characters.map(c => c.display_name).join(" & ")}): Render each listed character clearly separated with their own distinct face, gender, posture, and attire — never merge outfits or omit any figure.`
           : "";
         const identityDirection = continuity
-          ? `CANONICAL CHARACTER IDENTITY — keep face, complexion, hair, costume, crown/no-crown rules, jewellery and sacred attributes strictly unchanged: ${continuity.slice(0, 520)}`
+          ? `CANONICAL CHARACTER IDENTITY — keep face, complexion, hair, costume, crown/no-crown rules, jewellery and sacred attributes strictly unchanged: ${continuity.slice(0, 950)}`
           : "";
         const framingNote = "FULL-BODY HEAD-TO-TOE Sanatan/mythological scene framing, generous headroom and uncropped feet/hands, strictly 2 arms and 5 fingers per hand.";
         const avoidDirection = characterNegatives ? `STRICT COSTUME AVOIDANCE: ${characterNegatives}` : "";
         const prompt = [sceneDirection, beatNote, multiSubjectNote, identityDirection, framingNote, avoidDirection]
           .filter(Boolean)
           .join("\n\n")
-          .slice(0, 2200);
+          .slice(0, 2800);
 
-        const refsForPart = pIdx > 0 && firstImageUrl
-          ? [firstImageUrl, ...baseRefImages].filter(isValidImageDataUrl).slice(0, 4)
+        const chainAnchor = prevPartImageUrl || firstImageUrl;
+        const prevAnchorLabel = pIdx > 0 && splitPlan?.partLabels?.[pIdx - 1]
+          ? `Previous Part ${splitPlan.partLabels[pIdx - 1]}`
+          : `Previous Part ${splitPlan?.partLabels?.[0] || "1A"}`;
+        const refsForPart = pIdx > 0 && chainAnchor
+          ? [chainAnchor, ...baseRefImages].filter(isValidImageDataUrl).slice(0, 4)
           : baseRefImages;
 
         const response = await studioFetch(`${API}/api/projects/${selectedProject.id}/scenes/${scene.scene_number}/image`, {
@@ -1759,7 +1772,7 @@ function App() {
             style_preset: scene.style_preset || defaultSceneStyle,
             model_choice: projectImageModel || "qwen_image",
             reference_images: refsForPart,
-            reference_labels: pIdx > 0 && firstImageUrl ? [`Previous Part ${splitPlan.partLabels[0]}`, ...refLabels].slice(0, 4) : refLabels,
+            reference_labels: pIdx > 0 && chainAnchor ? [prevAnchorLabel, ...refLabels].slice(0, 4) : refLabels,
             reference_weight: 0.78
           })
         });
@@ -1773,6 +1786,7 @@ function App() {
           newImageUpdates[key] = partImageUrl;
           try { await saveSceneImage(selectedProject.id, key, partImageUrl); } catch { /* ignore storage quota */ }
         }
+        prevPartImageUrl = partImageUrl;
         if (partCount > 1) {
           const partKey = `${key}:part:${pIdx}`;
           newImageUpdates[partKey] = partImageUrl;

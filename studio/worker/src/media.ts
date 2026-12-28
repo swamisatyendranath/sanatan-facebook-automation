@@ -1519,10 +1519,10 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
   } else if (choice === "kolors") {
     if (hasAnyRef) {
       if (hasSingleRef && hfReady) addKolors();
-      if (hasSingleRef && hfReady) addQwenEdit();
-      if (hasMultiRef && hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
+      if (hfReady) addQwenEdit();
       addCfFlux2();
       addGeminiSafety();
+      if (hasMultiRef && hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
     } else {
       if (hfReady) addKolors();
       if (hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
@@ -1553,7 +1553,7 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     if (hasAnyRef) {
       addCf();
       addGeminiSafety();
-      if (hasSingleRef) addQwenEdit();
+      if (hfReady) addQwenEdit();
       if (hasMultiRef) addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image"]);
     } else {
       addQwen(["Qwen/Qwen-Image-2512", "Qwen/Qwen-Image", "multimodalart/Qwen-Image-Fast"]);
@@ -1565,7 +1565,7 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     if (hasAnyRef) {
       addCf();
       addGeminiSafety();
-      if (hasSingleRef) addQwenEdit();
+      if (hfReady) addQwenEdit();
       if (hasMultiRef) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
     } else {
       addQwen(DEFAULT_QWEN_IMAGE_SPACES);
@@ -1580,7 +1580,7 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
     if (hasAnyRef) {
       addCf();
       addGeminiSafety();
-      if (hasSingleRef && hfReady) addQwenEdit();
+      if (hfReady) addQwenEdit();
       if (hasMultiRef && hfReady) addQwen(DEFAULT_QWEN_IMAGE_SPACES);
       if (hasMultiRef && hfReady) addHfFlux(["black-forest-labs/FLUX.1-dev"]);
     } else {
@@ -1624,6 +1624,7 @@ async function generateStudioImage(env: Env, body: Record<string, unknown>): Pro
         style_preset: stylePreset,
         seed,
         model_choice: choice,
+        reference_images_dropped: hasAnyRef && !Boolean(res.reference_images_used),
         ...(errors.length ? { primary_error: errors.join(" | ").slice(0, 450) } : {}),
       };
     } catch (err) {

@@ -515,7 +515,7 @@ function buildCharacterLockLine(bible: Record<string, unknown>): string {
     ...traitBits,
   ].filter(Boolean);
 
-  return parts.length ? `${displayName} (${parts.join("; ").slice(0, 420)})` : "";
+  return parts.length ? `${displayName} (${parts.join("; ").slice(0, 600)})` : "";
 }
 
 function matchSceneCharacterBibles(
@@ -574,6 +574,10 @@ function matchSceneCharacterBibles(
         return (cid && explicitIds.includes(cid)) || matchesText(b, combinedText);
       });
 
+  // Respect explicit empty character_ids: [] (e.g. establishing/scenic shots) instead of injecting phantom characters.
+  if (Array.isArray(scene.character_ids) && explicitIds.length === 0 && matchedInVisual.length === 0) {
+    return { matchedIds: [], lockBlock: "" };
+  }
   const activeBibles = matchedAny.length ? matchedAny : characterBibles.slice(0, 2);
   const matchedIds = Array.from(
     new Set(activeBibles.map((b) => String(b.character_id || "").trim()).filter(Boolean)),

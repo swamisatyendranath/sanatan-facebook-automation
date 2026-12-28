@@ -610,6 +610,7 @@ export async function waitGradioCallResult(
 }
 
 const FN_INDEX_CACHE = new Map<string, number>([
+  ["https://kwai-kolors-kolors.hf.space::infer", 2],
   ["https://kwai-kolors-kolors-character-with-flux.hf.space::infer", 0],
   ["https://tongyi-mai-z-image-turbo.hf.space::generate", 0],
   ["https://hugging-apps-qwen-qwen-image-2-1-turbo.hf.space::generate", 5],
