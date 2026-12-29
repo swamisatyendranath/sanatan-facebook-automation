@@ -144,14 +144,115 @@ function isMobileBrowser() {
   return typeof navigator.maxTouchPoints === "number" && navigator.maxTouchPoints > 1 && /Macintosh|Linux/i.test(ua);
 }
 
+const SINGLE_KV_DOWNLOAD_MAX_BYTES = 22 * 1024 * 1024;
+const CHUNKED_DOWNLOAD_MAX_BYTES = 128 * 1024 * 1024;
+const CHUNK_SIZE_BYTES = 8 * 1024 * 1024;
+
+function triggerAnchorDownload(href, safeFileName) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = safeFileName;
+  link.rel = "noopener";
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+async function uploadTempDownloadChunked(blob, safeFileName, cleanApiBase, onProgress) {
+  const mime = blob.type || "application/octet-stream";
+  const initRes = await studioFetch(`${cleanApiBase}/api/media/download-temp/init`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename: safeFileName, mime, total_bytes: blob.size }),
+  });
+  if (!initRes.ok) {
+    const detail = await initRes.text().catch(() => "");
+    throw new Error(`Chunk init failed (HTTP ${initRes.status}) ${detail}`.trim());
+  }
+  const initData = await initRes.json().catch(() => ({}));
+  const token = String(initData?.token || "").trim();
+  const chunkSize = Number(initData?.chunk_size_bytes || CHUNK_SIZE_BYTES);
+  if (!token) throw new Error("Missing token from /api/media/download-temp/init.");
+
+  const chunkSizes = [];
+  const totalChunks = Math.ceil(blob.size / chunkSize);
+  for (let i = 0; i < totalChunks; i += 1) {
+    const start = i * chunkSize;
+    const end = Math.min(blob.size, start + chunkSize);
+    const slice = blob.slice(start, end, mime);
+    onProgress?.(`Uploading 4K export chunk ${i + 1}/${totalChunks} (${Math.round((end / blob.size) * 100)}%)…`);
+    const putRes = await studioFetch(`${cleanApiBase}/api/media/download-temp/chunk/${encodeURIComponent(token)}/${i}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: slice,
+    });
+    if (!putRes.ok) {
+      const detail = await putRes.text().catch(() => "");
+      throw new Error(`Chunk ${i + 1}/${totalChunks} upload failed (HTTP ${putRes.status}) ${detail}`.trim());
+    }
+    chunkSizes.push(slice.size);
+  }
+
+  onProgress?.("Finalizing streamed download link…");
+  const doneRes = await studioFetch(`${cleanApiBase}/api/media/download-temp/complete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, chunk_count: totalChunks, chunk_sizes: chunkSizes }),
+  });
+  if (!doneRes.ok) {
+    const detail = await doneRes.text().catch(() => "");
+    throw new Error(`Chunk complete failed (HTTP ${doneRes.status}) ${detail}`.trim());
+  }
+  const doneData = await doneRes.json().catch(() => ({}));
+  if (!doneData?.download_path) {
+    throw new Error("Missing download_path in /api/media/download-temp/complete response.");
+  }
+  return `${cleanApiBase}${doneData.download_path}`;
+}
+
+export async function saveBlobToGoogleDrive({
+  blob,
+  fileName = "Sanatan4K.mp4",
+  apiBase = STUDIO_API_BASE,
+  sourceStudio = "visuals",
+  assetType = "video",
+  onProgress = null,
+}) {
+  if (!blob) throw new Error("No file data available to upload.");
+  const cleanApiBase = String(apiBase || STUDIO_API_BASE || "").replace(/\/$/, "");
+  if (!cleanApiBase) throw new Error("Backend API URL is not configured.");
+  if (blob.size > 90 * 1024 * 1024) {
+    throw new Error(`File is ${(blob.size / (1024 * 1024)).toFixed(1)} MB — exceeds 90 MB single Drive upload limit. Use Open / Save Video.`);
+  }
+  onProgress?.(`Saving ${(blob.size / (1024 * 1024)).toFixed(1)} MB to Google Drive…`);
+  const form = new FormData();
+  form.append("file", blob, fileName);
+  form.append("file_name", fileName);
+  form.append("source_studio", sourceStudio);
+  form.append("asset_type", assetType);
+  const res = await studioFetch(`${cleanApiBase}/api/drive/upload`, {
+    method: "POST",
+    body: form,
+    signal: createRequestTimeoutSignal(180_000),
+  });
+  const data = await safeParseJson(res);
+  if (!res.ok) {
+    throw new Error(formatApiError(data, `Google Drive upload failed (HTTP ${res.status}).`));
+  }
+  return data?.asset || data;
+}
+
 export async function exportMediaFile({
   dataUrl = "",
   blob = null,
   fileName = "sanatan-media.bin",
   title = "Sanatan Studio Export",
   apiBase = STUDIO_API_BASE,
+  onProgress = null,
+  allowNewTabFallback = true,
 }) {
-  if (!dataUrl && !blob) return;
+  if (!dataUrl && !blob) throw new Error("No media data available to export.");
   const safeFileName = String(fileName || "sanatan-media.bin").replace(/[\\/:*?"<>|]+/g, "_");
   const cleanApiBase = String(apiBase || STUDIO_API_BASE || "").replace(/\/$/, "");
 
@@ -176,57 +277,97 @@ export async function exportMediaFile({
       url: saved.uri,
       dialogTitle: `Save or share ${safeFileName}`,
     });
-    return;
+    return { method: "capacitor-share", fileName: safeFileName };
   }
 
   const resolvedBlob = blob || (await dataUrlToBlob(dataUrl));
   const resolvedMime = (resolvedBlob && resolvedBlob.type) || "application/octet-stream";
 
-  // On Android Chrome & mobile browsers, NEVER use `blob:` / `data:` `<a download>` because
-  // Android DownloadManager ignores `download="..."` and saves generic `download.wav` / `download.bin`.
+  // On Android Chrome & mobile browsers, prefer backend Content-Disposition URLs so DownloadManager keeps the real filename.
+  // Files <= 22 MB use single KV upload; files 22–128 MB (e.g. 4K MP4s) use chunked KV streaming upload!
   if (isMobileBrowser() && resolvedBlob) {
-    let tempErr = null;
-    if (cleanApiBase && resolvedBlob.size <= 44 * 1024 * 1024) {
+    let backendErr = null;
+    if (cleanApiBase) {
       try {
-        const upForm = new FormData();
-        upForm.append("file", resolvedBlob, safeFileName);
-        upForm.append("filename", safeFileName);
-        const prepRes = await studioFetch(`${cleanApiBase}/api/media/download-temp`, {
-          method: "POST",
-          body: upForm,
-        });
-        if (!prepRes.ok) {
-          const detail = await prepRes.text().catch(() => "");
-          throw new Error(`HTTP ${prepRes.status} ${detail}`.trim());
+        if (resolvedBlob.size <= SINGLE_KV_DOWNLOAD_MAX_BYTES) {
+          onProgress?.("Preparing mobile download link…");
+          const upForm = new FormData();
+          upForm.append("file", resolvedBlob, safeFileName);
+          upForm.append("filename", safeFileName);
+          const prepRes = await studioFetch(`${cleanApiBase}/api/media/download-temp`, {
+            method: "POST",
+            body: upForm,
+          });
+          if (!prepRes.ok) {
+            const detail = await prepRes.text().catch(() => "");
+            throw new Error(`HTTP ${prepRes.status} ${detail}`.trim());
+          }
+          const prepData = await prepRes.json().catch(() => ({}));
+          if (!prepData?.download_path) {
+            throw new Error("Missing download_path in /api/media/download-temp response.");
+          }
+          const directUrl = `${cleanApiBase}${prepData.download_path}`;
+          window.location.assign(directUrl);
+          return { method: "backend-temp", url: directUrl, fileName: safeFileName, sizeBytes: resolvedBlob.size };
         }
-        const prepData = await prepRes.json().catch(() => ({}));
-        if (!prepData?.download_path) {
-          throw new Error("Missing download_path in /api/media/download-temp response.");
+        if (resolvedBlob.size <= CHUNKED_DOWNLOAD_MAX_BYTES) {
+          const directUrl = await uploadTempDownloadChunked(resolvedBlob, safeFileName, cleanApiBase, onProgress);
+          window.location.assign(directUrl);
+          return { method: "backend-chunked", url: directUrl, fileName: safeFileName, sizeBytes: resolvedBlob.size };
         }
-        const directDownloadUrl = `${cleanApiBase}${prepData.download_path}`;
-        window.location.assign(directDownloadUrl);
-        return;
+        backendErr = new Error(`File (${(resolvedBlob.size / (1024 * 1024)).toFixed(1)} MB) exceeds 128 MB temporary stream limit.`);
       } catch (err) {
-        tempErr = err;
-        console.error("[exportMediaFile] /api/media/download-temp failed, falling back to navigator.share:", err);
+        backendErr = err;
+        console.error("[exportMediaFile] backend download-temp failed, trying fallbacks:", err);
       }
     }
 
+    // Fallback 1: Native Web Share Sheet (works for many Android MP4 exports)
     try {
       if (typeof File !== "undefined" && typeof navigator.share === "function") {
         const fileObj = new File([resolvedBlob], safeFileName, { type: resolvedMime });
         if (typeof navigator.canShare !== "function" || navigator.canShare({ files: [fileObj] })) {
           await navigator.share({ files: [fileObj], title: safeFileName });
-          return;
+          return { method: "web-share", fileName: safeFileName, sizeBytes: resolvedBlob.size };
         }
       }
     } catch (shareErr) {
-      if (shareErr?.name === "AbortError") return;
-      console.error("[exportMediaFile] navigator.share fallback failed:", shareErr);
-      throw shareErr;
+      if (shareErr?.name === "AbortError") return { method: "aborted", fileName: safeFileName };
+      console.warn("[exportMediaFile] navigator.share fallback unavailable/failed:", shareErr);
     }
 
-    throw tempErr || new Error(`Could not export ${safeFileName} cleanly on this mobile browser. Ensure backend connection is awake or use Save / Share.`);
+    // Fallback 2: Direct <a download> blob URL click
+    const blobHref = URL.createObjectURL(resolvedBlob);
+    try {
+      triggerAnchorDownload(blobHref, safeFileName);
+      if (allowNewTabFallback) {
+        // Keep object URL alive for 2 minutes so Android DownloadManager / new-tab save completes.
+        window.setTimeout(() => URL.revokeObjectURL(blobHref), 120_000);
+      }
+      return {
+        method: "blob-anchor",
+        url: blobHref,
+        fileName: safeFileName,
+        sizeBytes: resolvedBlob.size,
+        warning: backendErr ? formatApiError(backendErr.message || backendErr, "Used direct browser download fallback.") : "",
+      };
+    } catch (anchorErr) {
+      if (allowNewTabFallback) {
+        const tab = window.open(blobHref, "_blank", "noopener");
+        if (tab) {
+          window.setTimeout(() => URL.revokeObjectURL(blobHref), 120_000);
+          return {
+            method: "new-tab",
+            url: blobHref,
+            fileName: safeFileName,
+            sizeBytes: resolvedBlob.size,
+            warning: "Opened video in a new tab — use the browser menu to Save video.",
+          };
+        }
+      }
+      URL.revokeObjectURL(blobHref);
+      throw backendErr || anchorErr || new Error(`Could not export ${safeFileName}. Use Open Video or Save to Drive.`);
+    }
   }
 
   let href = dataUrl;
@@ -235,14 +376,18 @@ export async function exportMediaFile({
     href = URL.createObjectURL(resolvedBlob);
     revoke = true;
   }
-  const link = document.createElement("a");
-  link.href = href;
-  link.download = safeFileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  if (revoke) {
-    window.setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  try {
+    triggerAnchorDownload(href, safeFileName);
+    if (revoke) {
+      window.setTimeout(() => URL.revokeObjectURL(href), 120_000);
+    }
+    return { method: "blob-anchor", url: href, fileName: safeFileName, sizeBytes: resolvedBlob?.size || 0 };
+  } catch (err) {
+    if (allowNewTabFallback && href) {
+      const opened = window.open(href, "_blank", "noopener");
+      if (opened) return { method: "new-tab", url: href, fileName: safeFileName };
+    }
+    throw err;
   }
 }
 

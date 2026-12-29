@@ -12,6 +12,7 @@ import {
   probeVideoMetadata,
   resizeImageDataUrl,
   resolve4kTargetDimensions,
+  saveBlobToGoogleDrive,
   studioFetch,
   submitAndPollAnimationJob,
   submitAndPollSeamless10sAnimationJob,
@@ -19,7 +20,10 @@ import {
 } from "./studioApi.js";
 import {
   AlertCircle,
+  CheckCircle2,
+  CloudUpload,
   Download,
+  ExternalLink,
   Film,
   Image,
   LoaderCircle,
@@ -181,6 +185,10 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   const [upscaleVideoProgress, setUpscaleVideoProgress] = useState(0);
   const [upscaleVideoError, setUpscaleVideoError] = useState("");
   const [upscaleVideoResult, setUpscaleVideoResult] = useState(null);
+  const [upscaleExportBusy, setUpscaleExportBusy] = useState(false);
+  const [upscaleExportStatus, setUpscaleExportStatus] = useState("");
+  const [upscaleExportToast, setUpscaleExportToast] = useState("");
+  const [upscaleExportError, setUpscaleExportError] = useState("");
   const [undoClear, setUndoClear] = useState(null);
   const [canvaStatus, setCanvaStatus] = useState({ configured: true, connected: false, profile_name: "" });
   const [canvaBusy, setCanvaBusy] = useState(false);
@@ -739,25 +747,86 @@ export default function VisualAnimationStudio({ mediaStatus }) {
   }
 
   async function downloadUpscaled4kMp4() {
-    if (!upscaleVideoResult?.videoBlob && !upscaleVideoResult?.videoUrl) return;
+    if ((!upscaleVideoResult?.videoBlob && !upscaleVideoResult?.videoUrl) || upscaleExportBusy) return;
     const fileName = buildDescriptiveFileName({
       prefix: "Sanatan4K",
       title: (upscaleVideoResult.sourceName || motionPrompt || "Video").replace(/\.[^/.]+$/, "").slice(0, 48),
       fallback: `${upscaleVideoResult.width || 2160}x${upscaleVideoResult.height || 3840}`,
       ext: "mp4",
     });
-    if (upscaleVideoResult.videoBlob) {
-      await exportMediaFile({
-        blob: upscaleVideoResult.videoBlob,
+    setUpscaleExportBusy(true);
+    setUpscaleExportError("");
+    setUpscaleExportToast("");
+    setUpscaleExportStatus("Preparing 4K download…");
+    try {
+      let blob = upscaleVideoResult.videoBlob || null;
+      if (!blob && upscaleVideoResult.videoUrl) {
+        const resp = await fetch(upscaleVideoResult.videoUrl);
+        if (!resp.ok) throw new Error(`Could not read rendered 4K video (HTTP ${resp.status}).`);
+        blob = await resp.blob();
+      }
+      if (!blob || blob.size <= 0) throw new Error("Rendered 4K video buffer is empty.");
+      const res = await exportMediaFile({
+        blob,
         fileName,
         title: `Sanatan 4K Ultra HD (${upscaleVideoResult.width}×${upscaleVideoResult.height})`,
         apiBase: API,
+        onProgress: msg => setUpscaleExportStatus(msg),
+        allowNewTabFallback: true,
       });
-      return;
+      if (res?.method === "aborted") {
+        setUpscaleExportStatus("");
+      } else if (res?.warning) {
+        setUpscaleExportToast(res.warning);
+      } else {
+        setUpscaleExportToast(`Download started: ${fileName} (${(blob.size / (1024 * 1024)).toFixed(1)} MB)`);
+      }
+    } catch (err) {
+      setUpscaleExportError(formatApiError(err?.message || err, "4K download failed. Try Open Video or Save to Drive."));
+    } finally {
+      setUpscaleExportBusy(false);
+      setUpscaleExportStatus("");
     }
-    const resp = await fetch(upscaleVideoResult.videoUrl);
-    const blob = await resp.blob();
-    await exportMediaFile({ blob, fileName, title: "Sanatan 4K Ultra HD", apiBase: API });
+  }
+
+  async function saveUpscaled4kToDrive() {
+    if ((!upscaleVideoResult?.videoBlob && !upscaleVideoResult?.videoUrl) || upscaleExportBusy) return;
+    const fileName = buildDescriptiveFileName({
+      prefix: "Sanatan4K",
+      title: (upscaleVideoResult.sourceName || motionPrompt || "Video").replace(/\.[^/.]+$/, "").slice(0, 48),
+      fallback: `${upscaleVideoResult.width || 2160}x${upscaleVideoResult.height || 3840}`,
+      ext: "mp4",
+    });
+    setUpscaleExportBusy(true);
+    setUpscaleExportError("");
+    setUpscaleExportToast("");
+    setUpscaleExportStatus("Uploading 4K MP4 to Google Drive…");
+    try {
+      let blob = upscaleVideoResult.videoBlob || null;
+      if (!blob && upscaleVideoResult.videoUrl) {
+        const resp = await fetch(upscaleVideoResult.videoUrl);
+        if (!resp.ok) throw new Error(`Could not read rendered 4K video (HTTP ${resp.status}).`);
+        blob = await resp.blob();
+      }
+      const asset = await saveBlobToGoogleDrive({
+        blob,
+        fileName,
+        apiBase: API,
+        sourceStudio: "visuals",
+        assetType: "video",
+        onProgress: msg => setUpscaleExportStatus(msg),
+      });
+      setUpscaleExportToast(
+        asset?.web_view_link
+          ? `Saved to Google Drive: ${fileName}`
+          : `Saved to Google Drive (${(blob.size / (1024 * 1024)).toFixed(1)} MB)`,
+      );
+    } catch (err) {
+      setUpscaleExportError(formatApiError(err?.message || err, "Google Drive upload failed."));
+    } finally {
+      setUpscaleExportBusy(false);
+      setUpscaleExportStatus("");
+    }
   }
 
   function clearUpscaled4kResult() {
@@ -770,6 +839,9 @@ export default function VisualAnimationStudio({ mediaStatus }) {
     setUpscaleVideoError("");
     setUpscaleVideoStatus("");
     setUpscaleVideoProgress(0);
+    setUpscaleExportError("");
+    setUpscaleExportToast("");
+    setUpscaleExportStatus("");
   }
 
   async function removeGalleryItem(id) {
@@ -1627,20 +1699,50 @@ export default function VisualAnimationStudio({ mediaStatus }) {
 
               {upscaleVideoResult?.videoUrl && (
                 <div className="scene-ai-video vs-4k-result">
-                  <video controls controlsList="nodownload" playsInline loop preload="metadata" src={upscaleVideoResult.videoUrl} />
+                  <video controls playsInline loop preload="metadata" src={upscaleVideoResult.videoUrl} />
                   <div className="scene-card-top">
                     <span>
-                      <strong>{upscaleVideoResult.resolutionLabel || "4K UHD"}</strong> · {upscaleVideoResult.width}×{upscaleVideoResult.height} ({upscaleVideoResult.aspectRatio}) · {upscaleVideoResult.provider}
+                      <strong>{upscaleVideoResult.resolutionLabel || "4K UHD"}</strong> · {upscaleVideoResult.width}×{upscaleVideoResult.height} ({upscaleVideoResult.aspectRatio})
+                      {upscaleVideoResult.videoBlob?.size ? ` · ${(upscaleVideoResult.videoBlob.size / (1024 * 1024)).toFixed(1)} MB` : ""}
+                      {upscaleVideoResult.provider ? ` · ${upscaleVideoResult.provider}` : ""}
                     </span>
                     <div className="song-label-actions">
-                      <button type="button" className="text-copy-btn" onClick={downloadUpscaled4kMp4}>
-                        <Download size={13} /> Download 4K MP4
+                      <button type="button" className="text-copy-btn" onClick={downloadUpscaled4kMp4} disabled={upscaleExportBusy}>
+                        {upscaleExportBusy ? <LoaderCircle className="spin" size={13} /> : <Download size={13} />}
+                        {upscaleExportBusy ? "Exporting…" : "Download 4K MP4"}
+                      </button>
+                      <a
+                        className="text-copy-btn"
+                        href={upscaleVideoResult.videoUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open video in a new tab to play or save directly"
+                      >
+                        <ExternalLink size={13} /> Open
+                      </a>
+                      <button type="button" className="text-copy-btn" onClick={saveUpscaled4kToDrive} disabled={upscaleExportBusy} title="Back up 4K MP4 to connected Google Drive">
+                        <CloudUpload size={13} /> Save to Drive
                       </button>
                       <button type="button" className="song-clear-btn" onClick={clearUpscaled4kResult} title="Clear 4K preview">
                         <X size={13} /> Clear
                       </button>
                     </div>
                   </div>
+                  {upscaleExportStatus && (
+                    <small style={{ display: "block", marginTop: "6px" }}>{upscaleExportStatus}</small>
+                  )}
+                  {upscaleExportToast && (
+                    <div className="notice" style={{ marginTop: "6px", borderColor: "rgba(34,197,94,0.45)" }}>
+                      <CheckCircle2 size={15} />
+                      <span>{upscaleExportToast}</span>
+                    </div>
+                  )}
+                  {upscaleExportError && (
+                    <div className="notice" style={{ marginTop: "6px" }}>
+                      <AlertCircle size={15} />
+                      <span>{upscaleExportError}</span>
+                    </div>
+                  )}
                   {upscaleVideoResult.fallbackUsed && upscaleVideoResult.fallbackReason && (
                     <small>Cloud fallback notice: {upscaleVideoResult.fallbackReason}</small>
                   )}

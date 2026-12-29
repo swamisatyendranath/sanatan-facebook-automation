@@ -3258,6 +3258,87 @@ export async function handleMediaRoutes(
     });
   }
 
+  const DL_CHUNK_SIZE_BYTES = 8 * 1024 * 1024;
+  const DL_CHUNK_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+  const DL_TEMP_TTL_SECONDS = 300;
+
+  if (path === "/api/media/download-temp/init" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const rawName = String(body.filename || "sanatan-media.mp4");
+    const cleanName = rawName.split(/[\\/]/).pop()?.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 180) || "sanatan-media.mp4";
+    const mime = String(body.mime || "application/octet-stream").trim() || "application/octet-stream";
+    const totalBytes = Math.max(0, Number(body.total_bytes || 0));
+    if (totalBytes <= 0 || totalBytes > DL_CHUNK_MAX_TOTAL_BYTES) {
+      throw new HttpError(413, `Chunked export supports files up to ${DL_CHUNK_MAX_TOTAL_BYTES / (1024 * 1024)} MB.`);
+    }
+    const token = crypto.randomUUID().replace(/-/g, "");
+    const meta = {
+      filename: cleanName,
+      mime,
+      total_bytes: totalBytes,
+      chunk_count: 0,
+      chunk_sizes: [] as number[],
+      ready: false,
+      created_at: Date.now(),
+    };
+    await env.STUDIO_KV.put(`dlmeta:${token}`, JSON.stringify(meta), { expirationTtl: DL_TEMP_TTL_SECONDS });
+    return jsonResponse({ token, chunk_size_bytes: DL_CHUNK_SIZE_BYTES, filename: cleanName, total_bytes: totalBytes }, 200, request, env);
+  }
+
+  const dlChunkMatch = path.match(/^\/api\/media\/download-temp\/chunk\/([^/]+)\/(\d+)$/);
+  if (dlChunkMatch && method === "PUT") {
+    const token = decodeURIComponent(dlChunkMatch[1] || "").trim();
+    const index = Number(dlChunkMatch[2]);
+    if (!token || !Number.isInteger(index) || index < 0 || index > 64) {
+      throw new HttpError(400, "Invalid chunk upload target.");
+    }
+    const rawMeta = await env.STUDIO_KV.get(`dlmeta:${token}`, "text");
+    if (!rawMeta) throw new HttpError(404, "Chunked upload session expired. Tap Download again.");
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.byteLength <= 0 || bytes.byteLength > 24 * 1024 * 1024) {
+      throw new HttpError(413, "Chunk size out of allowed bounds (max 24 MB per chunk).");
+    }
+    await env.STUDIO_KV.put(`dlchunk:${token}:${index}`, bytes, { expirationTtl: DL_TEMP_TTL_SECONDS });
+    return jsonResponse({ ok: true, token, index, size_bytes: bytes.byteLength }, 200, request, env);
+  }
+
+  if (path === "/api/media/download-temp/complete" && method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const token = String(body.token || "").trim();
+    const chunkSizes = Array.isArray(body.chunk_sizes) ? body.chunk_sizes.map((n) => Math.max(0, Number(n) || 0)) : [];
+    const chunkCount = Number(body.chunk_count || chunkSizes.length || 0);
+    if (!token || chunkCount <= 0 || chunkCount > 64) {
+      throw new HttpError(400, "Invalid chunked upload completion payload.");
+    }
+    const rawMeta = await env.STUDIO_KV.get(`dlmeta:${token}`, "text");
+    if (!rawMeta) throw new HttpError(404, "Chunked upload session expired.");
+    const meta = JSON.parse(rawMeta) as {
+      filename: string;
+      mime: string;
+      total_bytes: number;
+      chunk_count: number;
+      chunk_sizes: number[];
+      ready: boolean;
+    };
+    meta.chunk_count = chunkCount;
+    meta.chunk_sizes = chunkSizes;
+    const sumBytes = chunkSizes.reduce((a, b) => a + b, 0);
+    if (sumBytes > 0) meta.total_bytes = sumBytes;
+    meta.ready = true;
+    await env.STUDIO_KV.put(`dlmeta:${token}`, JSON.stringify(meta), { expirationTtl: DL_TEMP_TTL_SECONDS });
+    return jsonResponse(
+      {
+        download_path: `/api/media/download-temp/${encodeURIComponent(token)}/${encodeURIComponent(meta.filename)}`,
+        filename: meta.filename,
+        size_bytes: meta.total_bytes,
+        chunked: true,
+      },
+      200,
+      request,
+      env,
+    );
+  }
+
   if (path === "/api/media/download-temp" && method === "POST") {
     const form = await request.formData();
     const fileEntry = form.get("file");
@@ -3267,11 +3348,11 @@ export async function handleMediaRoutes(
     const cleanName = rawName.split(/[\\/]/).pop()?.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 180) || "sanatan-media.bin";
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (bytes.byteLength > 24 * 1024 * 1024) {
-      throw new HttpError(413, "Export file exceeds 24 MB Cloudflare KV temporary download limit.");
+      throw new HttpError(413, "Export file exceeds 24 MB single-request KV limit. Use chunked /api/media/download-temp/init.");
     }
     const token = crypto.randomUUID().replace(/-/g, "");
     const meta = { filename: cleanName, mime: file.type || "application/octet-stream" };
-    await env.STUDIO_KV.put(`dl:${token}`, bytes, { expirationTtl: 180, metadata: meta });
+    await env.STUDIO_KV.put(`dl:${token}`, bytes, { expirationTtl: DL_TEMP_TTL_SECONDS, metadata: meta });
     return jsonResponse(
       {
         download_path: `/api/media/download-temp/${encodeURIComponent(token)}/${encodeURIComponent(cleanName)}`,
@@ -3288,11 +3369,56 @@ export async function handleMediaRoutes(
     const token = decodeURIComponent(dlGetMatch[1] || "").trim();
     const fnameParam = dlGetMatch[2] ? decodeURIComponent(dlGetMatch[2]) : "";
     if (!token) throw new HttpError(400, "Missing download token.");
+
+    // Check chunked large-file manifest first (used for >24 MB 4K MP4 exports)
+    const rawChunkMeta = await env.STUDIO_KV.get(`dlmeta:${token}`, "text");
+    if (rawChunkMeta) {
+      const meta = JSON.parse(rawChunkMeta) as {
+        filename?: string;
+        mime?: string;
+        total_bytes?: number;
+        chunk_count?: number;
+        ready?: boolean;
+      };
+      if (!meta.ready || !meta.chunk_count) {
+        throw new HttpError(404, "Chunked download is not ready or expired. Tap Download again.");
+      }
+      const targetName = fnameParam || meta.filename || "sanatan-media.mp4";
+      const totalChunks = meta.chunk_count;
+      const kv = env.STUDIO_KV;
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          try {
+            for (let i = 0; i < totalChunks; i += 1) {
+              const part = await kv.get(`dlchunk:${token}:${i}`, "arrayBuffer");
+              if (!part) {
+                throw new Error(`Missing chunk ${i + 1}/${totalChunks}`);
+              }
+              controller.enqueue(new Uint8Array(part));
+            }
+            controller.close();
+          } catch (err) {
+            controller.error(err);
+          }
+        },
+      });
+      const headers: Record<string, string> = {
+        ...corsHeaders(request, env),
+        "Content-Type": meta.mime || "video/mp4",
+        "Content-Disposition": contentDispositionHeader(targetName, false),
+        "Cache-Control": "no-store",
+      };
+      if (meta.total_bytes && meta.total_bytes > 0) {
+        headers["Content-Length"] = String(meta.total_bytes);
+      }
+      return new Response(stream, { status: 200, headers });
+    }
+
     const res = await env.STUDIO_KV.getWithMetadata<{ filename?: string; mime?: string }>(`dl:${token}`, "arrayBuffer");
     if (!res.value) {
       throw new HttpError(404, "Temporary download link expired. Tap Download again.");
     }
-    await env.STUDIO_KV.delete(`dl:${token}`);
+    // Leave dl:<token> to expire via TTL (300s) so mobile DownloadManager retries/HEAD requests succeed.
     const targetName = fnameParam || res.metadata?.filename || "sanatan-media.bin";
     return new Response(res.value, {
       status: 200,
@@ -3300,6 +3426,7 @@ export async function handleMediaRoutes(
         ...corsHeaders(request, env),
         "Content-Type": res.metadata?.mime || "application/octet-stream",
         "Content-Disposition": contentDispositionHeader(targetName, false),
+        "Content-Length": String(res.value.byteLength),
         "Cache-Control": "no-store",
       },
     });
