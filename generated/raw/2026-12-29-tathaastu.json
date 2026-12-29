@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-28",
+  "date": "2026-12-29",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Monday",
-    "name_hi": "सोमवार",
-    "name_sa": "Somavāra",
-    "name": "Monday",
-    "name_local": "सोमवार"
+    "name_en": "Tuesday",
+    "name_hi": "मंगलवार",
+    "name_sa": "Maṅgalavāra",
+    "name": "Tuesday",
+    "name_local": "मंगलवार"
   },
   "tithi": {
-    "number": 5,
-    "name": "Panchami",
+    "number": 6,
+    "name": "Shashthi",
     "paksha": "Krishna",
-    "full_name": "Krishna Panchami",
+    "full_name": "Krishna Shashthi",
     "period": {
-      "start": "2026-12-27 17:13",
-      "end": "2026-12-28 14:58"
+      "start": "2026-12-28 14:58",
+      "end": "2026-12-29 13:25"
     },
-    "name_local": "पंचमी",
+    "name_local": "षष्ठी",
     "paksha_local": "कृष्ण",
-    "full_name_local": "कृष्ण पंचमी"
+    "full_name_local": "कृष्ण षष्ठी"
   },
   "nakshatra": {
-    "number": 10,
-    "name": "Magha",
-    "deity": "Pitris",
-    "full_name": "Magha",
+    "number": 11,
+    "name": "Purva Phalguni",
+    "deity": "Bhaga",
+    "full_name": "Purva Phalguni",
     "period": {
-      "start": "2026-12-27 18:04",
-      "end": "2026-12-28 16:33"
+      "start": "2026-12-28 16:33",
+      "end": "2026-12-29 15:43"
     },
-    "name_local": "मघा",
-    "deity_local": "पितर",
-    "full_name_local": "माघ"
+    "name_local": "पूर्व फाल्गुनी",
+    "deity_local": "भग",
+    "full_name_local": "पूर्व फाल्गुनी"
   },
   "yoga": {
-    "number": 2,
-    "name": "Priti",
-    "full_name": "Priti",
+    "number": 3,
+    "name": "Ayushman",
+    "full_name": "Ayushman",
     "period": {
-      "start": "2026-12-27 20:53",
-      "end": "2026-12-28 17:55"
+      "start": "2026-12-28 17:55",
+      "end": "2026-12-29 15:30"
     },
-    "name_local": "प्रीति",
-    "full_name_local": "प्रीति"
+    "name_local": "आयुष्मान",
+    "full_name_local": "आयुष्मान"
   },
   "karana": {
-    "number": 40,
-    "type_num": 4,
-    "name": "Taitila",
-    "full_name": "Taitila",
+    "number": 42,
+    "type_num": 6,
+    "name": "Vanija",
+    "full_name": "Vanija",
     "auspicious": true,
     "period": {
-      "start": "2026-12-28 04:01",
-      "end": "2026-12-28 14:58"
+      "start": "2026-12-29 02:06",
+      "end": "2026-12-29 13:25"
     },
-    "name_local": "तैतिल",
-    "full_name_local": "तैतिल"
+    "name_local": "वणिज",
+    "full_name_local": "वणिज"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -83,7 +83,7 @@
       "kali_yuga": 5127,
       "gujarati_samvat": 2083
     },
-    "samvatsara": "Vikruti",
+    "samvatsara": "Parabhava",
     "ayana": "Dakshinayana",
     "ritu": "Hemanta",
     "amanta_month_key": "Margashirsha",
@@ -93,9 +93,9 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Dhanu",
     "saura_maasa_num": 9,
-    "sun_longitude_sidereal": 252.28,
-    "samvatsara_key": "Vikruti",
-    "samvatsara_num": 24,
+    "sun_longitude_sidereal": 253.3,
+    "samvatsara_key": "Parabhava",
+    "samvatsara_num": 40,
     "ritu_key": "Hemanta",
     "ritu_num": 5,
     "vikrama_samvat": 2083,
@@ -106,15 +106,15 @@
     "amanta_local": "मार्गशीर्ष",
     "purnimanta_local": "पौष",
     "saura_maasa_local": "धनु",
-    "samvatsara_local": "विकृति",
+    "samvatsara_local": "पराभव",
     "ritu_local": "हेमंत",
     "ayana_local": "दक्षिणायन",
     "amanta_month_local": "मार्गशीर्ष",
     "purnimanta_month_local": "पौष"
   },
   "moon_phase": {
-    "phase_index": 20,
-    "illumination": 76.2
+    "phase_index": 21,
+    "illumination": 66.1
   },
   "special_day_flags": {
     "is_ekadashi": false,
@@ -127,20 +127,20 @@
   },
   "next_transitions": {
     "tithi": {
-      "current": "Panchami",
-      "next": "Shashthi",
-      "transition_at": "2026-12-28 14:58",
+      "current": "Shashthi",
+      "next": "Saptami",
+      "transition_at": "2026-12-29 13:25",
       "source": "Astronomical",
-      "current_local": "पंचमी",
-      "next_local": "षष्ठी"
+      "current_local": "षष्ठी",
+      "next_local": "सप्तमी"
     },
     "nakshatra": {
-      "current": "Magha",
-      "next": "Purva Phalguni",
-      "transition_at": "2026-12-28 16:33",
+      "current": "Purva Phalguni",
+      "next": "Uttara Phalguni",
+      "transition_at": "2026-12-29 15:43",
       "source": "Astronomical",
-      "current_local": "माघ",
-      "next_local": "पूर्व फाल्गुनी"
+      "current_local": "पूर्व फाल्गुनी",
+      "next_local": "उत्तर फाल्गुनी"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",

@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-29",
+  "engine": "swisseph",
+  "mismatches": [
+    "nakshatra: API='पूर्व फाल्गुनी' engine='पूर्वाफाल्गुनी'"
+  ],
+  "display": {
+    "date_line": "मंगलवार, 29 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "पौष कृष्ण पक्ष",
+    "tithi": "षष्ठी",
+    "tithi_sub": "दोपहर 01:25 तक\nतत्पश्चात सप्तमी",
+    "nakshatra": "पूर्वाफाल्गुनी",
+    "nakshatra_sub": "दोपहर 03:43 तक\nतत्पश्चात उत्तराफाल्गुनी",
+    "yoga": "आयुष्मान",
+    "yoga_sub": "दोपहर 03:30 तक\nतत्पश्चात सौभाग्य",
+    "karana": "वणिज",
+    "karana_sub": "दोपहर 01:25 तक\nतत्पश्चात विष्टि (भद्रा)",
+    "moon_rashi": "सिंह",
+    "sunrise": "07:12 AM",
+    "sunset": "05:33 PM",
+    "moonrise": "11:28 PM",
+    "moonset": "11:08 AM",
+    "rahukaal": [
+      "02:58 PM",
+      "04:15 PM"
+    ],
+    "yamaganda": [
+      "09:47 AM",
+      "11:05 AM"
+    ],
+    "gulika": [
+      "12:23 PM",
+      "01:40 PM"
+    ],
+    "abhijit": [
+      "12:02 PM",
+      "12:43 PM"
+    ],
+    "abhijit_note": "",
+    "special": "षष्ठी तिथि श्री कार्तिकेय स्वामी की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.6814821197400152,
+    "waxing": false,
+    "_backend": "swisseph"
+  }
+}
