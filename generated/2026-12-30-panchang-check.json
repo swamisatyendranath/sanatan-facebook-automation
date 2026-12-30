@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-30",
+  "engine": "swisseph",
+  "mismatches": [
+    "nakshatra: API='उत्तर फाल्गुनी' engine='उत्तराफाल्गुनी'"
+  ],
+  "display": {
+    "date_line": "बुधवार, 30 दिसम्बर 2026",
+    "samvat": "2083",
+    "masa_paksha": "पौष कृष्ण पक्ष",
+    "tithi": "सप्तमी",
+    "tithi_sub": "दोपहर 12:36 तक\nतत्पश्चात अष्टमी",
+    "nakshatra": "उत्तराफाल्गुनी",
+    "nakshatra_sub": "दोपहर 03:37 तक\nतत्पश्चात हस्त",
+    "yoga": "सौभाग्य",
+    "yoga_sub": "दोपहर 01:41 तक\nतत्पश्चात शोभन",
+    "karana": "बव",
+    "karana_sub": "दोपहर 12:36 तक\nतत्पश्चात बालव",
+    "moon_rashi": "कन्या",
+    "sunrise": "07:12 AM",
+    "sunset": "05:34 PM",
+    "moonrise": "आज नहीं",
+    "moonset": "11:39 AM",
+    "rahukaal": [
+      "12:23 PM",
+      "01:41 PM"
+    ],
+    "yamaganda": [
+      "08:30 AM",
+      "09:48 AM"
+    ],
+    "gulika": [
+      "11:05 AM",
+      "12:23 PM"
+    ],
+    "abhijit": [
+      "12:02 PM",
+      "12:44 PM"
+    ],
+    "abhijit_note": "wednesday",
+    "special": "सप्तमी तिथि श्री सूर्य देव की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.5761413039876452,
+    "waxing": false,
+    "_backend": "swisseph"
+  }
+}

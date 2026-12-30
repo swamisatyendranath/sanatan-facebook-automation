@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-29",
+  "date": "2026-12-30",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Tuesday",
-    "name_hi": "मंगलवार",
-    "name_sa": "Maṅgalavāra",
-    "name": "Tuesday",
-    "name_local": "मंगलवार"
+    "name_en": "Wednesday",
+    "name_hi": "बुधवार",
+    "name_sa": "Budhavāra",
+    "name": "Wednesday",
+    "name_local": "बुधवार"
   },
   "tithi": {
-    "number": 6,
-    "name": "Shashthi",
+    "number": 7,
+    "name": "Saptami",
     "paksha": "Krishna",
-    "full_name": "Krishna Shashthi",
+    "full_name": "Krishna Saptami",
     "period": {
-      "start": "2026-12-28 14:58",
-      "end": "2026-12-29 13:25"
+      "start": "2026-12-29 13:25",
+      "end": "2026-12-30 12:36"
     },
-    "name_local": "षष्ठी",
+    "name_local": "सप्तमी",
     "paksha_local": "कृष्ण",
-    "full_name_local": "कृष्ण षष्ठी"
+    "full_name_local": "कृष्ण सप्तमी"
   },
   "nakshatra": {
-    "number": 11,
-    "name": "Purva Phalguni",
-    "deity": "Bhaga",
-    "full_name": "Purva Phalguni",
+    "number": 12,
+    "name": "Uttara Phalguni",
+    "deity": "Aryaman",
+    "full_name": "Uttara Phalguni",
     "period": {
-      "start": "2026-12-28 16:33",
-      "end": "2026-12-29 15:43"
+      "start": "2026-12-29 15:43",
+      "end": "2026-12-30 15:37"
     },
-    "name_local": "पूर्व फाल्गुनी",
-    "deity_local": "भग",
-    "full_name_local": "पूर्व फाल्गुनी"
+    "name_local": "उत्तर फाल्गुनी",
+    "deity_local": "अर्यमा",
+    "full_name_local": "उत्तर फाल्गुनी"
   },
   "yoga": {
-    "number": 3,
-    "name": "Ayushman",
-    "full_name": "Ayushman",
+    "number": 4,
+    "name": "Saubhagya",
+    "full_name": "Saubhagya",
     "period": {
-      "start": "2026-12-28 17:55",
-      "end": "2026-12-29 15:30"
+      "start": "2026-12-29 15:30",
+      "end": "2026-12-30 13:41"
     },
-    "name_local": "आयुष्मान",
-    "full_name_local": "आयुष्मान"
+    "name_local": "सौभाग्य",
+    "full_name_local": "सौभाग्य"
   },
   "karana": {
-    "number": 42,
-    "type_num": 6,
-    "name": "Vanija",
-    "full_name": "Vanija",
+    "number": 44,
+    "type_num": 1,
+    "name": "Bava",
+    "full_name": "Bava",
     "auspicious": true,
     "period": {
-      "start": "2026-12-29 02:06",
-      "end": "2026-12-29 13:25"
+      "start": "2026-12-30 00:55",
+      "end": "2026-12-30 12:36"
     },
-    "name_local": "वणिज",
-    "full_name_local": "वणिज"
+    "name_local": "बव",
+    "full_name_local": "बव"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -93,7 +93,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Dhanu",
     "saura_maasa_num": 9,
-    "sun_longitude_sidereal": 253.3,
+    "sun_longitude_sidereal": 254.32,
     "samvatsara_key": "Parabhava",
     "samvatsara_num": 40,
     "ritu_key": "Hemanta",
@@ -113,8 +113,8 @@
     "purnimanta_month_local": "पौष"
   },
   "moon_phase": {
-    "phase_index": 21,
-    "illumination": 66.1
+    "phase_index": 22,
+    "illumination": 55.5
   },
   "special_day_flags": {
     "is_ekadashi": false,
@@ -127,20 +127,20 @@
   },
   "next_transitions": {
     "tithi": {
-      "current": "Shashthi",
-      "next": "Saptami",
-      "transition_at": "2026-12-29 13:25",
+      "current": "Saptami",
+      "next": "Ashtami",
+      "transition_at": "2026-12-30 12:36",
       "source": "Astronomical",
-      "current_local": "षष्ठी",
-      "next_local": "सप्तमी"
+      "current_local": "सप्तमी",
+      "next_local": "अष्टमी"
     },
     "nakshatra": {
-      "current": "Purva Phalguni",
-      "next": "Uttara Phalguni",
-      "transition_at": "2026-12-29 15:43",
+      "current": "Uttara Phalguni",
+      "next": "Hasta",
+      "transition_at": "2026-12-30 15:37",
       "source": "Astronomical",
-      "current_local": "पूर्व फाल्गुनी",
-      "next_local": "उत्तर फाल्गुनी"
+      "current_local": "उत्तर फाल्गुनी",
+      "next_local": "हस्त"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",
