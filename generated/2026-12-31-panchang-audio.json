@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-31",
+  "slot": "panchang",
+  "title": "सनातन का रहस्य - 31 दिसंबर 2026 पंचांग",
+  "model": "gemini-2.5-flash-preview-tts",
+  "voice": "Charon",
+  "audio": "generated/2026-12-31-panchang-voice.wav",
+  "duration_seconds": 63.73
+}

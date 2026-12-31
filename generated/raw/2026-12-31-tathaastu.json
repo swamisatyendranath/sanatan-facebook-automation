@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-30",
+  "date": "2026-12-31",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Wednesday",
-    "name_hi": "बुधवार",
-    "name_sa": "Budhavāra",
-    "name": "Wednesday",
-    "name_local": "बुधवार"
+    "name_en": "Thursday",
+    "name_hi": "गुरुवार",
+    "name_sa": "Guruvāra",
+    "name": "Thursday",
+    "name_local": "गुरुवार"
   },
   "tithi": {
-    "number": 7,
-    "name": "Saptami",
+    "number": 8,
+    "name": "Ashtami",
     "paksha": "Krishna",
-    "full_name": "Krishna Saptami",
+    "full_name": "Krishna Ashtami",
     "period": {
-      "start": "2026-12-29 13:25",
-      "end": "2026-12-30 12:36"
+      "start": "2026-12-30 12:36",
+      "end": "2026-12-31 12:32"
     },
-    "name_local": "सप्तमी",
+    "name_local": "अष्टमी",
     "paksha_local": "कृष्ण",
-    "full_name_local": "कृष्ण सप्तमी"
+    "full_name_local": "कृष्ण अष्टमी"
   },
   "nakshatra": {
-    "number": 12,
-    "name": "Uttara Phalguni",
-    "deity": "Aryaman",
-    "full_name": "Uttara Phalguni",
+    "number": 13,
+    "name": "Hasta",
+    "deity": "Savitar",
+    "full_name": "Hasta",
     "period": {
-      "start": "2026-12-29 15:43",
-      "end": "2026-12-30 15:37"
+      "start": "2026-12-30 15:37",
+      "end": "2026-12-31 16:13"
     },
-    "name_local": "उत्तर फाल्गुनी",
-    "deity_local": "अर्यमा",
-    "full_name_local": "उत्तर फाल्गुनी"
+    "name_local": "हस्त",
+    "deity_local": "सविता",
+    "full_name_local": "हस्त"
   },
   "yoga": {
-    "number": 4,
-    "name": "Saubhagya",
-    "full_name": "Saubhagya",
+    "number": 5,
+    "name": "Shobhana",
+    "full_name": "Shobhana",
     "period": {
-      "start": "2026-12-29 15:30",
-      "end": "2026-12-30 13:41"
+      "start": "2026-12-30 13:41",
+      "end": "2026-12-31 12:26"
     },
-    "name_local": "सौभाग्य",
-    "full_name_local": "सौभाग्य"
+    "name_local": "शोभन",
+    "full_name_local": "शोभन"
   },
   "karana": {
-    "number": 44,
-    "type_num": 1,
-    "name": "Bava",
-    "full_name": "Bava",
+    "number": 46,
+    "type_num": 3,
+    "name": "Kaulava",
+    "full_name": "Kaulava",
     "auspicious": true,
     "period": {
-      "start": "2026-12-30 00:55",
-      "end": "2026-12-30 12:36"
+      "start": "2026-12-31 00:29",
+      "end": "2026-12-31 12:32"
     },
-    "name_local": "बव",
-    "full_name_local": "बव"
+    "name_local": "कौलव",
+    "full_name_local": "कौलव"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -93,7 +93,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Dhanu",
     "saura_maasa_num": 9,
-    "sun_longitude_sidereal": 254.32,
+    "sun_longitude_sidereal": 255.34,
     "samvatsara_key": "Parabhava",
     "samvatsara_num": 40,
     "ritu_key": "Hemanta",
@@ -113,8 +113,8 @@
     "purnimanta_month_local": "पौष"
   },
   "moon_phase": {
-    "phase_index": 22,
-    "illumination": 55.5
+    "phase_index": 23,
+    "illumination": 45.0
   },
   "special_day_flags": {
     "is_ekadashi": false,
@@ -127,20 +127,20 @@
   },
   "next_transitions": {
     "tithi": {
-      "current": "Saptami",
-      "next": "Ashtami",
-      "transition_at": "2026-12-30 12:36",
+      "current": "Ashtami",
+      "next": "Navami",
+      "transition_at": "2026-12-31 12:32",
       "source": "Astronomical",
-      "current_local": "सप्तमी",
-      "next_local": "अष्टमी"
+      "current_local": "अष्टमी",
+      "next_local": "नवमी"
     },
     "nakshatra": {
-      "current": "Uttara Phalguni",
-      "next": "Hasta",
-      "transition_at": "2026-12-30 15:37",
+      "current": "Hasta",
+      "next": "Chitra",
+      "transition_at": "2026-12-31 16:13",
       "source": "Astronomical",
-      "current_local": "उत्तर फाल्गुनी",
-      "next_local": "हस्त"
+      "current_local": "हस्त",
+      "next_local": "चित्रा"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",
