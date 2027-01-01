@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-31",
+  "date": "2027-01-01",
   "location": {
     "lat": 28.6139,
     "lon": 77.209,
@@ -17,61 +17,61 @@
     }
   },
   "vara": {
-    "name_en": "Thursday",
-    "name_hi": "गुरुवार",
-    "name_sa": "Guruvāra",
-    "name": "Thursday",
-    "name_local": "गुरुवार"
+    "name_en": "Friday",
+    "name_hi": "शुक्रवार",
+    "name_sa": "Śukravāra",
+    "name": "Friday",
+    "name_local": "शुक्रवार"
   },
   "tithi": {
-    "number": 8,
-    "name": "Ashtami",
+    "number": 9,
+    "name": "Navami",
     "paksha": "Krishna",
-    "full_name": "Krishna Ashtami",
+    "full_name": "Krishna Navami",
     "period": {
-      "start": "2026-12-30 12:36",
-      "end": "2026-12-31 12:32"
+      "start": "2026-12-31 12:32",
+      "end": "2027-01-01 13:10"
     },
-    "name_local": "अष्टमी",
+    "name_local": "नवमी",
     "paksha_local": "कृष्ण",
-    "full_name_local": "कृष्ण अष्टमी"
+    "full_name_local": "कृष्ण नवमी"
   },
   "nakshatra": {
-    "number": 13,
-    "name": "Hasta",
-    "deity": "Savitar",
-    "full_name": "Hasta",
+    "number": 14,
+    "name": "Chitra",
+    "deity": "Tvashtar",
+    "full_name": "Chitra",
     "period": {
-      "start": "2026-12-30 15:37",
-      "end": "2026-12-31 16:13"
+      "start": "2026-12-31 16:13",
+      "end": "2027-01-01 17:29"
     },
-    "name_local": "हस्त",
-    "deity_local": "सविता",
-    "full_name_local": "हस्त"
+    "name_local": "चित्रा",
+    "deity_local": "त्वष्टा",
+    "full_name_local": "चित्रा"
   },
   "yoga": {
-    "number": 5,
-    "name": "Shobhana",
-    "full_name": "Shobhana",
+    "number": 6,
+    "name": "Atiganda",
+    "full_name": "Atiganda",
     "period": {
-      "start": "2026-12-30 13:41",
-      "end": "2026-12-31 12:26"
+      "start": "2026-12-31 12:26",
+      "end": "2027-01-01 11:43"
     },
-    "name_local": "शोभन",
-    "full_name_local": "शोभन"
+    "name_local": "अतिगण्ड",
+    "full_name_local": "अतिगण्ड"
   },
   "karana": {
-    "number": 46,
-    "type_num": 3,
-    "name": "Kaulava",
-    "full_name": "Kaulava",
+    "number": 48,
+    "type_num": 5,
+    "name": "Garaja",
+    "full_name": "Garaja",
     "auspicious": true,
     "period": {
-      "start": "2026-12-31 00:29",
-      "end": "2026-12-31 12:32"
+      "start": "2027-01-01 00:46",
+      "end": "2027-01-01 13:10"
     },
-    "name_local": "कौलव",
-    "full_name_local": "कौलव"
+    "name_local": "गरज",
+    "full_name_local": "गरज"
   },
   "hindu_calendar": {
     "amanta": "Margashirsha",
@@ -93,7 +93,7 @@
     "is_adhika_maas": 0,
     "saura_maasa_key": "Dhanu",
     "saura_maasa_num": 9,
-    "sun_longitude_sidereal": 255.34,
+    "sun_longitude_sidereal": 256.36,
     "samvatsara_key": "Parabhava",
     "samvatsara_num": 40,
     "ritu_key": "Hemanta",
@@ -113,8 +113,8 @@
     "purnimanta_month_local": "पौष"
   },
   "moon_phase": {
-    "phase_index": 23,
-    "illumination": 45.0
+    "phase_index": 24,
+    "illumination": 35.0
   },
   "special_day_flags": {
     "is_ekadashi": false,
@@ -127,20 +127,20 @@
   },
   "next_transitions": {
     "tithi": {
-      "current": "Ashtami",
-      "next": "Navami",
-      "transition_at": "2026-12-31 12:32",
+      "current": "Navami",
+      "next": "Dashami",
+      "transition_at": "2027-01-01 13:10",
       "source": "Astronomical",
-      "current_local": "अष्टमी",
-      "next_local": "नवमी"
+      "current_local": "नवमी",
+      "next_local": "दशमी"
     },
     "nakshatra": {
-      "current": "Hasta",
-      "next": "Chitra",
-      "transition_at": "2026-12-31 16:13",
+      "current": "Chitra",
+      "next": "Swati",
+      "transition_at": "2027-01-01 17:29",
       "source": "Astronomical",
-      "current_local": "हस्त",
-      "next_local": "चित्रा"
+      "current_local": "चित्रा",
+      "next_local": "स्वाति"
     },
     "note_en": "Times are approximate; actual transitions may vary by minutes",
     "note": "Times are approximate; actual transitions may vary by minutes",
