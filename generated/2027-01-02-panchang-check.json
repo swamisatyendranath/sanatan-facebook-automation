@@ -1,0 +1,44 @@
+{
+  "date": "2027-01-02",
+  "engine": "swisseph",
+  "mismatches": [],
+  "display": {
+    "date_line": "शनिवार, 2 जनवरी 2027",
+    "samvat": "2084",
+    "masa_paksha": "पौष कृष्ण पक्ष",
+    "tithi": "दशमी",
+    "tithi_sub": "दोपहर 02:24 तक\nतत्पश्चात एकादशी",
+    "nakshatra": "स्वाति",
+    "nakshatra_sub": "सायं 07:19 तक\nतत्पश्चात विशाखा",
+    "yoga": "सुकर्मा",
+    "yoga_sub": "प्रातः 11:28 तक\nतत्पश्चात धृति",
+    "karana": "विष्टि (भद्रा)",
+    "karana_sub": "दोपहर 02:24 तक\nतत्पश्चात बव",
+    "moon_rashi": "तुला",
+    "sunrise": "07:13 AM",
+    "sunset": "05:36 PM",
+    "moonrise": "02:23 AM",
+    "moonset": "01:16 PM",
+    "rahukaal": [
+      "09:49 AM",
+      "11:07 AM"
+    ],
+    "yamaganda": [
+      "01:42 PM",
+      "03:00 PM"
+    ],
+    "gulika": [
+      "07:13 AM",
+      "08:31 AM"
+    ],
+    "abhijit": [
+      "12:04 PM",
+      "12:45 PM"
+    ],
+    "abhijit_note": "",
+    "special": "दशमी तिथि धर्मराज की उपासना और साधना के लिए शुभ मानी जाती है।",
+    "moon_illumination": 0.27602934755064285,
+    "waxing": false,
+    "_backend": "swisseph"
+  }
+}
